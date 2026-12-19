@@ -48,7 +48,7 @@ public:
             closedir(d);
         }
         if (path.empty()) {
-            error = "No SDR found. Plug the receiver into USB.";
+            error = "No SDR found";
             return false;
         }
         fd_ = open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
@@ -173,7 +173,7 @@ std::unique_ptr<Source> open_v4l2_source(std::string& error) {
 }
 #else
 std::unique_ptr<Source> open_v4l2_source(std::string& error) {
-    error = "No SDR found. Plug the receiver into USB.";
+    error = "No SDR found";
     return nullptr;
 }
 #endif

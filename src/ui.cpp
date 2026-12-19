@@ -1104,7 +1104,8 @@ void Ui::draw_missing(Canvas& c) {
     c.rect(0, 39, Canvas::W, kHintY - 39, kInk);
     c.text_centre(font_title, 160, 66, snap_.status.empty() ? "Starting the receiver" : "No receiver", kText);
     c.text_centre(font_small, 160, 88, Canvas::fit(font_small, snap_.status, 300), kDim);
-    if (!snap_.status.empty()) c.text_centre(font_small, 160, 104, "Connects by itself when the SDR is ready", kDim);
+    // The sandbox only shows devices that were there when the app started.
+    if (!snap_.status.empty()) c.text_centre(font_small, 160, 104, "Plug it in again, then close and reopen SDR Pro", kDim);
     const int at = static_cast<int>(millis() / 250 % 5);
     for (int i = 0; i < 5; ++i) c.rect(140 + i * 9, 126 - (i == at ? 4 : 0), 5, 5, i == at ? kAmber : kLine);
 }
