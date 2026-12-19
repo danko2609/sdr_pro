@@ -41,12 +41,19 @@ struct Features {
 // the signal doesn't fit in 240 kHz, else 0.
 Features analyse(const std::vector<cf>& iq, float noise, float wide_bw, float search);
 
+// How readable a signal is, for the person looking at it.
+enum class Openness : uint8_t { Plain, Coded, Encrypted };
+const char* openness_name(Openness o);
+const char* openness_note(Openness o);
+
 struct Guess {
     std::string name;
     std::string why;
     std::string about;
     int confidence{0};  // 0..100
     Mode mode{Mode::NFM};
+    Openness open{Openness::Plain};
+    const char* listen{""};  // what the app can read out of it, if anything
 };
 // Best matches first; never empty when a signal was found.
 std::vector<Guess> identify(double freq, const Features& f);

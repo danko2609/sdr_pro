@@ -124,6 +124,8 @@ public:
     const RdsInfo& rds() const { return rds_.info(); }
     float freq_error() const { return freq_error_; }  // average FM offset in Hz
     float ctcss() const { return ctcss_hz_; }         // detected tone in Hz, or 0
+    // Frequency steps of the last run, at 48 kHz: what the data decoders listen to.
+    const std::vector<float>& discriminator() const { return disc_; }
 
 private:
     void run_wfm(std::vector<float>& l, std::vector<float>& r);
@@ -150,6 +152,7 @@ private:
     int tone_n_{0};
     float ctcss_hz_{0}, ctcss_prev_{0};
     RdsDecoder rds_;
+    std::vector<float> disc_;
 };
 
 extern const std::array<float, 38> kCtcssTones;

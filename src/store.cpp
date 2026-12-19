@@ -44,6 +44,8 @@ void Store::load() {
         else if (k == "zoom") settings.zoom = std::clamp(i, 0, 5);
         else if (k == "ppm") settings.ppm = static_cast<float>(std::clamp(d, -200.0, 200.0));
         else if (k == "peaks") settings.peaks = i != 0;
+        else if (k == "guide") settings.guide = i != 0;
+        else if (k == "keep_scan") settings.keep_scan = i != 0;
     }
     std::ifstream b(dir_ + "/bookmarks.tsv");
     while (std::getline(b, line)) {
@@ -56,6 +58,19 @@ void Store::load() {
             if (x.freq >= 50e6 && x.freq <= 948e6) bookmarks.push_back(x);
         }
     }
+    std::ifstream sc(dir_ + "/scan.csv");
+    if (std::getline(sc, line) && std::sscanf(line.c_str(), "%lf,%lf,%ld,%d", &scan.lo, &scan.hi, &scan.when, &scan.passes) == 4) {
+        while (std::getline(sc, line)) {
+            SavedHit h{};
+            int tag = 0;
+            if (std::sscanf(line.c_str(), "%lf,%f,%f,%d,%d", &h.freq, &h.bandwidth, &h.best, &h.seen, &tag) == 5 && h.freq >= 50e6 && h.freq <= 948e6) {
+                h.tag = static_cast<Tag>(std::clamp(tag, 0, static_cast<int>(Tag::Count) - 1));
+                scan.hits.push_back(h);
+            }
+        }
+    }
+    if (scan.hits.empty()) scan = SavedScan{};
+
     std::ifstream l(dir_ + "/log.csv");
     std::getline(l, line);  // heading
     while (std::getline(l, line)) {
@@ -66,8 +81,8 @@ void Store::load() {
 
 bool Store::save_settings() const {
     char b[400];
-    std::snprintf(b, sizeof b, "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nvolume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\n", settings.freq, mode_name(settings.mode),
-                  settings.width, settings.step, settings.volume, settings.squelch, settings.palette, settings.zoom, settings.ppm, settings.peaks);
+    std::snprintf(b, sizeof b, "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nvolume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nguide=%d\nkeep_scan=%d\n", settings.freq, mode_name(settings.mode),
+                  settings.width, settings.step, settings.volume, settings.squelch, settings.palette, settings.zoom, settings.ppm, settings.peaks, settings.guide, settings.keep_scan);
     return replace_file(dir_ + "/settings.ini", b);
 }
 
@@ -93,6 +108,18 @@ bool Store::save_log() {
         out += b;
     }
     return replace_file(dir_ + "/log.csv", out);
+}
+
+bool Store::save_scan() const {
+    if (scan.hits.empty()) return true;
+    char b[160];
+    std::snprintf(b, sizeof b, "%.0f,%.0f,%ld,%d\n", scan.lo, scan.hi, scan.when, scan.passes);
+    std::string out = b;
+    for (const SavedHit& h : scan.hits) {
+        std::snprintf(b, sizeof b, "%.0f,%.0f,%.1f,%d,%d\n", h.freq, h.bandwidth, h.best, h.seen, static_cast<int>(h.tag));
+        out += b;
+    }
+    return replace_file(dir_ + "/scan.csv", out);
 }
 
 bool Store::note(double f, float bw, float snr) {

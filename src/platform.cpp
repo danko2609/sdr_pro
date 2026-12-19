@@ -149,13 +149,26 @@ std::vector<KeyPress> Keyboard::read(int timeout) {
                 out.push_back(k);
                 held_ = e.code;
                 held_key_ = k;
+                down_at_ = millis();
                 next_repeat_ = millis() + 400;
             } else if (e.code == held_) {
+                KeyPress k = held_key_;
+                k.release = true;
+                k.held = millis() - down_at_;
+                out.push_back(k);
                 held_ = 0;
             }
         }
     }
     // The keyboard has no repeat of its own.
+    // Esc repeats so the app can see how long it is held.
+    if (held_ && held_key_.key == Key::Esc && millis() >= next_repeat_) {
+        KeyPress k = held_key_;
+        k.repeat = true;
+        k.held = millis() - down_at_;
+        out.push_back(k);
+        next_repeat_ = millis() + 60;
+    }
     const bool repeats = held_key_.key != Key::Enter && held_key_.key != Key::Esc && held_key_.key != Key::Char && held_key_.key != Key::Tab;
     if (held_ && repeats && millis() >= next_repeat_) {
         KeyPress k = held_key_;

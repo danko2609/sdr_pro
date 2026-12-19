@@ -211,6 +211,7 @@ void Demodulator::run(const cf* in, size_t n, std::vector<float>& l, std::vector
     } else {
         chan_.run(in, n, iq_);
     }
+    disc_.clear();
     if (mode_ == Mode::NFM) {
         sum_.clear();
         for (const cf& x : iq_) {
@@ -219,6 +220,7 @@ void Demodulator::run(const cf* in, size_t n, std::vector<float>& l, std::vector
             const float hz = fast_atan2(d.imag(), d.real()) * kAudioRate / (2 * kPi);
             freq_error_ += 2e-5f * (hz - freq_error_);
             tone_search(hz);
+            disc_.push_back(hz);
             // High-pass at about 250 Hz removes the offset and the sub-audible tone.
             hp_y_ = 0.968f * (hp_y_ + hz - hp_x_);
             hp_x_ = hz;

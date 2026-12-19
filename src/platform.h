@@ -10,6 +10,8 @@ struct KeyPress {
     Key key{Key::None};
     char ch{0};       // for Char, and the plain letter when an arrow came from F X Z C without fn
     bool repeat{false};
+    bool release{false};  // the key was let go
+    long held{0};         // milliseconds it has been down
 };
 
 class Screen {
@@ -39,7 +41,7 @@ private:
     bool fn_{false}, shift_{false};
     int held_{0};
     KeyPress held_key_{};
-    long next_repeat_{0};
+    long next_repeat_{0}, down_at_{0};
 };
 
 long millis();

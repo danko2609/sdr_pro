@@ -1,5 +1,7 @@
 #include "ui.h"
 
+#include "sound.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -47,7 +49,7 @@ constexpr double kSpans[] = {2e6, 1e6, 500e3, 200e3, 100e3, 50e3};
 constexpr int kSpanCount = 6;
 constexpr double kSteps[] = {100, 1e3, 5e3, 6.25e3, 25e3 / 3, 10e3, 12.5e3, 25e3, 50e3, 100e3, 200e3, 1e6};
 
-constexpr int kSpecTop = 41, kSpecH = 48, kScaleY = 90, kFallTop = 102, kFallH = 53, kHintY = 157;
+constexpr int kSpecTop = 41, kSpecH = 48, kScaleY = 90, kFallTop = 102, kFallH = 41, kHintY = 157;
 
 std::string fmt(const char* f, double v) {
     char b[48];
@@ -101,18 +103,44 @@ void meter(Canvas& c, int x, int y, int w, int h, float snr) {  // 0..40 dB
 const char* kSortNames[] = {"strongest first", "by frequency", "new first", "busiest first"};
 const char* kSquelchNames[] = {"Off", "1", "2", "3", "4", "5"};
 const char* kWidthNames[] = {"Narrow", "Normal", "Wide"};
-constexpr int kOptions = 9;
+constexpr int kOptions = 11;
 
 }  // namespace
 
 Ui::Ui(Engine& e, Store& s) : eng_(e), store_(s), set_(s.settings) {
+    guide_ = set_.guide;
+    // Pick up the last sweep, so Discover opens with what was already found.
+    if (!store_.scan.hits.empty()) {
+        std::vector<ScanHit> hits;
+        int id = 1;
+        for (const SavedHit& h : store_.scan.hits) hits.push_back({id++, h.freq, h.bandwidth, h.best, h.best, h.seen, h.tag, 0, 0, h.bandwidth > 600e3f});
+        for (const Band& b : bands())
+            if (std::fabs(b.lo - store_.scan.lo) < 1 && std::fabs(b.hi - store_.scan.hi) < 1) scan_band_ = &b;
+        hits_ = hits;
+        scanned_ = true;
+        scan_pass_base_ = store_.scan.passes;
+        eng_.load_scan(store_.scan.lo, store_.scan.hi, std::move(hits));
+        eng_.background_scan(set_.keep_scan);
+    }
     for (int i = 0; i < static_cast<int>(bands().size()); ++i)
         if (&bands()[i] == &band_at(set_.freq)) band_row_ = i + 1;
     apply();
 }
 
+void Ui::save_scan() {
+    if (hits_.empty()) return;
+    store_.scan.lo = snap_.scan_lo;
+    store_.scan.hi = snap_.scan_hi;
+    store_.scan.when = static_cast<long>(std::time(nullptr));
+    store_.scan.passes = scan_pass_base_ + snap_.scan_pass;
+    store_.scan.hits.clear();
+    for (const ScanHit& h : hits_) store_.scan.hits.push_back({h.freq, h.bandwidth, h.best, h.seen, h.tag});
+    store_.save_scan();
+}
+
 void Ui::finish() {
     eng_.record("");
+    save_scan();
     store_.save_settings();
     store_.save_log();
 }
@@ -140,7 +168,11 @@ void Ui::toast(const std::string& s, int ms) {
 
 void Ui::go(View v) {
     stop_identify();
-    if (view_ == View::Discover && v != View::Discover) eng_.stop_scan();
+    if (view_ == View::Discover && v != View::Discover) {
+        save_scan();
+        if (set_.keep_scan && !hits_.empty()) eng_.background_scan(true);
+        else eng_.stop_scan();
+    }
     view_ = v;
     dirty_ = true;
 }
@@ -210,7 +242,9 @@ void Ui::toggle_record() {
 }
 
 void Ui::start_discover(const Band* band, bool keep) {
+    eng_.background_scan(false);
     scan_band_ = band;
+    if (!keep) scan_pass_base_ = 0;
     if (!keep) {
         hits_.clear();
         is_new_.clear();
@@ -244,7 +278,7 @@ void Ui::add_waterfall_row() {
     r.narrow.resize(snap_.narrow.size());
     for (size_t i = 0; i < r.narrow.size(); ++i) r.narrow[i] = level(snap_.narrow[i]);
     rows_.push_front(std::move(r));
-    if (rows_.size() > kFallH) rows_.pop_back();
+    if (rows_.size() > kFallH + 12) rows_.pop_back();
 }
 
 bool Ui::update() {
@@ -266,6 +300,18 @@ bool Ui::update() {
             add_waterfall_row();
         }
     }
+    for (Message& m : eng_.take_messages()) {
+        messages_.insert(messages_.begin(), m);
+        if (messages_.size() > 60) messages_.pop_back();
+        ++message_row_;
+        ++unread_;
+        if (view_ != View::Messages) toast(m.kind + ": " + m.from, 2200);
+        dirty_ = true;
+    }
+    if (snap_.tag != Tag::None)
+        for (ScanHit& h : hits_)
+            if (std::fabs(h.freq - set_.freq) < 3e3) h.tag = snap_.tag;
+    if (view_ == View::Messages) message_row_ = std::min(message_row_, std::max(0, static_cast<int>(messages_.size()) - 1));
     double f;
     if (eng_.seek_result(f)) {
         if (f > 0) {
@@ -350,6 +396,11 @@ void Ui::sort_hits() {
 
 void Ui::key(const KeyPress& k) {
     dirty_ = true;
+    if (k.release && (view_ != View::Explore || entry_ != Entry::None || identifying_)) {
+        quit_hold_ = 0;
+        return;
+    }
+    if (k.repeat && k.key == Key::Esc && view_ != View::Explore) return;
     if (entry_ != Entry::None) return key_entry(k);
     if (identifying_) return key_identify(k);
     const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
@@ -364,9 +415,10 @@ void Ui::key(const KeyPress& k) {
         case View::Bands: key_bands(k); break;
         case View::Saved: key_saved(k); break;
         case View::Options: key_options(k); break;
+        case View::Messages: key_messages(k); break;
         case View::Help:
             if (k.key == Key::Left || k.key == Key::Up) help_page_ = std::max(0, help_page_ - 1);
-            else if (k.key == Key::Right || k.key == Key::Down) help_page_ = std::min(2, help_page_ + 1);
+            else if (k.key == Key::Right || k.key == Key::Down) help_page_ = std::min(3, help_page_ + 1);
             else go(View::Explore);
             break;
     }
@@ -394,7 +446,16 @@ void Ui::key_explore(const KeyPress& k) {
             votes_.clear();
             identify_next_ = 1;
             return;
-        case Key::Esc: quit_ = true; return;
+        case Key::Esc:
+            // Holding it quits; a tap only says so, so the app is not closed by accident.
+            if (k.release) {
+                quit_hold_ = 0;
+                if (k.held < 900) toast("Hold Esc to close SDR Pro", 1400);
+                return;
+            }
+            quit_hold_ = std::clamp(static_cast<float>(k.held) / 900, 0.f, 1.f);
+            if (k.held >= 900) quit_ = true;
+            return;
         case Key::Tab: return go(View::Bands);
         case Key::Char: break;
         default: return;
@@ -459,6 +520,15 @@ void Ui::key_explore(const KeyPress& k) {
             go(View::Saved);
             break;
         case 'n': go(View::Bands); break;
+        case 'g':
+            guide_ = !guide_;
+            toast(guide_ ? "Showing what lives here" : "Guide off", 1000);
+            break;
+        case 'j':
+            message_row_ = 0;
+            unread_ = 0;
+            go(View::Messages);
+            break;
         case 'o': go(View::Options); break;
         case 'd': {
             // Come back to the last sweep if this frequency belongs to it.
@@ -595,8 +665,16 @@ void Ui::option(int row, int dir) {
         case 4: set_.volume = std::clamp(set_.volume + dir, 0, 10), mute_ = false; break;
         case 5: set_.palette = (set_.palette + dir + kPaletteCount) % kPaletteCount; break;
         case 6: set_.peaks = !set_.peaks, peaks_.clear(); break;
-        case 7: set_.ppm = std::clamp(set_.ppm + static_cast<float>(dir), -200.f, 200.f); break;
+        case 7:
+            set_.keep_scan = !set_.keep_scan;
+            eng_.background_scan(set_.keep_scan && !hits_.empty());
+            break;
         case 8:
+            set_.guide = !set_.guide;
+            guide_ = set_.guide;
+            break;
+        case 9: set_.ppm = std::clamp(set_.ppm + static_cast<float>(dir), -200.f, 200.f); break;
+        case 10:
             if (set_.mode != Mode::WFM || !snap_.stereo || snap_.snr < 15) {
                 toast("Tune to a strong FM radio station first", 2500);
             } else {
@@ -620,17 +698,35 @@ std::string Ui::option_value(int row) const {
         case 4: return std::to_string(set_.volume);
         case 5: return kPalettes[set_.palette].name;
         case 6: return set_.peaks ? "On" : "Off";
-        case 7: return fmt("%.1f ppm", set_.ppm);
+        case 7: return set_.keep_scan ? "On" : "Off";
+        case 8: return set_.guide ? "On" : "Off";
+        case 9: return fmt("%.1f ppm", set_.ppm);
         default: return "press " I_ENTER;
+    }
+}
+
+void Ui::key_messages(const KeyPress& k) {
+    const int n = static_cast<int>(messages_.size());
+    if (!n) return;
+    if (k.key == Key::Up) message_row_ = std::max(0, message_row_ - 1);
+    else if (k.key == Key::Down) message_row_ = std::min(n - 1, message_row_ + 1);
+    else if (k.key == Key::Enter) {
+        const double f = messages_[message_row_].freq;
+        go(View::Explore);
+        tune(f, true);
+    } else if (k.key == Key::Char && (k.ch == 'c' || k.ch == 'C')) {
+        messages_.clear();
+        message_row_ = 0;
+        toast("Messages cleared", 1000);
     }
 }
 
 void Ui::key_options(const KeyPress& k) {
     if (k.key == Key::Up) option_row_ = (option_row_ + kOptions - 1) % kOptions;
     else if (k.key == Key::Down) option_row_ = (option_row_ + 1) % kOptions;
-    else if (option_row_ == 8 && k.key == Key::Enter) option(8, 1);
-    else if (option_row_ != 8 && (k.key == Key::Right || k.key == Key::Enter)) option(option_row_, 1);
-    else if (option_row_ != 8 && k.key == Key::Left) option(option_row_, -1);
+    else if (option_row_ == 10 && k.key == Key::Enter) option(10, 1);
+    else if (option_row_ != 10 && (k.key == Key::Right || k.key == Key::Enter)) option(option_row_, 1);
+    else if (option_row_ != 10 && k.key == Key::Left) option(option_row_, -1);
     else if (k.key == Key::Char && (k.ch == 'o' || k.ch == 'O')) go(View::Explore);
 }
 
@@ -743,6 +839,7 @@ void Ui::draw(Canvas& c) {
         case View::Bands: draw_bands(c); break;
         case View::Saved: draw_saved(c); break;
         case View::Options: draw_options(c); break;
+        case View::Messages: draw_messages(c); break;
         case View::Help: draw_help(c); break;
     }
     if (!snap_.connected && (view_ == View::Explore || view_ == View::Discover)) draw_missing(c);
@@ -772,8 +869,9 @@ void Ui::draw_explore(Canvas& c) {
     else if (!snap_.open) r = chip(c, r, 4, "QUIET", kLine, kDim);
     else if (snap_.comb) r = chip(c, r, 4, "NOISY", kLine, kRose);
     else if (snap_.clipping) r = chip(c, r, 4, "STRONG", kLine, kRose);
+    if (snap_.tag != Tag::None && snap_.open) r = chip(c, r, 4, tag_name(snap_.tag), kLine, snap_.tag == Tag::Voice ? kMint : snap_.tag == Tag::Music ? kSky : kDim);
+    if (unread_) chip(c, 160, 4, "J " + std::to_string(unread_), kMint, kInk);
     meter(c, 200, 20, 80, 3, snap_.snr);
-    c.text_right(font_small, 316, 14, fmt("%.0f dB", std::max(0.f, snap_.snr)), kDim);
 
     // Who it is, then what is being said about it.
     const std::string name = Canvas::fit(font_body, station_label(), 170);
@@ -781,6 +879,7 @@ void Ui::draw_explore(Canvas& c) {
     std::string info;
     if (set_.mode == Mode::WFM && !snap_.rds.text.empty()) info = snap_.rds.text;
     else if (set_.mode == Mode::WFM && snap_.rds.pty > 0) info = rds_pty_name(snap_.rds.pty);
+    else if (!snap_.decoded.empty()) info = snap_.decoded;
     else if (set_.mode == Mode::NFM && snap_.ctcss > 0) info = fmt("tone %.1f Hz", snap_.ctcss);
     else if (snap_.seeking) info = "";
     else info = "step " + hertz(set_.step);
@@ -852,7 +951,8 @@ void Ui::draw_explore(Canvas& c) {
         c.rect(vx, kSpecTop, 1, kSpecH, kAmber);
 
         const float scale = 1 / std::max(20.f, top_db_);
-        for (int j = 0; j < static_cast<int>(rows_.size()) && j < kFallH; ++j) {
+        const int fall_h = kFallH + (guide_ ? 0 : 12);
+        for (int j = 0; j < static_cast<int>(rows_.size()) && j < fall_h; ++j) {
             const Row& w = rows_[j];
             const auto& d = narrow ? w.narrow : w.wide;
             const double s = narrow ? w.narrow_lo : w.wide_lo, bn = (narrow ? 240e3 : Source::kRate) / static_cast<double>(d.size());
@@ -884,12 +984,61 @@ void Ui::draw_explore(Canvas& c) {
         c.text_centre(font_body, 160, 53, "Seeking", kText);
         c.text_centre(font_mono, 160, 67, fmt("%.1f MHz", snap_.scan_at / 1e6), kAmber);
     }
+    if (guide_) draw_guide(c);
+    else c.text_right(font_small, Canvas::W - 6, kFallTop + kFallH + 13, fmt("%.0f dB", std::max(0.f, snap_.snr)), kDim);
+    if (quit_hold_ > 0) {
+        const int w = static_cast<int>(quit_hold_ * 150);
+        c.round_rect(85, 128, 150, 20, 4, kPanel);
+        c.round_rect(85, 128, w, 20, 4, kRose);
+        c.text_centre(font_small, 160, 132, "Hold Esc to close", quit_hold_ > 0.5f ? kInk : kText);
+    }
     hints(c, I_LEFT I_RIGHT " Tune|" I_UP I_DOWN " Seek|" I_ENTER " Identify|D Discover|N Bands|H Help");
+}
+
+// A line under the waterfall saying what this frequency is for, and what to expect.
+void Ui::draw_guide(Canvas& c) {
+    const Band& b = band_at(set_.freq);
+    const KnownFreq* k = known_near(set_.freq, std::max(2e3, b.channel * 0.4));
+    c.rect(0, kFallTop + kFallH, Canvas::W, kHintY - kFallTop - kFallH, kPanel);
+    const int y = kFallTop + kFallH + 1;
+    int x = c.text(font_small, 6, y, k ? k->name : b.name, k ? kMint : kAmber) + 8;
+    const std::string db = fmt("%.0f dB", std::max(0.f, snap_.snr));
+    c.text_right(font_small, Canvas::W - 6, y, db, kDim);
+    const int room = Canvas::W - 12 - x - Canvas::width(font_small, db);
+    std::string note = k ? std::string(b.name) + ": " + b.note : b.note;
+    if (snap_.waiting && !snap_.decoded.empty()) note = snap_.decoded;
+    c.text(font_small, x, y, Canvas::fit(font_small, note, room), kDim);
+}
+
+void Ui::draw_messages(Canvas& c) {
+    title(c, "Messages", messages_.empty() ? "nothing yet" : std::to_string(messages_.size()) + " decoded");
+    if (messages_.empty()) {
+        c.text(font_body, 10, 60, "Nothing decoded yet", kText);
+        c.paragraph(font_small, 10, 78, 300, 13, 4, "Tune to a frequency that carries readable data: 433.92 for weather sensors, 144.800 for APRS, 162.025 for ships, 169 for meters, pagers around 466, or a weather balloon near 403.", kDim);
+        hints(c, "Esc Back");
+        return;
+    }
+    constexpr int rows = 4, row_h = 33;
+    const int top = scroll_to(message_row_, std::max(0, message_row_ - rows + 1), rows);
+    for (int r = 0; r < rows && top + r < static_cast<int>(messages_.size()); ++r) {
+        const Message& m = messages_[static_cast<size_t>(top + r)];
+        const int y = 22 + r * row_h;
+        if (top + r == message_row_) c.round_rect(2, y, 316, row_h - 2, 3, kLine);
+        int x = c.text(font_body, 8, y, Canvas::fit(font_body, m.from.empty() ? m.kind : m.from, 180), kAmber) + 8;
+        c.text(font_small, x, y + 2, m.kind, kDim);
+        char when[16];
+        const std::time_t t = m.time;
+        std::strftime(when, sizeof when, "%H:%M", std::localtime(&t));
+        c.text_right(font_small, 312, y + 2, fmt("%.4f", m.freq / 1e6) + "  " + when, kDim);
+        c.paragraph(font_small, 8, y + 15, 304, 13, 1, m.text, kText);
+    }
+    hints(c, I_UP I_DOWN " Pick|" I_ENTER " Tune there|C Clear|Esc Back");
 }
 
 void Ui::draw_discover(Canvas& c) {
     const Band& b = scan_band_ ? *scan_band_ : kEverything;
-    title(c, b.name, snap_.scan_pass ? "sweep " + std::to_string(snap_.scan_pass + 1) + "  " + std::to_string(hits_.size()) + " found" + (snap_.comb ? ", noisy" : "") : "first sweep");
+    const int passes = scan_pass_base_ + snap_.scan_pass;
+    title(c, b.name, passes ? "sweep " + std::to_string(passes + 1) + "  " + std::to_string(hits_.size()) + " found" + (snap_.comb ? ", noisy" : "") : "first sweep");
 
     constexpr int top = 23, h = 34, x0 = 6, w = Engine::kPano;
     c.rect(x0, top, w, h, kPanel);
@@ -939,12 +1088,18 @@ void Ui::draw_discover(Canvas& c) {
         std::string label = bm >= 0 ? store_.bookmarks[bm].name : quick_label(hit.freq, hit.bandwidth);
         if (!scan_band_ || bm >= 0 || label != b.name) c.text(font_small, x, y + 2, Canvas::fit(font_small, label, right - x), live ? kText : kDim);
         else c.text(font_small, x, y + 2, hertz(std::round(hit.bandwidth / 1000) * 1000) + " wide", live ? kText : kDim);
-        if (is_new_[hit.id]) chip(c, 203, y + 1, "NEW", kMint, kInk);
+        if (hit.tag != Tag::None) chip(c, 203, y + 1, tag_name(hit.tag), kLine, hit.tag == Tag::Voice ? kMint : kSky);
+        else if (is_new_[hit.id]) chip(c, 203, y + 1, "NEW", kMint, kInk);
         const int share = std::min(100, 100 * hit.seen / std::max(1, snap_.scan_pass - hit.first_pass + (snap_.scan_at >= hit.freq ? 1 : 0)));
         if (snap_.scan_pass > 1) c.text_right(font_small, 272, y + 2, std::to_string(share) + "%", kDim);
         meter(c, 276, y + 6, 36, 4, hit.snr);
     }
-    hints(c, I_UP I_DOWN " Pick|" I_ENTER " Listen|K Save|S Sort|" I_LEFT I_RIGHT " Band|W Whole range");
+    if (!hits_.empty() && store_.scan.when && !snap_.scanning) {
+        const long age = static_cast<long>(std::time(nullptr)) - store_.scan.when;
+        if (age > 3600)
+            c.text_centre(font_small, 160, 55, age > 86400 ? "Found " + std::to_string(age / 86400) + " days ago. Press R for a fresh sweep." : "Found " + std::to_string(age / 3600) + " hours ago. Press R for a fresh sweep.", kDim);
+    }
+    hints(c, I_UP I_DOWN " Pick|" I_ENTER " Listen|K Save|R Resweep|S Sort|W Whole range");
 }
 
 void Ui::draw_bands(Canvas& c) {
@@ -995,7 +1150,7 @@ void Ui::draw_saved(Canvas& c) {
 }
 
 void Ui::draw_options(Canvas& c) {
-    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Frequency correction", "Correct from this station"};
+    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Keep sweeping", "Frequency guide", "Frequency correction", "Correct from this station"};
     static const char* notes[kOptions] = {
         "WFM for radio stations, NFM for two-way radio, AM for aircraft, USB, LSB and CW for amateurs.",
         "Narrow cuts neighbours and noise, wide sounds fuller.",
@@ -1004,6 +1159,8 @@ void Ui::draw_options(Canvas& c) {
         "V and B change it while listening.",
         "Colours of the spectrum and waterfall.",
         "Keeps a trace of the highest level, to catch short signals.",
+        "Carries on sweeping quietly while you listen, so the list in Discover stays fresh.",
+        "The line under the waterfall saying what lives at this frequency.",
         "Error of the crystal inside the receiver.",
         "Measures the error on a strong FM radio station and corrects it.",
     };
@@ -1015,7 +1172,7 @@ void Ui::draw_options(Canvas& c) {
         if (i == option_row_) c.round_rect(2, y, 316, row_h - 1, 3, kLine);
         c.text(font_body, 8, y, names[i], kText);
         const std::string v = option_value(i);
-        c.text_right(font_body, 312, y, i == option_row_ && i != 8 ? I_LEFT " " + v + " " I_RIGHT : v, kAmber);
+        c.text_right(font_body, 312, y, i == option_row_ && i != 10 ? I_LEFT " " + v + " " I_RIGHT : v, kAmber);
     }
     c.rect(0, 125, Canvas::W, 1, kLine);
     c.paragraph(font_small, 8, 128, 306, 13, 2, notes[option_row_], kDim);
@@ -1023,16 +1180,18 @@ void Ui::draw_options(Canvas& c) {
 }
 
 void Ui::draw_help(Canvas& c) {
-    static const char* pages[3][9][2] = {
+    static const char* pages[4][9][2] = {
         {{I_LEFT " " I_RIGHT, "Tune by one step"}, {I_UP " " I_DOWN, "Seek the next signal"}, {"0-9", "Type a frequency in MHz"}, {"Enter", "Identify this signal"},
          {"D", "Discover: sweep a band, list signals"}, {"N", "Bands and what lives there"}, {"L", "Bookmarks and history"}, {"K", "Save a bookmark"}, {"O", "Options"}},
         {{"M", "Mode: WFM NFM AM USB LSB CW"}, {"A", "Filter width"}, {"S", "Tuning step"}, {"W E", "Zoom out, zoom in"}, {"V B", "Volume down, up"}, {"Space", "Mute"},
          {"Q", "Squelch: silence the noise"}, {"P", "Peak hold"}, {"R", "Record to a WAV file"}},
+        {{"J", "Messages decoded from data"}, {"G", "Guide line on and off"}, {"Esc", "Hold it to close the app"}, {"433.92", "Weather sensors and remotes"}, {"144.800", "Amateur positions (APRS)"},
+         {"162.025", "Ships (AIS)"}, {"403", "Weather balloons"}, {"466", "Pagers with text"}, {"118-137", "Aircraft, in AM"}},
         {{"Blue", "Mark above a signal found"}, {"Green", "Mark below: your bookmark"}, {"Amber", "The slice you hear"}, {"NEW", "Never heard before here"}, {"75%", "How often sweeps found it"},
-         {"QUIET", "Squelch is closed"}, {"STRONG", "Overload: shorten the antenna"}, {"NOISY", "Electronics nearby: move antenna away"}, {"T", "Waterfall colours"}},
+         {"VOICE", "Someone is talking"}, {"MUSIC", "Music is playing"}, {"CODED", "Digital, readable with a decoder"}, {"ENCRYPTED", "Needs a key: nobody can listen"}},
     };
-    static const char* heads[3] = {"Find and tune", "Listen", "What things mean"};
-    title(c, heads[help_page_], "page " + std::to_string(help_page_ + 1) + " of 3");
+    static const char* heads[4] = {"Find and tune", "Listen", "Data and places to try", "What things mean"};
+    title(c, heads[help_page_], "page " + std::to_string(help_page_ + 1) + " of 4");
     for (int i = 0; i < 9; ++i) {
         const int y = 22 + i * 15;
         c.text(font_body, 10, y, pages[help_page_][i][0], kAmber);
@@ -1060,9 +1219,13 @@ void Ui::draw_identify(Canvas& c) {
         const Guess& g = finding_.guesses[0];
         const char* sure = g.confidence >= 85 ? "Very likely" : g.confidence >= 60 ? "Likely" : g.confidence >= 40 ? "Possibly" : "Not sure";
         c.text_right(font_small, x + w - 10, y + 8, sure, g.confidence >= 60 ? kMint : kDim);
+        if (g.open != Openness::Plain)
+            chip(c, x + w - 12 - Canvas::width(font_small, openness_name(g.open)) - 8 - Canvas::width(font_small, sure) - 8, y + 7, openness_name(g.open), kLine,
+                 g.open == Openness::Encrypted ? kRose : kSky);
         c.text(font_title, x + 12, y + 4, Canvas::fit(font_title, g.name, w - 90), kAmber);
         c.text(font_small, x + 12, y + 23, Canvas::fit(font_small, g.why, w - 24), kDim);
-        c.paragraph(font_small, x + 12, y + 38, w - 24, 13, 2, g.about, kText);
+        const std::string about = g.open == Openness::Plain ? g.about : std::string(g.listen[0] ? g.listen : openness_note(g.open));
+        c.paragraph(font_small, x + 12, y + 38, w - 24, 13, 2, g.about + (snap_.tag != Tag::None ? std::string(" ") + tag_about(snap_.tag) : std::string()), kText);
         c.rect(x + 12, y + 67, w - 24, 1, kLine);
         auto fact = [&](int col, const char* name, const std::string& v) {
             c.text(font_small, x + 12 + (col ? 10 : 0) + col * 68, y + 70, name, kDim);
@@ -1075,7 +1238,8 @@ void Ui::draw_identify(Canvas& c) {
         else if (snap_.ctcss > 0 && set_.mode == Mode::NFM) fact(3, "Tone", fmt("%.1f Hz", snap_.ctcss));
         else if (f.pilot) fact(3, "Pilot", "19 kHz");
         else fact(3, "Strength", fmt("%.0f dB", f.snr));
-        if (finding_.guesses.size() > 1) c.text(font_small, x + 12, y + 94, Canvas::fit(font_small, "or: " + finding_.guesses[1].name, w - 24), kDim);
+        if (g.open != Openness::Plain) c.text(font_small, x + 12, y + 94, Canvas::fit(font_small, about, w - 24), g.open == Openness::Encrypted ? kRose : kDim);
+        else if (finding_.guesses.size() > 1) c.text(font_small, x + 12, y + 94, Canvas::fit(font_small, "or: " + finding_.guesses[1].name, w - 24), kDim);
     }
     if (finding_.guesses.empty()) hints(c, I_LEFT I_RIGHT " Tune|Esc Close");
     else hints(c, std::string(I_ENTER " Listen in ") + mode_name(finding_.guesses[0].mode) + "|K Save|" I_LEFT I_RIGHT " Tune|Esc Close");

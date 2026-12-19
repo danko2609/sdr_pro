@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "analysis.h"
+#include "decode.h"
+#include "sound.h"
 #include "audio.h"
 #include "dsp.h"
 #include "source.h"
@@ -32,6 +34,7 @@ struct ScanHit {
     float bandwidth{0};
     float snr{0}, best{0};
     int seen{0};        // sweeps it was found in
+    Tag tag{Tag::None};
     int first_pass{0};
     int last_pass{0};
     bool wide{false};
@@ -51,6 +54,10 @@ struct Snapshot {
     bool stereo{false};
     RdsInfo rds;
     float ctcss{0};
+    Tag tag{Tag::None};        // what the sound is
+    std::string decoded;       // what the decoders have to say
+    std::vector<Message> messages;  // new ones since the last snapshot
+    bool waiting{false};       // a decoder is listening for short bursts
     float freq_error{0};
     bool clipping{false};
     bool comb{false};  // interference from electronics fills the view
@@ -59,6 +66,7 @@ struct Snapshot {
     float rec_seconds{-1};
 
     bool scanning{false};
+    bool background{false};  // sweeping while something else is on screen
     double scan_lo{0}, scan_hi{0}, scan_at{0};
     int scan_pass{0};
     bool seeking{false};
@@ -81,10 +89,15 @@ public:
 
     void set(const Tuning& t);
     void snapshot(Snapshot& out) const;
+    // Messages the decoders found since the last call.
+    std::vector<Message> take_messages();
 
     // keep continues the last sweep's results instead of starting over.
     void start_scan(double lo, double hi, bool keep = false);
     void stop_scan();
+    // Keeps sweeping with the screen elsewhere: one step at a time, between listening.
+    void background_scan(bool on);
+    void load_scan(double lo, double hi, std::vector<ScanHit> hits);
     // Sweep picture: current and highest level per column, dB over the noise floor.
     void scan_data(std::vector<float>& now, std::vector<float>& peak, std::vector<ScanHit>& hits) const;
 
@@ -100,6 +113,7 @@ public:
 
 private:
     enum class Job { Listen, Scan, Seek };
+    void background_step();
     void loop();
     void lose_source(const char* why);
     bool retune(double centre, float ppm);
@@ -128,6 +142,8 @@ private:
     bool seek_done_{false};
     double seek_freq_{0};
     bool capture_wanted_{false}, capture_ready_{false};
+    bool background_{false};
+    long background_at_{0};
     Capture capture_;
     std::string record_path_;
     std::vector<float> pano_, pano_peak_;
@@ -145,6 +161,10 @@ private:
     float i2_{1}, q2_{1}, iq_{0};
     bool clipping_{false};
     Mixer mixer_;
+    SoundTag sound_;
+    Decoders decoders_;
+    std::vector<Message> messages_;
+    std::vector<float> fm_;
     Decimator<cf> stage1_;
     Demodulator demod_;
     AudioOut audio_;

@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "dsp.h"
+#include "sound.h"
 
 struct Bookmark {
     double freq;
@@ -19,6 +20,21 @@ struct LogEntry {  // one frequency something was received on
     long first, last;  // Unix time
 };
 
+struct SavedHit {
+    double freq;
+    float bandwidth;
+    float best;
+    int seen;
+    Tag tag;
+};
+
+struct SavedScan {
+    double lo{0}, hi{0};
+    long when{0};  // Unix time of the last sweep
+    int passes{0};
+    std::vector<SavedHit> hits;
+};
+
 struct Settings {
     double freq{100e6};
     Mode mode{Mode::WFM};
@@ -30,6 +46,8 @@ struct Settings {
     int zoom{0};
     float ppm{0};
     bool peaks{false};
+    bool guide{true};
+    bool keep_scan{true};  // keep sweeping in the background
 };
 
 class Store {
@@ -39,6 +57,7 @@ public:
     bool save_settings() const;
     bool save_bookmarks() const;
     bool save_log();
+    bool save_scan() const;
     // Adds a sighting. True when this frequency was never seen before.
     bool note(double freq, float bandwidth, float snr);
     int find_bookmark(double freq, double tolerance) const;
@@ -48,6 +67,7 @@ public:
     Settings settings;
     std::vector<Bookmark> bookmarks;
     std::vector<LogEntry> log;
+    SavedScan scan;
 
 private:
     std::string dir_;
