@@ -1,0 +1,182 @@
+// A simulated receiver for development and tests on a computer: a few stations with real
+// modulation (stereo FM with RDS, AM, FM with tone, TETRA-like PSK, key-fob bursts).
+#include <chrono>
+#include <cmath>
+#include <complex>
+#include <random>
+#include <thread>
+
+#include "dsp.h"
+#include "source.h"
+
+namespace {
+
+// Encodes RDS groups 0A (name) and 2A (text) as a repeating bit stream.
+std::vector<uint8_t> rds_bits(uint16_t pi, const char* ps, std::string text) {
+    static constexpr uint32_t off[4] = {0x0FC, 0x198, 0x168, 0x1B4};
+    std::vector<uint8_t> bits;
+    int prev = 0;
+    auto group = [&](uint16_t b, uint16_t c, uint16_t d) {
+        const uint16_t w[4] = {pi, b, c, d};
+        for (int i = 0; i < 4; ++i) {
+            const uint32_t block = (static_cast<uint32_t>(w[i]) << 10) | (RdsDecoder::syndrome(static_cast<uint32_t>(w[i]) << 10) ^ off[i]);
+            for (int k = 25; k >= 0; --k) bits.push_back(static_cast<uint8_t>((block >> k) & 1));
+        }
+    };
+    text += '\r';
+    while (text.size() % 4) text += ' ';
+    const uint16_t pty = 10 << 5;
+    for (int round = 0; round < 2; ++round)  // an even count keeps the differential code closed
+        for (size_t s = 0; s < std::max<size_t>(4, text.size() / 4); ++s) {
+            const unsigned i = s % 4;
+            group(static_cast<uint16_t>(pty | i), 0xE0E0, static_cast<uint16_t>(ps[2 * i] << 8 | ps[2 * i + 1]));
+            if (s * 4 < text.size()) group(static_cast<uint16_t>(0x2000 | pty | s), static_cast<uint16_t>(text[4 * s] << 8 | text[4 * s + 1]), static_cast<uint16_t>(text[4 * s + 2] << 8 | text[4 * s + 3]));
+        }
+    for (uint8_t& b : bits) b = static_cast<uint8_t>(prev ^= b);
+    if (prev) {  // close the loop
+        const size_t n = bits.size();
+        bits.resize(2 * n);
+        for (size_t i = 0; i < n; ++i) bits[n + i] = bits[i] ^ 1;
+    }
+    return bits;
+}
+
+enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier };
+struct Station {
+    double freq;
+    Sig type;
+    float amp;
+    const char* name;
+    std::vector<uint8_t> bits{};
+    double phase{0}, mod{0};
+};
+
+class SimSource final : public Source {
+public:
+    explicit SimSource(bool realtime) : realtime_(realtime), start_(std::chrono::steady_clock::now()) {
+        auto fm = [&](double f, float a, const char* ps, const char* rt) { st_.push_back({f, Sig::Fm, a, ps, rds_bits(static_cast<uint16_t>(0x9000 + st_.size()), ps, rt)}); };
+        fm(88.7e6, 0.10f, "RADIO 1 ", "Morning show");
+        fm(91.3e6, 0.05f, "CLASSIC ", "Bach: Cello Suite No. 1");
+        fm(96.5e6, 0.16f, "SIM FM  ", "Now playing: Test Tone Orchestra");
+        fm(97.3e6, 0.06f, "JAZZ 97 ", "Late night jazz");
+        fm(103.1e6, 0.12f, "ROCK 103", "Loud and clear");
+        st_.push_back({118.1e6, Sig::Am, 0.05f, ""});
+        st_.push_back({121.0e6, Sig::Am, 0.02f, ""});
+        st_.push_back({145.6e6, Sig::Nfm, 0.03f, ""});
+        st_.push_back({446.00625e6 + 2 * 12.5e3, Sig::Nfm, 0.04f, ""});
+        st_.push_back({446.00625e6 + 7 * 12.5e3, Sig::Nfm, 0.015f, ""});
+        st_.push_back({390.8e6, Sig::Tetra, 0.05f, ""});
+        st_.push_back({391.15e6, Sig::Tetra, 0.03f, ""});
+        st_.push_back({433.92e6, Sig::Fob, 0.08f, ""});
+        st_.push_back({432.0e6, Sig::Carrier, 0.01f, ""});
+        noise_.resize(1 << 18);
+        std::mt19937 rng(7);
+        std::normal_distribution<float> g(0, 1);
+        for (auto& v : noise_) v = {g(rng), g(rng)};
+        for (int i = 0; i < 4096; ++i) sym_[i] = static_cast<uint8_t>(rng() & 3);
+        for (int i = 0; i < kPulse * 8; ++i) pulse_[i] = rrc((i - kPulse * 4) / static_cast<float>(kPulse));
+    }
+
+    bool tune(double hz) override {
+        centre_ = hz;
+        if (realtime_) std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        return true;
+    }
+
+    bool read(std::vector<uint8_t>& out, bool& timed_out) override {
+        timed_out = false;
+        constexpr int n = 32768;
+        std::vector<cf> x(n);
+        const bool lte = centre_ > 790e6 && centre_ < 822e6;
+        const float sigma = lte ? 0.16f : 0.02f;
+        noise_at_ = (noise_at_ * 1103515245u + 12345u) & ((1 << 18) - 1);
+        for (int i = 0; i < n; ++i) x[i] = noise_[(noise_at_ + static_cast<unsigned>(i)) & ((1 << 18) - 1)] * sigma;
+        for (Station& s : st_) {
+            const double off = s.freq - centre_;
+            if (std::fabs(off) > 1.25e6) continue;
+            render(s, off, x);
+        }
+        t_ += n;
+        out.resize(2 * n);
+        for (int i = 0; i < n; ++i) {
+            out[2 * i] = quant(x[i].real());
+            out[2 * i + 1] = quant(x[i].imag() * 1.03f + 0.02f);
+        }
+        if (realtime_) std::this_thread::sleep_until(next_ = std::max(next_ + std::chrono::microseconds(13653), std::chrono::steady_clock::now() - std::chrono::milliseconds(50)));
+        return true;
+    }
+    std::string name() const override { return "Simulated SDR"; }
+
+private:
+    static constexpr int kPulse = 64;
+    static uint8_t quant(float v) { return static_cast<uint8_t>(std::min(255.f, std::max(0.f, v * 128 + 127.5f))); }
+    static float rrc(float t) {
+        constexpr float b = 0.35f;
+        if (std::fabs(t) < 1e-4f) return 1 - b + 4 * b / kPi;
+        if (std::fabs(std::fabs(t) - 1 / (4 * b)) < 1e-4f) return b / std::sqrt(2.f) * ((1 + 2 / kPi) * std::sin(kPi / (4 * b)) + (1 - 2 / kPi) * std::cos(kPi / (4 * b)));
+        return (std::sin(kPi * t * (1 - b)) + 4 * b * t * std::cos(kPi * t * (1 + b))) / (kPi * t * (1 - 16 * b * b * t * t));
+    }
+
+    void render(Station& s, double off, std::vector<cf>& x) {
+        const double dt = 1 / kRate, w = 2 * M_PI;
+        for (size_t i = 0; i < x.size(); ++i) {
+            const double t = static_cast<double>(t_ + i) * dt;
+            float amp = s.amp, extra = 0;
+            double dev = 0;
+            switch (s.type) {
+                case Sig::Fm: {
+                    const double p = std::fmod(19000 * t, 1.0);
+                    const double tone = std::sin(w * 440 * t) * (0.6 + 0.4 * std::sin(w * 3 * t)), side = std::sin(w * 660 * t);
+                    const double bitpos = 1187.5 * t;
+                    const int b = s.bits[static_cast<size_t>(bitpos) % s.bits.size()];
+                    const double data = (b ? 1 : -1) * std::sin(w * (bitpos - std::floor(bitpos)));
+                    dev = 75000 * (0.45 * tone + 0.15 * side * std::sin(2 * w * p) + 0.09 * std::sin(w * p) + 0.05 * data * std::sin(3 * w * p));
+                    break;
+                }
+                case Sig::Nfm: dev = 1800 * std::sin(w * 700 * t) * (0.5 + 0.5 * std::sin(w * 2 * t)) + 500 * std::sin(w * 88.5 * t); break;
+                case Sig::Am: amp *= static_cast<float>(1 + 0.6 * std::sin(w * 800 * t) * (0.5 + 0.5 * std::sin(w * 3 * t))); break;
+                case Sig::Fob: if (std::fmod(t, 0.5) > 0.12 || std::fmod(t, 0.001) > 0.0005) continue; break;
+                case Sig::Carrier: break;
+                case Sig::Tetra: {
+                    const double pos = 18000 * t;
+                    const long k0 = static_cast<long>(pos);
+                    cf v{0, 0};
+                    for (long k = k0 - 3; k <= k0 + 4; ++k) {
+                        const int at = static_cast<int>((pos - static_cast<double>(k)) * kPulse) + kPulse * 4;
+                        if (at < 0 || at >= kPulse * 8 || k < 0) continue;
+                        v += pulse_[at] * std::polar(1.f, symbol_phase(k));
+                    }
+                    s.phase = std::fmod(s.phase + off * dt, 1.0);
+                    x[i] += s.amp * v * std::polar(1.f, static_cast<float>(w * s.phase));
+                    continue;
+                }
+            }
+            s.phase = std::fmod(s.phase + (off + dev) * dt + extra, 1.0);
+            x[i] += std::polar(amp, static_cast<float>(w * s.phase));
+        }
+    }
+    // pi/4-DQPSK: each symbol turns by an odd multiple of 45 degrees.
+    float symbol_phase(long k) {
+        static std::vector<float> ph;
+        if (ph.empty()) {
+            ph.resize(4096);
+            float a = 0;
+            for (int i = 0; i < 4096; ++i) ph[i] = a, a = std::fmod(a + kPi / 4 * static_cast<float>(2 * sym_[i] + 1), 2 * kPi);
+        }
+        return ph[static_cast<size_t>(k) & 4095];
+    }
+
+    bool realtime_;
+    std::chrono::steady_clock::time_point start_, next_{};
+    double centre_{100e6};
+    uint64_t t_{0};
+    std::vector<Station> st_;
+    std::vector<cf> noise_;
+    unsigned noise_at_{1};
+    uint8_t sym_[4096]{};
+    float pulse_[kPulse * 8]{};
+};
+
+}  // namespace
+
+std::unique_ptr<Source> make_sim_source(bool realtime) { return std::make_unique<SimSource>(realtime); }
