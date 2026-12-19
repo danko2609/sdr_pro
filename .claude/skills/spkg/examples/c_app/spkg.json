@@ -1,0 +1,22 @@
+{
+    "id": "com.github.YOUR_LOGIN.starter_c",
+    "name": "Starter C",
+    "version": "0.1.0",
+    "platform": {
+        "minimum": "1.0.0"
+    },
+    "sdk": {
+        "minimum": "1.0.0"
+    },
+    "entrypoint": "bin/app",
+    "icon": "assets/icon.png",
+    "permissions": [
+        "display",
+        "input"
+    ],
+    "build": {
+        "type": "command",
+        "command": "./build.sh",
+        "output": "out"
+    }
+}

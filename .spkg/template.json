@@ -1,0 +1,9 @@
+{
+    "app_id": "com.github.danko2609.sdr_pro",
+    "template": "cardputerzero-official",
+    "source": "github",
+    "repository": "CardputerZero/template",
+    "commit_sha": "477fa6d217b683e3084c361a757f03dc8ca9f753",
+    "license": "MIT",
+    "generated_by": "spkg"
+}
