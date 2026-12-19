@@ -5,13 +5,45 @@ What an SPKG app can rely on when it runs on the device, and how the Portal buil
 `get_runtime_guide` and `get_guide`). Everything here was checked on a real Cardputer Zero unless it says
 otherwise. Complete starter apps: `get_example` (MCP), or the `examples/` folder next to this file.
 
+## Where things run (read this first)
+
+There are two machines. Keep them apart in everything you do and say.
+
+| | This computer (where the project folder is) | The Cardputer |
+| --- | --- | --- |
+| Has | The code, git, the `spkg` CLI, the build tools | Only the installed app, the launcher and the SPKG Store |
+| Happens here | Editing, every `spkg` command, every build, `git push` | The person opens the app and tries it |
+| Never | | Cloning, pulling, building, or running `spkg`. The project is not on the Cardputer. |
+
+A new version gets onto the Cardputer in one of two ways, and both start on this computer:
+
+1. **Directly, over the local network** (no internet or GitHub needed). `spkg run` builds the app here and sends it to
+   the Cardputer over SSH, then opens it there. `spkg dev` does the same on every save. MCP: `build_project`, then
+   `install_on_device`. First time only: `spkg connect`, also run here.
+2. **Through the SPKG server.** Commit and push to the default branch: the server builds every push. Then
+   `spkg install --build latest` sends that build to a Cardputer linked to the person's account, and it installs at
+   the device's next check-in (no SSH). The person can also press **Install on** with the Cardputer's name on the
+   build's page, or turn on **Test on your Cardputer** on the app's page so every new build installs by itself.
+   `spkg run --cloud` and `spkg deploy --install` build on the server and then install over SSH.
+
+After a change, either install it yourself (`spkg run`, when your terminal is on the person's computer and can reach
+the Cardputer) or tell the person exactly what to do **on their computer**, then what to try on the Cardputer:
+
+- Right: "I rebuilt it and put it on your Cardputer. Open the app and press Enter to hear the new beep."
+- Right: "In the project folder on your computer, run `spkg run`. Then try the app on your Cardputer."
+- Right: "I pushed the fix. When the server build finishes, run `spkg install --build latest` on your computer."
+- **Wrong, never say:** "clone the repo on the Cardputer", "pull on the Cardputer", "run `spkg run` on the
+  Cardputer", "build it on the device". Pushing to GitHub is for the server build and the Store, never for the
+  Cardputer to fetch.
+
 ## The device
 
 - **M5Stack Cardputer Zero**: a Raspberry Pi CM0 (RP3A0, four Cortex-A53 cores at 1 GHz), 512 MB of RAM, Linux based
   on Debian 13. Packages are `aarch64` only: ship arm64 Linux binaries or scripts.
 - **Screen**: 1.9 inch LCD, 320×170 pixels (ST7789), landscape.
 - **Keyboard**: 46 keys (TCA8418 matrix) with an `fn` key. No touch screen, no mouse.
-- **Sound**: ES8389 codec, a 1 W speaker, a microphone and a 3.5 mm headset jack, through ALSA.
+- **Sound**: ES8389 codec, a 1 W speaker, a microphone and a 3.5 mm headset jack, through ALSA. Playing and
+  recording both work, through PipeWire (below).
 
 ## How the app starts
 
@@ -36,7 +68,7 @@ Ask only for what the app uses. The person approves them when installing.
 | --- | --- |
 | `display` | `/dev/fb_lcd` (the panel), `/dev/fb0`, `/dev/fb1`, `/dev/dri`, and `/run/user` (the session bus and sound server sockets) |
 | `input` | `/dev/input` (the keyboard) |
-| `audio` | `/dev/snd` (ALSA: speaker, microphone, headset jack); play through PipeWire, see below. Needs an SPKG Installer from December 2026 or later; older ones refuse apps that ask for it. |
+| `audio` | `/dev/snd` (ALSA: speaker, microphone, headset jack): playing **and recording** sound. Go through PipeWire, see below. Needs an SPKG Installer from December 2026 or later; older ones refuse apps that ask for it. |
 | `storage.app` | `$SPKG_DATA_DIR` read-write. **Without it the data folder is not there and nothing persists.** |
 | `network` | Outbound network. Adding it sends a Stable release to review. |
 | `peripherals` | GPIO, I2C, SPI, IR and serial devices |
@@ -86,6 +118,13 @@ tmpfs that is cleared when the app exits. Save settings and state under `$SPKG_D
   you get `KEY_UP`, `KEY_DOWN`, `KEY_LEFT` and `KEY_RIGHT`, or the plain letter while `KEY_FN` (or `KEY_LEFTMETA`) is
   held. Handle both. If the app has no text entry, also accept F X Z C without `fn`, like the SPKG Store does.
 - Enter is `KEY_ENTER`. Esc is `` ` `` (`KEY_GRAVE`); treat `KEY_ESC` and `KEY_BACKSPACE` as back too.
+- **Symbols (Sym + key)** don't arrive as `KEY_COMMA`, `KEY_DOT` and so on. The driver sends codes borrowed from
+  other keys and `/usr/share/keymaps/tca8418_keypad_m5stack_keymap.map` (`keycode 90 = comma`) says which character
+  each one is: Sym + V is code 90 (`KEY_KATAKANA`) for `,`, Sym + B is 91 (`KEY_HIRAGANA`) for `.`, Sym + 7 is 51
+  (`KEY_COMMA`) for `&`, Sym + 5 is 41 (`KEY_GRAVE`, also Esc above) for `%`. A text field should read that file (the SPKG Store's
+  `store/app/src/input.cpp` has the same table built in).
+- **No key repeat**: holding a key sends one press and one release, never `value` 2. For Backspace or arrows that
+  repeat while held, time it yourself (the launcher and the Store wait 400 ms, then repeat every 50 ms).
 
 ## Playing sound (`audio`)
 
@@ -103,6 +142,45 @@ tmpfs that is cleared when the app exits. Save settings and state under `$SPKG_D
   fades so they don't click, repeated two or three times. For example 880 Hz for 0.18 s then 1175 Hz for 0.3 s,
   three times.
 - If no player works, fall back to something visible (flash the screen) and keep running.
+
+## Recording from the microphone (`audio`)
+
+**Recording works.** Checked on a real Cardputer Zero in December 2026: the Simple Tuner app reads the built-in
+microphone live with `pw-record`. You don't need to ask the person to confirm that the microphone works before you
+build an app that uses it.
+
+- Permissions: `audio` (it binds `/dev/snd`, which includes the microphone) and `display` (it brings
+  `$XDG_RUNTIME_DIR`, where the PipeWire socket is). The same as for playing sound; there is no separate
+  microphone permission.
+- PipeWire owns the sound card, so don't open it directly (`arecord -D hw:0`, `snd_pcm_open("hw:0,0")` fail with
+  "device busy"). Record through PipeWire instead.
+- Simplest: start `pw-record` as a child process and read raw samples from its stdout. This is what Simple Tuner
+  does:
+
+  ```sh
+  pw-record --rate 48000 --channels 1 --format s16 -      # raw 48 kHz mono 16-bit little-endian on stdout
+  ```
+
+  Fall back to `parecord --raw --rate=48000 --channels=1 --format=s16le`, then
+  `arecord -q -D default -f S16_LE -r 48000 -c 1 -t raw`. All three are on the stock image.
+- Use **48 kHz, 16-bit, mono**. Each sample is 2 bytes, so 48 000 samples are 96 000 bytes a second. Read in a
+  background thread (or with `poll()`), never in the drawing loop, so the screen doesn't freeze.
+- If the tool starts but sends no data for about 2 seconds, kill it and try the next one; if none works, show
+  "no microphone" on the screen and keep running. Stop the child process (SIGTERM) when the app exits.
+- To keep a recording, write a WAV file in `$SPKG_DATA_DIR` (needs `storage.app`). `/tmp` is cleared when the
+  app exits.
+- In C or C++, ALSA's `"default"` capture device or the PipeWire or PulseAudio client libraries work too.
+- Python, standard library only:
+
+  ```python
+  import subprocess, struct
+  rec = subprocess.Popen(["pw-record", "--rate", "48000", "--channels", "1", "--format", "s16", "-"],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+  chunk = rec.stdout.read(4800 * 2)                     # 0.1 s of audio
+  samples = struct.unpack("<%dh" % (len(chunk) // 2), chunk)
+  level = max(abs(s) for s in samples) / 32768          # 0.0 (silence) to 1.0 (loud)
+  rec.terminate()
+  ```
 
 ## Keeping the screen on
 
@@ -129,7 +207,8 @@ game being watched, an alert) asks the launcher to keep it on:
   built for your computer's CPU (x86-64, or a Mac's arm64 Mach-O) does not run: it must be an aarch64 Linux ELF.
 - **POSIX shell** (`#!/bin/sh`) always works and is fine for glue and launchers, but can't draw or read keys
   well by itself.
-- Command-line tools on the stock image include `pw-play`, `paplay` and `aplay`. Other tools may be missing:
+- Command-line tools on the stock image include `pw-play`, `paplay` and `aplay` (play), and `pw-record`,
+  `parecord` and `arecord` (record). Other tools may be missing:
   check with `command -v` and fall back gracefully. `spkg.json` can't declare system packages yet.
 
 ## Debugging on the device
@@ -232,14 +311,19 @@ int main(void) {
 
 ## Getting it onto a device
 
-- Set up a device once with `spkg connect pi@<host>`. Then `spkg run` builds and opens the app on it (`spkg dev`
-  reinstalls on every change; `spkg install` installs a package you already have) as a developer-signed build over
-  SSH. MCP: `build_project`, then `install_on_device`.
+Everything here runs on this computer; see "Where things run" at the top. The Cardputer never builds anything.
+
+- Set up a device once with `spkg connect pi@<host>`, run on this computer. Then `spkg run` builds the app on this
+  computer and sends it to the Cardputer over SSH as a developer-signed build (`spkg dev` reinstalls on every
+  change; `spkg install` installs a package you already have). MCP: `build_project`, then `install_on_device`.
+- Server build of a pushed commit, sent to a Cardputer linked to the account: `spkg install --build latest`.
 - Developer mode needs the SPKG Installer on the device (it comes with the SPKG Store package, at
   `/usr/bin/spkg-installer` or `/opt/spkg/bin/spkg-installer`) and SSH login with a key, not a password.
 - Through the Store: a Portal build of a pushed commit, then a release. Nightly builds reach devices that opted into
   Nightly; Beta and Stable go through `create_release`, `publish_release` and `promote_release`.
 - A release tag must match the version: `spkg.json` version `0.3.0` needs tag `v0.3.0`. With any other tag the build
   succeeds but isn't signed, and `get_build` shows the reason in `signing_error`.
+- The release's changelog is the `## 0.3.0` section of `CHANGELOG.md` at the tag. Stable needs one, Beta warns
+  without one, Nightly needs none. SPKG Store shows it on the app's page ("What's new").
 - Publishing and promoting need a token with `releases:write` (`spkg login --publish`). Without it, the person
   promotes the release in the Portal. The first Stable release of an app goes to review.

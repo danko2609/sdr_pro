@@ -8,6 +8,37 @@ does, try it on the device and approve anything that reaches other people. Serve
 Read the device runtime guide (`get_runtime_guide`, or `runtime.md` next to this file) before writing app code.
 When something goes wrong, check the troubleshooting guide (`get_guide` with topic `troubleshooting`).
 
+## Where things run (read this first)
+
+There are two machines. Keep them apart in everything you do and say.
+
+| | This computer (where the project folder is) | The Cardputer |
+| --- | --- | --- |
+| Has | The code, git, the `spkg` CLI, the build tools | Only the installed app, the launcher and the SPKG Store |
+| Happens here | Editing, every `spkg` command, every build, `git push` | The person opens the app and tries it |
+| Never | | Cloning, pulling, building, or running `spkg`. The project is not on the Cardputer. |
+
+A new version gets onto the Cardputer in one of two ways, and both start on this computer:
+
+1. **Directly, over the local network** (no internet or GitHub needed). `spkg run` builds the app here and sends it to
+   the Cardputer over SSH, then opens it there. `spkg dev` does the same on every save. MCP: `build_project`, then
+   `install_on_device`. First time only: `spkg connect`, also run here.
+2. **Through the SPKG server.** Commit and push to the default branch: the server builds every push. Then
+   `spkg install --build latest` sends that build to a Cardputer linked to the person's account, and it installs at
+   the device's next check-in (no SSH). The person can also press **Install on** with the Cardputer's name on the
+   build's page, or turn on **Test on your Cardputer** on the app's page so every new build installs by itself.
+   `spkg run --cloud` and `spkg deploy --install` build on the server and then install over SSH.
+
+After a change, either install it yourself (`spkg run`, when your terminal is on the person's computer and can reach
+the Cardputer) or tell the person exactly what to do **on their computer**, then what to try on the Cardputer:
+
+- Right: "I rebuilt it and put it on your Cardputer. Open the app and press Enter to hear the new beep."
+- Right: "In the project folder on your computer, run `spkg run`. Then try the app on your Cardputer."
+- Right: "I pushed the fix. When the server build finishes, run `spkg install --build latest` on your computer."
+- **Wrong, never say:** "clone the repo on the Cardputer", "pull on the Cardputer", "run `spkg run` on the
+  Cardputer", "build it on the device". Pushing to GitHub is for the server build and the Store, never for the
+  Cardputer to fetch.
+
 ## Talking with the person
 
 - Use plain words. Say "the app", "your Cardputer", "the Store", "the SPKG website", not "entrypoint", "manifest",
@@ -29,7 +60,7 @@ Ask at most three short questions, then propose a design and let them correct it
 - What should the app do, in one sentence?
 - What do they press, and what happens? (The keyboard has letters, Enter, the arrows on F X Z C with `fn`, and Esc
   on the `` ` `` key.)
-- Does it need sound, to remember things between runs, the internet, or hardware like the IR blaster or GPIO?
+- Does it need sound, the microphone, to remember things between runs, the internet, or hardware like the IR blaster or GPIO?
 
 Then show a sketch of the main screen (it's 320×170 pixels, about 26 characters by 10 lines of readable text) and
 the key map, in a few lines. Keep the first version small: one or two screens. Things they ask for later go into
@@ -69,6 +100,8 @@ Every app must:
   anything; `network` and `background` only when really needed (they send a Stable release to review).
 - **Save** settings and progress in `$SPKG_DATA_DIR`, and **log** to a file there, so you can find out what
   happened on the device.
+- **Record from the microphone through PipeWire** (`pw-record`, 48 kHz mono 16-bit, read in the background) when it
+  needs sound input. Recording works on the Cardputer; see the runtime guide.
 - **Play sound through PipeWire** (`pw-play`), 48 kHz stereo, loud steady tones. Keep the screen on with the
   ScreenSaver inhibit while something must stay visible.
 - Have a **100×100 RGBA PNG icon**, simple and bold. Draw one with a short script if the person has none.
@@ -83,16 +116,19 @@ Then:
 
 ## 5. Try it on the Cardputer
 
-1. Once per Cardputer, the person runs `spkg connect` in a terminal (ask them to, with the device's address from
-   its Settings, or `cardputer.local`). It sets up SSH key login, installs the SPKG Installer if it's missing and
+Everything in this step runs on this computer. The person only opens the app on the Cardputer and tries it.
+
+1. Once per Cardputer, the person runs `spkg connect` in a terminal on their computer (ask them to, with the
+   device's address from its Settings, or `cardputer.local`). It sets up SSH key login, installs the SPKG Installer if it's missing and
    remembers the device. The MCP tools can't type passwords, so they need this first.
-2. `spkg run` builds and opens the app on the Cardputer in one step. With the MCP tools: `build_project`, then
+2. `spkg run` builds the app on this computer and sends it to the Cardputer over SSH, then opens it. With the MCP tools: `build_project`, then
    `install_on_device`, which asks the person to approve the install. No compiler for a C or LVGL app here? `spkg
    run --docker` uses the build server's toolchain in Docker, and `spkg run --cloud` builds the pushed commit on the
-   server and installs that.
+   server and installs that. If you can't reach the Cardputer from your terminal, push and send the server build with
+   `spkg install --build latest`, or ask the person to run `spkg run` in the project folder on their computer.
 3. Ask them to open the app from the launcher and describe what they see, then try each key.
 4. Not working? Read `app.log` in the app's data folder over SSH, or ask them to press Esc and try again, and see
-   the troubleshooting guide. Fix, rebuild, reinstall, and ask again.
+   the troubleshooting guide. Fix, then rebuild and reinstall from this computer (step 2), and ask again.
 
 `spkg dev` rebuilds and reinstalls on every save, if you work in a terminal.
 
@@ -104,16 +140,21 @@ Then:
 2. **Link it.** `get_app` gives `portal_url`; the person opens it and links the repository there (only they can).
    `get_project_status` tells you when it's done.
 3. **Build on the website.** `start_build` with the pushed commit, then follow `get_build` and `get_build_log`.
-4. **Release.** Set `version` in `spkg.json` (for example `0.2.0`), commit, tag exactly `v0.2.0`, and push the tag.
-   That builds, signs and puts the release on Beta. A tag that doesn't match the version is built but not signed.
+4. **Release.** Set `version` in `spkg.json` (for example `0.2.0`) and write what changed in `CHANGELOG.md` under a
+   `## 0.2.0` heading (newest version first; for the first release, "- First version." plus what it does is
+   enough). Commit, tag exactly `v0.2.0`, and push the tag. That builds, signs and puts the release on Beta with its
+   changelog. A tag that doesn't match the version is built but not signed. Without a changelog the release still
+   reaches Beta, with a warning, but it can't go to Stable until it has one.
 5. **Test from the Store.** The person installs the Beta from the Store on the device (Beta must be on in the
    Store's settings) and tries it.
 6. **Store description.** Draft the one line (at most 40 characters, says what the app does) and the description
    (at most 300: what it does and which keys to press), show them with their character counts, and save them with
    `set_store_listing` once the person agrees. If one is too long, rewrite it; never cut it off.
 7. **Stable.** When they're happy, they promote the release in the SPKG website (or you do with `promote_release`
-   if the token has `releases:write` and they say yes). The first Stable release of an app is reviewed before it
-   shows in everyone's Store.
+   if the token has `releases:write` and they say yes). Stable needs a changelog: check `get_release` first, and if
+   it has a `changelog_warning`, show the person a draft and add it with `set_release_changelog` (or `spkg release
+   changelog 0.2.0 --file CHANGELOG.md`). The first Stable release of an app is reviewed before it shows in
+   everyone's Store.
 
 ## 7. Report back
 
