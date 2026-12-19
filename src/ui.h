@@ -24,7 +24,7 @@ public:
     void finish();  // saves everything
 
 private:
-    enum class View { Explore, Discover, Bands, Saved, Options, Help };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Messages };
     enum class Entry { None, Frequency, Name };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
@@ -36,6 +36,7 @@ private:
     void save_bookmark(double f, Mode m, const std::string& suggestion);
     void rename(int index);
     void start_discover(const Band* band, bool keep);
+    void save_scan();
     void go(View v);
     void toggle_record();
 
@@ -44,6 +45,7 @@ private:
     void key_bands(const KeyPress& k);
     void key_saved(const KeyPress& k);
     void key_options(const KeyPress& k);
+    void key_messages(const KeyPress& k);
     void key_entry(const KeyPress& k);
     void key_identify(const KeyPress& k);
 
@@ -53,6 +55,8 @@ private:
     void draw_saved(Canvas& c);
     void draw_options(Canvas& c);
     void draw_help(Canvas& c);
+    void draw_messages(Canvas& c);
+    void draw_guide(Canvas& c);  // what lives at this frequency, under the waterfall
     void draw_identify(Canvas& c);
     void draw_entry(Canvas& c);
     void draw_missing(Canvas& c);
@@ -72,7 +76,8 @@ private:
     Snapshot snap_;
     View view_{View::Explore};
     bool quit_{false}, dirty_{true}, mute_{false};
-    long settings_at_{0}, log_at_{0}, animate_at_{0};
+    long settings_at_{0}, log_at_{0}, animate_at_{0}, quit_at_{0};
+    float quit_hold_{0};  // 0..1 while Esc is held on the first screen
     std::string toast_;
     long toast_until_{0};
 
@@ -89,6 +94,7 @@ private:
     // Discover
     const Band* scan_band_{nullptr};  // null: the whole range
     bool scanned_{false};
+    int scan_pass_base_{0};  // sweeps done before this session
     std::vector<float> pano_, pano_peak_;
     std::vector<ScanHit> hits_;
     std::map<int, bool> is_new_;  // by hit id
@@ -96,6 +102,10 @@ private:
     int hit_id_{0}, hit_top_{0};
     bool moved_{false};
     double picked_{0};  // frequency opened from the list, so D can return to it
+
+    std::vector<Message> messages_;
+    int message_row_{0}, unread_{0};
+    bool guide_{true};
 
     int band_row_{0}, band_top_{0};
     int saved_row_{0}, saved_top_{0};

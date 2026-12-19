@@ -38,6 +38,12 @@ void Engine::set(const Tuning& t) {
 void Engine::snapshot(Snapshot& out) const {
     std::lock_guard<std::mutex> g(m_);
     out = snap_;
+    out.messages.clear();
+}
+
+std::vector<Message> Engine::take_messages() {
+    std::lock_guard<std::mutex> g(m_);
+    return std::move(snap_.messages);
 }
 
 void Engine::start_scan(double lo, double hi, bool keep) {
@@ -57,6 +63,24 @@ void Engine::start_scan(double lo, double hi, bool keep) {
     snap_.scanning = true;
     snap_.scan_lo = snap_.scan_at = scan_lo_;
     snap_.scan_hi = scan_hi_;
+}
+
+void Engine::background_scan(bool on) {
+    std::lock_guard<std::mutex> g(m_);
+    background_ = on;
+    snap_.background = on && !hits_.empty();
+}
+
+void Engine::load_scan(double lo, double hi, std::vector<ScanHit> hits) {
+    std::lock_guard<std::mutex> g(m_);
+    scan_lo_ = lo;
+    scan_hi_ = hi;
+    hits_ = std::move(hits);
+    pano_.assign(kPano, 0);
+    pano_peak_.assign(kPano, 0);
+    for (const ScanHit& h : hits_) next_id_ = std::max(next_id_, h.id + 1);
+    snap_.scan_lo = scan_lo_;
+    snap_.scan_hi = snap_.scan_at = scan_hi_;
 }
 
 void Engine::stop_scan() {
@@ -153,13 +177,42 @@ void Engine::loop() {
         }
         if (job != Job::Listen) wav_.close(), wav_path_.clear();
         switch (job) {
-            case Job::Listen: listen(); break;
+            case Job::Listen:
+                listen();
+                background_step();
+                break;
             case Job::Scan: scan_step(); break;
             case Job::Seek: seek_step(); break;
         }
     }
     audio_.stop();
     wav_.close();
+}
+
+// One sweep step now and then while listening, so the list stays fresh.
+void Engine::background_step() {
+    double lo, hi;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        if (!background_ || hits_.empty() || job_ != Job::Listen) return;
+        if (snap_.rec_seconds >= 0 || collecting_) return;  // never interrupt a recording or a capture
+        if (++background_at_ % 12) return;
+        lo = scan_lo_;
+        hi = scan_hi_;
+    }
+    const double was = centre_;
+    const Mode mode = mode_;
+    scan_step();
+    {
+        std::lock_guard<std::mutex> g(m_);
+        snap_.scanning = false;
+        snap_.background = true;
+    }
+    // Go back to what is being listened to.
+    if (was > 0 && centre_ != was) retune(was, tuned_ppm_);
+    mode_ = mode;
+    demod_.reset();
+    narrow_buf_.clear();
 }
 
 bool Engine::retune(double centre, float ppm) {
@@ -258,14 +311,17 @@ void Engine::listen() {
         wide_count_ = narrow_count_ = blocks_ = slow_count_ = 0;
         narrow_buf_.clear();
         demod_.reset();
+        sound_.reset();
         collecting_ = false;
     }
     if (t.mode != mode_ || t.width != width_) {
         mode_ = t.mode;
         width_ = t.width;
         demod_.set(mode_, width_);
+        sound_.reset();
     } else if (t.freq != last_freq_) {
         demod_.reset();
+        sound_.reset();
         narrow_buf_.clear();
         collecting_ = false;
     }
@@ -323,6 +379,11 @@ void Engine::listen() {
     }
 
     demod_.run(base_.data(), base_.size(), left_, right_);
+    decoders_.select(t.freq, mode_);
+    decoders_.push(base_.data(), base_.size(), demod_.discriminator(), left_, messages_);
+    // Only listen to the sound when there is really something there, so noise is not labelled.
+    if (snap_.open && snap_.snr > 7) sound_.push(left_);
+    else if (snap_.snr < 4) sound_.reset();
     const float target = hang_ > 0 || t.squelch == 0 ? 1.f : 0.f;
     for (size_t i = 0; i < left_.size(); ++i) {
         squelch_gain_ += 0.004f * (target - squelch_gain_);
@@ -385,6 +446,14 @@ void Engine::publish_spectrum() {
     snap_.stereo = demod_.stereo();
     snap_.rds = demod_.rds();
     snap_.ctcss = demod_.ctcss();
+    snap_.tag = sound_.now();
+    snap_.decoded = decoders_.status();
+    snap_.waiting = decoders_.waiting();
+    if (!messages_.empty()) {
+        snap_.messages.insert(snap_.messages.end(), messages_.begin(), messages_.end());
+        messages_.clear();
+        if (snap_.messages.size() > 60) snap_.messages.erase(snap_.messages.begin(), snap_.messages.end() - 60);
+    }
     snap_.freq_error = demod_.freq_error();
     snap_.clipping = clipping_;
     snap_.lost = src_->lost();
@@ -477,7 +546,7 @@ void Engine::merge_hits(const std::vector<Detection>& found) {
             if (!h.wide && std::fabs(h.freq - d.freq) < reach && (!match || std::fabs(h.freq - d.freq) < std::fabs(match->freq - d.freq))) match = &h;
         if (!match) {
             if (hits_.size() >= 400) continue;
-            hits_.push_back({next_id_++, d.freq, d.bandwidth, d.snr, d.snr, 1, pass_, pass_, false});
+            hits_.push_back({next_id_++, d.freq, d.bandwidth, d.snr, d.snr, 1, Tag::None, pass_, pass_, false});
             continue;
         }
         if (match->last_pass != pass_) ++match->seen;
@@ -512,7 +581,7 @@ void Engine::merge_wide() {
             match->snr = top;
             match->best = std::max(match->best, top);
         } else {
-            hits_.push_back({next_id_++, f, bw, top, top, 1, pass_, pass_, true});
+            hits_.push_back({next_id_++, f, bw, top, top, 1, Tag::None, pass_, pass_, true});
         }
         i = e;
     }

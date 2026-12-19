@@ -155,6 +155,17 @@ std::vector<Detection> detect_signals(const std::vector<float>& p, double centre
 
 // ---------------------------------------------------------------- signal analysis
 
+const char* openness_name(Openness o) {
+    static const char* n[] = {"OPEN", "CODED", "ENCRYPTED"};
+    return n[static_cast<int>(o)];
+}
+
+const char* openness_note(Openness o) {
+    static const char* n[] = {"Plain sound: tune in and listen.", "Digital, but not secret. It can be read with the right decoder.",
+                              "Scrambled with a key. It cannot be read without that key, by this app or any other."};
+    return n[static_cast<int>(o)];
+}
+
 const char* kind_name(Kind k) {
     static const char* n[] = {"No signal", "Plain carrier", "AM voice", "Narrow FM", "Broadcast FM", "FSK data", "PSK data", "Wideband", "Unclear"};
     return n[static_cast<int>(k)];
@@ -379,40 +390,42 @@ struct Profile {
     float symbols;
     Mode mode;
     const char* about;
+    Openness open{Openness::Plain};
+    const char* listen{""};
 };
 
 const Profile kProfiles[] = {
     {"FM radio station", 87.4e6, 108.1e6, 45e3f, 260e3f, bit(Kind::BroadcastFm) | bit(Kind::Other) | kWide, 0, Mode::WFM, "Music and speech. Tune to the middle and wait a few seconds for its name."},
     {"Air navigation beacon", 108e6, 117.975e6, 100, 25e3f, kAm | bit(Kind::Other), 0, Mode::AM, "VOR or ILS. Listen in AM for a slow Morse identifier."},
     {"Aircraft or tower voice", 117.975e6, 137e6, 100, 12e3f, kAm, 0, Mode::AM, "Pilots and controllers take turns on one frequency."},
-    {"Aircraft data (VDL)", 136.6e6, 137e6, 10e3f, 25e3f, kPsk, 10500, Mode::AM, "Digital messages between aircraft and ground."},
-    {"Weather satellite", 137e6, 138e6, 30e3f, 150e3f, kPsk | kFm | bit(Kind::BroadcastFm), 72000, Mode::NFM, "Meteor-M picture data, only while it passes overhead."},
-    {"APRS position data", 144.79e6, 144.81e6, 5e3f, 20e3f, kFsk, 1200, Mode::NFM, "Amateurs sending positions and weather in short bursts."},
+    {"Aircraft data (VDL)", 136.6e6, 137e6, 10e3f, 25e3f, kPsk, 10500, Mode::AM, "Digital messages between aircraft and ground.", Openness::Coded, ""},
+    {"Weather satellite", 137e6, 138e6, 30e3f, 150e3f, kPsk | kFm | bit(Kind::BroadcastFm), 72000, Mode::NFM, "Meteor-M picture data, only while it passes overhead.", Openness::Coded, ""},
+    {"APRS position data", 144.79e6, 144.81e6, 5e3f, 20e3f, kFsk, 1200, Mode::NFM, "Amateurs sending positions and weather in short bursts.", Openness::Coded, "SDR Pro reads these: positions and weather appear in Messages."},
     {"Amateur FM voice", 144e6, 146e6, 4e3f, 20e3f, kFm, 0, Mode::NFM, "A repeater or a direct contact."},
     {"Amateur FM voice", 430e6, 440e6, 4e3f, 20e3f, kFm, 0, Mode::NFM, "A repeater or a direct contact."},
     {"Amateur SSB or Morse", 144e6, 144.5e6, 50, 4e3f, bit(Kind::Other) | bit(Kind::Carrier) | bit(Kind::AmVoice), 0, Mode::USB, "Long-distance contacts. Use USB or CW and tune slowly."},
-    {"Ship data (AIS)", 161.95e6, 162.05e6, 8e3f, 30e3f, kFsk, 9600, Mode::NFM, "Each burst carries one ship's position."},
+    {"Ship data (AIS)", 161.95e6, 162.05e6, 8e3f, 30e3f, kFsk, 9600, Mode::NFM, "Each burst carries one ship's position.", Openness::Coded, "SDR Pro reads these: ship names and positions appear in Messages."},
     {"Marine FM voice", 156e6, 162.05e6, 4e3f, 20e3f, kFm, 0, Mode::NFM, "Ships, ports and coast stations."},
-    {"Pager network (POCSAG)", 138e6, 174e6, 7e3f, 20e3f, kFsk, 1200, Mode::NFM, "Text pagers: a harsh rattling sound."},
-    {"Pager network (POCSAG)", 440e6, 470e6, 7e3f, 20e3f, kFsk, 1200, Mode::NFM, "Text pagers: a harsh rattling sound."},
-    {"DMR digital radio", 136e6, 174e6, 6e3f, 14e3f, kFsk, 4800, Mode::NFM, "Digital voice with two time slots. Buzzes in FM."},
-    {"DMR digital radio", 400e6, 470e6, 6e3f, 14e3f, kFsk, 4800, Mode::NFM, "Digital voice with two time slots. Buzzes in FM."},
+    {"Pager network (POCSAG)", 138e6, 174e6, 7e3f, 20e3f, kFsk, 1200, Mode::NFM, "Text pagers: a harsh rattling sound.", Openness::Coded, "SDR Pro reads these: the text appears in Messages."},
+    {"Pager network (POCSAG)", 440e6, 470e6, 7e3f, 20e3f, kFsk, 1200, Mode::NFM, "Text pagers: a harsh rattling sound.", Openness::Coded, "SDR Pro reads these: the text appears in Messages."},
+    {"DMR digital radio", 136e6, 174e6, 6e3f, 14e3f, kFsk, 4800, Mode::NFM, "Digital voice with two time slots. Buzzes in FM.", Openness::Coded, "Voice is digital. SDR Pro shows the channel details; the speech needs a DMR decoder, and some networks encrypt it."},
+    {"DMR digital radio", 400e6, 470e6, 6e3f, 14e3f, kFsk, 4800, Mode::NFM, "Digital voice with two time slots. Buzzes in FM.", Openness::Coded, "Voice is digital. SDR Pro shows the channel details; the speech needs a DMR decoder, and some networks encrypt it."},
     {"Walkie-talkie (PMR446)", 446e6, 446.2e6, 3e3f, 14e3f, kFm, 0, Mode::NFM, "Licence-free handheld radio, usually within a few kilometres."},
     {"Two-way radio voice", 68e6, 87.5e6, 3e3f, 20e3f, kFm, 0, Mode::NFM, "Business or public service radio."},
     {"Two-way radio voice", 146e6, 174e6, 3e3f, 20e3f, kFm, 0, Mode::NFM, "Business or public service radio."},
     {"Two-way radio voice", 410e6, 470e6, 3e3f, 20e3f, kFm, 0, Mode::NFM, "Business or public service radio."},
-    {"TETRA network", 380e6, 430e6, 15e3f, 28e3f, kPsk, 18000, Mode::NFM, "Digital trunked radio, usually encrypted. Base stations send all the time."},
-    {"Weather balloon (RS41)", 400.1e6, 406.1e6, 4e3f, 16e3f, kFsk, 4800, Mode::NFM, "A radiosonde climbing to 30 km, sending once a second."},
-    {"Car key or sensor", 433e6, 434.8e6, 100, 160e3f, kAny & ~kWide, 0, Mode::AM, "Remotes, weather stations and tyre sensors send bursts well under a second long."},
-    {"LoRa or meter data", 863e6, 870e6, 20e3f, 300e3f, kAny, 0, Mode::NFM, "Smart meters, alarms and Internet-of-Things sensors."},
-    {"Railway radio (GSM-R)", 918e6, 925e6, 150e3f, 300e3f, kAny, 0, Mode::WFM, "Digital train radio from towers along the line."},
-    {"GSM phone tower", 925e6, 950e6, 150e3f, 320e3f, kAny, 0, Mode::WFM, "A 2G carrier, 200 kHz wide."},
-    {"LTE or 3G phone tower", 925e6, 950e6, 320e3f, 2.1e6f, kWide, 0, Mode::WFM, "3G and LTE fill whole blocks, so you may see only a piece."},
-    {"LTE phone tower", 758e6, 821e6, 260e3f, 2.1e6f, kWide, 0, Mode::WFM, "Wider than the view, so only a piece of it is visible."},
-    {"Phone or tablet", 832e6, 862e6, 150e3f, 2.1e6f, kWide | bit(Kind::Other), 0, Mode::WFM, "A phone near you talking to its tower."},
-    {"Phone or tablet", 880e6, 915e6, 150e3f, 2.1e6f, kWide | bit(Kind::Other) | bit(Kind::BroadcastFm), 0, Mode::WFM, "A phone near you talking to its tower."},
-    {"DAB+ radio block", 174e6, 230e6, 900e3f, 1.8e6f, kWide, 0, Mode::WFM, "Around a dozen digital stations in one block."},
-    {"Digital TV channel", 470e6, 694e6, 1e6f, 8e6f, kWide, 0, Mode::WFM, "8 MHz wide, so it fills the whole view."},
+    {"TETRA network", 380e6, 430e6, 15e3f, 28e3f, kPsk, 18000, Mode::NFM, "Digital trunked radio, usually encrypted. Base stations send all the time.", Openness::Encrypted, "Police and emergency networks are encrypted with AES. Nobody can listen in without the key."},
+    {"Weather balloon (RS41)", 400.1e6, 406.1e6, 4e3f, 16e3f, kFsk, 4800, Mode::NFM, "A radiosonde climbing to 30 km, sending once a second.", Openness::Coded, "SDR Pro reads these: height, speed and position appear in Messages."},
+    {"Car key or sensor", 433e6, 434.8e6, 100, 160e3f, kAny & ~kWide, 0, Mode::AM, "Remotes, weather stations and tyre sensors send bursts well under a second long.", Openness::Coded, "SDR Pro reads common weather sensors; car keys use rolling codes and stay closed."},
+    {"LoRa or meter data", 863e6, 870e6, 20e3f, 300e3f, kAny, 0, Mode::NFM, "Smart meters, alarms and Internet-of-Things sensors.", Openness::Coded, ""},
+    {"Railway radio (GSM-R)", 918e6, 925e6, 150e3f, 300e3f, kAny, 0, Mode::WFM, "Digital train radio from towers along the line.", Openness::Encrypted, ""},
+    {"GSM phone tower", 925e6, 950e6, 150e3f, 320e3f, kAny, 0, Mode::WFM, "A 2G carrier, 200 kHz wide.", Openness::Encrypted, ""},
+    {"LTE or 3G phone tower", 925e6, 950e6, 320e3f, 2.1e6f, kWide, 0, Mode::WFM, "3G and LTE fill whole blocks, so you may see only a piece.", Openness::Encrypted, ""},
+    {"LTE phone tower", 758e6, 821e6, 260e3f, 2.1e6f, kWide, 0, Mode::WFM, "Wider than the view, so only a piece of it is visible.", Openness::Encrypted, ""},
+    {"Phone or tablet", 832e6, 862e6, 150e3f, 2.1e6f, kWide | bit(Kind::Other), 0, Mode::WFM, "A phone near you talking to its tower.", Openness::Encrypted, ""},
+    {"Phone or tablet", 880e6, 915e6, 150e3f, 2.1e6f, kWide | bit(Kind::Other) | bit(Kind::BroadcastFm), 0, Mode::WFM, "A phone near you talking to its tower.", Openness::Encrypted, ""},
+    {"DAB+ radio block", 174e6, 230e6, 900e3f, 1.8e6f, kWide, 0, Mode::WFM, "Around a dozen digital stations in one block.", Openness::Coded, "Digital radio. Hearing it needs a DAB decoder, which does not fit on this receiver."},
+    {"Digital TV channel", 470e6, 694e6, 1e6f, 8e6f, kWide, 0, Mode::WFM, "8 MHz wide, so it fills the whole view.", Openness::Coded, ""},
 };
 
 }  // namespace
@@ -442,7 +455,7 @@ std::vector<Guess> identify(double freq, const Features& f) {
         if (p.hi - p.lo < 1e6) score += 8;
         if (score < 30) continue;
         std::snprintf(why, sizeof why, "Fits: %s", reason.c_str());
-        out.push_back({p.name, why, p.about, std::min(score, 97), p.mode});
+        out.push_back({p.name, why, p.about, std::min(score, 97), p.mode, p.open, p.listen});
     }
     if (const KnownFreq* k = known_near(at, f.bandwidth > 500e3f ? 200e3 : 3e3); k && f.kind != Kind::Wide) {
         bool raised = false;

@@ -25,6 +25,11 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
   only after a second sweep sees them. Eight or more bare lines in one view are treated as local interference.
 - `identify` scores a capture against the band plan, width, modulation, symbol rate and tones.
 - `bandplan` holds the European bands.
+- `sound` listens to the demodulated audio and decides between speech, music, data and a plain tone, from pauses,
+  loudness swing, pitch movement and the rhythm of the syllables. Each clue is capped, so one odd measurement
+  cannot decide it alone.
+- `decode` holds the decoders for openly coded signals, and picks the ones that suit where the receiver is tuned.
+  Everything encrypted is labelled, never attacked.
 - The sound goes through PipeWire (`pw-cat`), falling back to `aplay`.
 
 Settings, bookmarks, history and recordings live in `$SPKG_DATA_DIR`.

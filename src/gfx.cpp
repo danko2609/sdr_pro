@@ -53,7 +53,7 @@ int Canvas::width(const Font& f, const std::string& s) {
     for (char ch : s) {
         const unsigned c = static_cast<unsigned char>(ch);
         if (c >= 1 && c <= 5) w += kIcon;
-        else if (c >= 32 && c < 127) w += f.glyphs[c - 32].advance;
+        else if (c >= 32 && c <= 127) w += f.glyphs[c - 32].advance;
     }
     return w;
 }
@@ -78,7 +78,7 @@ int Canvas::text(const Font& f, int x, int y, const std::string& s, Rgb col) {
             x += kIcon;
             continue;
         }
-        if (c < 32 || c >= 127) continue;
+        if (c < 32 || c > 127) continue;  // 127 is the degree sign
         const Glyph& g = f.glyphs[c - 32];
         const uint8_t* a = f.alpha + g.offset;
         for (int j = 0; j < g.h; ++j)

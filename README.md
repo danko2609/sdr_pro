@@ -18,7 +18,13 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 - **Explore**: live spectrum and waterfall, with markers over the signals in view.
 - **Discover**: sweeps one band, or 50 to 948 MHz in about a minute, and lists what it finds. New signals are marked,
   and each shows how often it was on the air.
-- **Identify**: measures width, modulation, symbol rate and tones, then names the likely signal and says why.
+- **Identify**: measures width, modulation, symbol rate and tones, then names the likely signal and says why,
+  and marks it as open, coded or encrypted.
+- **Reads what is open**: weather sensors and remotes on 433 MHz, amateur positions and weather (APRS), ship
+  reports (AIS), pager text (POCSAG), weather balloons (RS41), DMR channel details and Morse identifiers. They
+  collect in Messages, on the J key.
+- **Tells speech from music**: a VOICE or MUSIC tag on what you are listening to, and on signals in the list.
+- **Keeps sweeping** in the background while you listen, and remembers what it found between sessions.
 - **Bands**: what lives where in Europe, in plain words.
 - **Listen**: FM stereo with station names (RDS), narrow FM with CTCSS tones, AM, USB, LSB and CW. Record to WAV.
 - **Bookmarks and history** of everything it found.
@@ -37,8 +43,9 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 | K | Save a bookmark | P | Peak hold |
 | O | Options | T | Waterfall colours |
 | H | Help | R | Record |
+| J | Messages | G | Guide line |
 
-Esc goes back, and quits from the first screen.
+Esc goes back. Holding it closes the app.
 
 ## Receiver
 
@@ -50,7 +57,9 @@ through the Linux driver (`/dev/swradio0`), so nothing has to be installed on th
 - The driver sets the gain by itself.
 - The stick makes some false lines of its own. The app hides the known ones and shows **NOISY** when nearby
   electronics fill the view. Moving the antenna away from the Cardputer helps.
-- Encrypted or digital voice is identified, not decoded. Rules on what you may listen to differ by country.
+- Only openly coded signals are decoded. Anything encrypted, such as TETRA, phone networks or encrypted DMR,
+  is labelled as such and left alone: without the key it cannot be read, by this app or any other.
+- Rules on what you may listen to and pass on differ by country.
 
 ## Building
 
