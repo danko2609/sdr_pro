@@ -1,0 +1,30 @@
+# SDR Pro design
+
+## Look
+
+The waterfall is the subject, so the interface takes its colours from it: dark ink background, ember spectrum, amber
+for the thing you are tuned to, mint for good news (a strong signal, NEW, stereo), rose for trouble. The logo is the
+same picture: an amber peak over ember waterfall bars.
+
+The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; everything else is Montserrat.
+
+## Rules
+
+1. The frequency is always the biggest thing on the listening screen.
+2. The bottom bar always shows the keys that work right now.
+3. Say what a signal *is* before its numbers, and say what the guess is based on.
+4. Colour never carries meaning alone: there is a word or a number next to it.
+
+## How it works
+
+- `engine` owns the receiver in its own thread and does one job at a time: listen, sweep, seek or capture. The screen
+  only reads snapshots from it.
+- A sweep moves in 2 MHz steps. The tuner leaves spikes at the middle of each step, so these are ignored, and every
+  other sweep is shifted by 100 kHz to look there properly.
+- `analysis` finds signals by comparing each channel with the noise floor. Weak narrow hits are stored in the history
+  only after a second sweep sees them. Eight or more bare lines in one view are treated as local interference.
+- `identify` scores a capture against the band plan, width, modulation, symbol rate and tones.
+- `bandplan` holds the European bands.
+- The sound goes through PipeWire (`pw-cat`), falling back to `aplay`.
+
+Settings, bookmarks, history and recordings live in `$SPKG_DATA_DIR`.

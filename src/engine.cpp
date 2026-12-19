@@ -1,0 +1,559 @@
+#include "engine.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+
+#include "bandplan.h"
+
+const float kSquelchDb[kSquelchSteps] = {-100, 4, 7, 10, 15, 20};
+
+namespace {
+constexpr double kRate = Source::kRate;
+constexpr double kUsable = 2.0e6;  // the filter edges outside this are too weak
+constexpr float kBase = 240000.f;
+
+float db(float x) { return 10 * std::log10(x + 1e-20f); }
+}  // namespace
+
+Engine::Engine(Opener opener, bool audio) : opener_(std::move(opener)), audio_on_(audio) {
+    stage1_.init(lowpass(71, 108e3f / static_cast<float>(kRate) + 0.012f), 10);
+    win_wide_ = hann(kWide);
+    win_narrow_ = hann(kNarrow);
+    win_scan_ = hann(4096);
+    snap_.status = "Starting the receiver";
+    thread_ = std::thread([this] { loop(); });
+}
+
+Engine::~Engine() {
+    quit_ = true;
+    thread_.join();
+}
+
+void Engine::set(const Tuning& t) {
+    std::lock_guard<std::mutex> g(m_);
+    want_ = t;
+}
+
+void Engine::snapshot(Snapshot& out) const {
+    std::lock_guard<std::mutex> g(m_);
+    out = snap_;
+}
+
+void Engine::start_scan(double lo, double hi, bool keep) {
+    std::lock_guard<std::mutex> g(m_);
+    // Networks and TV fill whole views: include some neighbouring spectrum for comparison.
+    if (band_at((lo + hi) / 2).wide) lo -= 6e6, hi += 6e6;
+    scan_lo_ = std::max(lo, Source::kMin);
+    scan_hi_ = std::min(hi, Source::kMax);
+    job_ = Job::Scan;
+    ++job_serial_;
+    if (!keep) {
+        hits_.clear();
+        pano_.assign(kPano, 0);
+        pano_peak_.assign(kPano, 0);
+        snap_.scan_pass = 0;
+    }
+    snap_.scanning = true;
+    snap_.scan_lo = snap_.scan_at = scan_lo_;
+    snap_.scan_hi = scan_hi_;
+}
+
+void Engine::stop_scan() {
+    std::lock_guard<std::mutex> g(m_);
+    if (job_ != Job::Scan) return;
+    job_ = Job::Listen;
+    ++job_serial_;
+    snap_.scanning = false;
+}
+
+void Engine::scan_data(std::vector<float>& now, std::vector<float>& peak, std::vector<ScanHit>& hits) const {
+    std::lock_guard<std::mutex> g(m_);
+    now = pano_;
+    peak = pano_peak_;
+    hits = hits_;
+}
+
+void Engine::seek(int direction) {
+    std::lock_guard<std::mutex> g(m_);
+    job_ = Job::Seek;
+    seek_dir_ = direction;
+    seek_done_ = false;
+    ++job_serial_;
+    snap_.seeking = true;
+}
+
+void Engine::cancel_seek() {
+    std::lock_guard<std::mutex> g(m_);
+    if (job_ != Job::Seek) return;
+    job_ = Job::Listen;
+    ++job_serial_;
+    snap_.seeking = false;
+}
+
+bool Engine::seek_result(double& f) {
+    std::lock_guard<std::mutex> g(m_);
+    if (!seek_done_) return false;
+    seek_done_ = false;
+    f = seek_freq_;
+    return true;
+}
+
+void Engine::request_capture() {
+    std::lock_guard<std::mutex> g(m_);
+    capture_wanted_ = true;
+    capture_ready_ = false;
+}
+
+bool Engine::take_capture(Capture& out) {
+    std::lock_guard<std::mutex> g(m_);
+    if (!capture_ready_) return false;
+    capture_ready_ = false;
+    out = std::move(capture_);
+    return true;
+}
+
+void Engine::record(const std::string& path) {
+    std::lock_guard<std::mutex> g(m_);
+    record_path_ = path;
+}
+
+// ---------------------------------------------------------------- engine thread
+
+void Engine::loop() {
+    while (!quit_) {
+        if (!src_) {
+            std::string error;
+            src_ = opener_(error);
+            {
+                std::lock_guard<std::mutex> g(m_);
+                snap_.connected = src_ != nullptr;
+                snap_.status = error;
+                if (src_) snap_.device = src_->name();
+            }
+            centre_ = 0;
+            serial_seen_ = -1;
+            if (!src_) {
+                for (int i = 0; i < 10 && !quit_; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                continue;
+            }
+        }
+        Job job;
+        {
+            std::lock_guard<std::mutex> g(m_);
+            job = job_;
+            if (job_serial_ != serial_seen_) {
+                serial_seen_ = job_serial_;
+                step_ = seek_steps_ = 0;
+                pass_ = snap_.scan_pass;
+                seek_centre_ = 0;
+                step_floor_.clear();
+                if (job == Job::Listen) centre_ = 0;
+            }
+        }
+        if (job != Job::Listen) wav_.close(), wav_path_.clear();
+        switch (job) {
+            case Job::Listen: listen(); break;
+            case Job::Scan: scan_step(); break;
+            case Job::Seek: seek_step(); break;
+        }
+    }
+    audio_.stop();
+    wav_.close();
+}
+
+bool Engine::retune(double centre, float ppm) {
+    // The crystal runs fast or slow by ppm, so ask for a slightly different frequency.
+    if (!src_->tune(centre / (1 + ppm * 1e-6))) {
+        lose_source("The SDR stopped answering.");
+        return false;
+    }
+    centre_ = centre;
+    tuned_ppm_ = ppm;
+    return true;
+}
+
+void Engine::lose_source(const char* why) {
+    src_.reset();
+    audio_.stop();
+    std::lock_guard<std::mutex> g(m_);
+    snap_.connected = false;
+    snap_.status = why;
+}
+
+// Reads a block, removes the receiver's DC offset and I/Q imbalance.
+bool Engine::next_block(std::vector<cf>& out) {
+    bool timeout = false;
+    if (!src_->read(raw_, timeout)) {
+        lose_source("The SDR was unplugged.");
+        return false;
+    }
+    if (timeout) return false;
+    const size_t n = raw_.size() / 2;
+    out.resize(n);
+    float* f = reinterpret_cast<float*>(out.data());
+    uint32_t si = 0, sq = 0, clipped = 0;
+    for (size_t i = 0; i < n; ++i) {
+        si += raw_[2 * i];
+        sq += raw_[2 * i + 1];
+        clipped += raw_[2 * i] == 0 || raw_[2 * i] == 255;
+    }
+    clipping_ = clipped > n / 200;
+    const float mi = static_cast<float>(si) / static_cast<float>(n), mq = static_cast<float>(sq) / static_cast<float>(n);
+    float ii = 0, qq = 0, iq = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const float a = (static_cast<float>(raw_[2 * i]) - mi) / 128.f, b = (static_cast<float>(raw_[2 * i + 1]) - mq) / 128.f;
+        f[2 * i] = a;
+        f[2 * i + 1] = b;
+        ii += a * a;
+        qq += b * b;
+        iq += a * b;
+    }
+    const float nn = static_cast<float>(n), k = 0.05f;
+    i2_ += k * (ii / nn - i2_);
+    q2_ += k * (qq / nn - q2_);
+    iq_ += k * (iq / nn - iq_);
+    const float lean = std::clamp(iq_ / std::max(i2_, 1e-9f), -0.2f, 0.2f);
+    const float rest = std::max(q2_ - lean * iq_, 1e-9f);
+    const float gain = std::clamp(std::sqrt(i2_ / rest), 0.8f, 1.25f);
+    for (size_t i = 0; i < n; ++i) f[2 * i + 1] = (f[2 * i + 1] - lean * f[2 * i]) * gain;
+    return true;
+}
+
+// Adds power per Hz to acc, lowest frequency first.
+void Engine::power_spectrum(const cf* x, int n, const Fft& fft, const std::vector<float>& win, std::vector<float>& acc) {
+    scratch_.resize(n);
+    for (int i = 0; i < n; ++i) scratch_[i] = x[i] * win[i];
+    fft.run(scratch_.data());
+    acc.resize(n, 0);
+    const float rate = n == kNarrow ? kBase : static_cast<float>(kRate);
+    const float k = 1.f / (static_cast<float>(n) * 0.375f * rate);
+    for (int i = 0; i < n; ++i) acc[i] += std::norm(scratch_[(i + n / 2) & (n - 1)]) * k;
+}
+
+void Engine::listen() {
+    Tuning t;
+    std::string rec;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        t = want_;
+        rec = record_path_;
+    }
+    if (rec != wav_path_) {
+        wav_path_ = rec;
+        if (rec.empty()) wav_.close();
+        else wav_.open(rec);
+    }
+
+    // Keep the tuned frequency inside the view but away from its centre, where the
+    // receiver's own DC spike sits.
+    const double clear = t.mode == Mode::WFM ? 130e3 : 50e3;
+    const double off = t.freq - centre_;
+    if (centre_ == 0 || std::fabs(off) > 900e3 || std::fabs(off) < clear || t.ppm != tuned_ppm_) {
+        const double ahead = t.freq >= last_freq_ ? 400e3 : -400e3;
+        const double c = std::clamp(t.freq + ahead, Source::kMin, Source::kMax);
+        if (!retune(std::fabs(t.freq - c) < clear ? t.freq - ahead : c, t.ppm)) return;
+        std::fill(acc_wide_.begin(), acc_wide_.end(), 0.f);
+        std::fill(acc_narrow_.begin(), acc_narrow_.end(), 0.f);
+        wide_count_ = narrow_count_ = blocks_ = slow_count_ = 0;
+        narrow_buf_.clear();
+        demod_.reset();
+        collecting_ = false;
+    }
+    if (t.mode != mode_ || t.width != width_) {
+        mode_ = t.mode;
+        width_ = t.width;
+        demod_.set(mode_, width_);
+    } else if (t.freq != last_freq_) {
+        demod_.reset();
+        narrow_buf_.clear();
+        collecting_ = false;
+    }
+    if (t.freq != last_freq_) hang_ = 0;
+    last_freq_ = t.freq;
+
+    if (!next_block(block_)) return;
+
+    for (size_t at = 0; at + kWide <= block_.size(); at += block_.size() / 2) {
+        power_spectrum(&block_[at], kWide, fft_wide_, win_wide_, acc_wide_);
+        ++wide_count_;
+    }
+
+    shifted_ = block_;
+    mixer_.set(-(t.freq - centre_) / kRate);
+    mixer_.run(shifted_.data(), shifted_.size());
+    stage1_.run(shifted_.data(), shifted_.size(), base_);
+
+    narrow_buf_.insert(narrow_buf_.end(), base_.begin(), base_.end());
+    size_t used = 0;
+    for (; used + kNarrow <= narrow_buf_.size(); used += kNarrow) {
+        power_spectrum(&narrow_buf_[used], kNarrow, fft_narrow_, win_narrow_, acc_narrow_);
+        ++narrow_count_;
+    }
+    narrow_buf_.erase(narrow_buf_.begin(), narrow_buf_.begin() + static_cast<long>(used));
+
+    {
+        std::lock_guard<std::mutex> g(m_);
+        if (capture_wanted_ && slow_count_ >= 4) {
+            capture_wanted_ = false;
+            collecting_ = true;
+            collect_.clear();
+        }
+    }
+    if (collecting_) {
+        collect_.insert(collect_.end(), base_.begin(), base_.end());
+        if (collect_.size() >= 144000) {
+            collecting_ = false;
+            // Width of whatever sits here in the full view.
+            const int n = kWide, at = static_cast<int>((t.freq - centre_) / kRate * n) + n / 2, half = 30;
+            const float noise = percentile({slow_.begin() + n / 11, slow_.end() - n / 11}, 0.25f);
+            auto level = [&](int i) {
+                float s = 0;
+                for (int k = std::max(0, i - half); k < std::min(n, i + half); ++k) s += slow_[k];
+                return s / (2 * half);
+            };
+            int l = at, r = at;
+            while (l > half && level(l) > noise * 3) l -= 8;
+            while (r < n - half && level(r) > noise * 3) r += 8;
+            std::lock_guard<std::mutex> g(m_);
+            capture_ = {std::move(collect_), noise, static_cast<float>((r - l) * kRate / n), t.freq};
+            capture_ready_ = true;
+            collect_ = {};
+        }
+    }
+
+    demod_.run(base_.data(), base_.size(), left_, right_);
+    const float target = hang_ > 0 || t.squelch == 0 ? 1.f : 0.f;
+    for (size_t i = 0; i < left_.size(); ++i) {
+        squelch_gain_ += 0.004f * (target - squelch_gain_);
+        left_[i] *= squelch_gain_;
+        right_[i] *= squelch_gain_;
+    }
+    if (wav_.active()) wav_.write(left_, right_);
+    if (audio_on_) audio_.write(left_, right_, t.mute ? 0.f : t.gain);
+
+    if (++blocks_ >= 3) publish_spectrum();
+}
+
+void Engine::publish_spectrum() {
+    const float kw = 1.f / static_cast<float>(std::max(1, wide_count_)), kn = 1.f / static_cast<float>(std::max(1, narrow_count_));
+    for (float& v : acc_wide_) v *= kw;
+    for (float& v : acc_narrow_) v *= kn;
+    const int mid = kWide / 2;
+    flatten_centre(acc_wide_, kRate);
+
+    const int edge = kWide / 11;
+    const float floor = percentile({acc_wide_.begin() + edge, acc_wide_.end() - edge}, 0.3f) * 1.15f;
+
+    if (slow_count_ == 0) slow_ = acc_wide_;
+    const float a = std::max(0.12f, 1.f / static_cast<float>(++slow_count_));
+    for (int i = 0; i < kWide; ++i) slow_[i] += a * (acc_wide_[i] - slow_[i]);
+
+    const double bin = kRate / kWide;
+    const int at = static_cast<int>(std::lround((last_freq_ - centre_) / bin)) + mid;
+    const int half = std::max(2, static_cast<int>(mode_bandwidth(mode_, width_) / 2 / bin));
+    float sum = 0;
+    int count = 0;
+    const int shift = mode_ == Mode::USB ? half : mode_ == Mode::LSB ? -half : 0;
+    for (int i = at + shift - half; i <= at + shift + half; ++i)
+        if (i >= 0 && i < kWide) sum += acc_wide_[i], ++count;
+    const float snr = db(sum / static_cast<float>(std::max(1, count))) - db(floor);
+
+    Tuning t;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        t = want_;
+    }
+    if (snr >= kSquelchDb[t.squelch]) hang_ = 10;
+    else if (hang_ > 0) --hang_;
+
+    std::vector<Detection> found;
+    const bool refresh = slow_count_ % 10 == 4;
+    bool comb = false;
+    if (refresh) found = detect_signals(slow_, centre_, kRate, centre_ - kUsable / 2, centre_ + kUsable / 2, &comb);
+
+    std::lock_guard<std::mutex> g(m_);
+    ++snap_.frame;
+    snap_.centre = centre_;
+    snap_.wide.resize(kWide);
+    snap_.narrow.resize(kNarrow);
+    for (int i = 0; i < kWide; ++i) snap_.wide[i] = db(acc_wide_[i]);
+    for (int i = 0; i < kNarrow && i < static_cast<int>(acc_narrow_.size()); ++i) snap_.narrow[i] = db(acc_narrow_[i]);
+    snap_.floor = db(floor);
+    snap_.snr = snr;
+    snap_.open = hang_ > 0 || t.squelch == 0;
+    snap_.stereo = demod_.stereo();
+    snap_.rds = demod_.rds();
+    snap_.ctcss = demod_.ctcss();
+    snap_.freq_error = demod_.freq_error();
+    snap_.clipping = clipping_;
+    snap_.lost = src_->lost();
+    snap_.rec_seconds = wav_.active() ? wav_.seconds() : -1;
+    if (refresh) snap_.signals = std::move(found), snap_.comb = comb;
+    else if (slow_count_ == 1) snap_.signals.clear(), snap_.comb = false;
+    std::fill(acc_wide_.begin(), acc_wide_.end(), 0.f);
+    std::fill(acc_narrow_.begin(), acc_narrow_.end(), 0.f);
+    wide_count_ = narrow_count_ = blocks_ = 0;
+}
+
+bool Engine::average(double centre, float ppm, int blocks, std::vector<float>& out) {
+    if (centre != centre_ || ppm != tuned_ppm_) {
+        if (!retune(centre, ppm)) return false;
+    }
+    out.assign(4096, 0);
+    int count = 0;
+    for (int b = 0; b < blocks; ++b) {
+        if (!next_block(block_)) return false;
+        for (size_t at = 0; at + 4096 <= block_.size(); at += 4096) {
+            power_spectrum(&block_[at], 4096, fft_scan_, win_scan_, out);
+            ++count;
+        }
+    }
+    for (float& v : out) v /= static_cast<float>(count);
+    flatten_centre(out, kRate);
+    return true;
+}
+
+void Engine::scan_step() {
+    double lo, hi;
+    float ppm;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        lo = scan_lo_;
+        hi = scan_hi_;
+        ppm = want_.ppm;
+    }
+    const int steps = std::max(1, static_cast<int>(std::ceil((hi - lo) / kUsable)));
+    // Every other sweep is shifted a little, so the blind spot in the middle moves.
+    const double first = steps == 1 ? (lo + hi) / 2 : lo + kUsable / 2;
+    const double centre = std::clamp(first + step_ * kUsable + (pass_ & 1 ? 100e3 : 0), Source::kMin, Source::kMax);
+    std::vector<float> p;
+    if (!average(centre, ppm, steps == 1 ? 6 : 3, p)) return;
+
+    const double a = std::max(lo, first + step_ * kUsable - kUsable / 2), b = std::min(hi, first + step_ * kUsable + kUsable / 2);
+    bool comb = false;
+    auto found = detect_signals(p, centre, kRate, a, b, &comb);
+    // The tuner leaves its own spikes around the middle. The next, shifted sweep looks there properly.
+    found.erase(std::remove_if(found.begin(), found.end(),
+                               [&](const Detection& d) { return d.bandwidth < 60e3f && std::fabs(d.freq - centre) < 70e3; }),
+                found.end());
+    const float floor = percentile({p.begin() + 370, p.end() - 370}, 0.2f) * 1.1f;
+    step_floor_.resize(steps, 0);
+    step_floor_[step_] = floor;
+    float base = floor;
+    if (band_at(centre).wide)
+        for (int i = std::max(0, step_ - 12); i <= std::min(steps - 1, step_ + 12); ++i)
+            if (step_floor_[i] > 0) base = std::min(base, step_floor_[i]);
+
+    std::lock_guard<std::mutex> g(m_);
+    if (job_serial_ != serial_seen_) return;  // stopped or restarted meanwhile
+    const double per = (hi - lo) / kPano, bin = kRate / 4096;
+    for (int c = static_cast<int>((a - lo) / per); c < kPano && lo + c * per < b; ++c) {
+        const int x = static_cast<int>((lo + c * per - centre) / bin) + 2048, y = std::max(x + 1, static_cast<int>((lo + (c + 1) * per - centre) / bin) + 2048);
+        float top = 0;
+        for (int i = std::max(0, x); i < std::min(4096, y); ++i) top = std::max(top, p[i]);
+        const float v = std::max(0.f, db(top) - db(base));
+        pano_[c] = v;
+        pano_peak_[c] = std::max(pano_peak_[c], v);
+    }
+    merge_hits(found);
+    if (step_ == 0 && pass_ == 0) snap_.comb = false;
+    snap_.comb |= comb;
+    snap_.scan_at = b;
+    ++snap_.frame;
+    if (++step_ >= steps) {
+        merge_wide();
+        step_ = 0;
+        ++pass_;
+        snap_.scan_pass = pass_;
+    }
+}
+
+void Engine::merge_hits(const std::vector<Detection>& found) {
+    for (const Detection& d : found) {
+        ScanHit* match = nullptr;
+        const double reach = std::max(2e3, 0.4 * std::min<double>(band_at(d.freq).channel, 200e3));
+        for (ScanHit& h : hits_)
+            if (!h.wide && std::fabs(h.freq - d.freq) < reach && (!match || std::fabs(h.freq - d.freq) < std::fabs(match->freq - d.freq))) match = &h;
+        if (!match) {
+            if (hits_.size() >= 400) continue;
+            hits_.push_back({next_id_++, d.freq, d.bandwidth, d.snr, d.snr, 1, pass_, pass_, false});
+            continue;
+        }
+        if (match->last_pass != pass_) ++match->seen;
+        match->last_pass = pass_;
+        match->snr = d.snr;
+        if (d.snr > match->best) match->best = d.snr, match->freq = d.freq, match->bandwidth = d.bandwidth;
+    }
+}
+
+// TV and phone networks are wider than one view. They show as steps whose whole floor is raised.
+void Engine::merge_wide() {
+    const int n = static_cast<int>(step_floor_.size());
+    auto centre = [&](int i) { return scan_lo_ + (i + 0.5) * kUsable; };
+    auto raised = [&](int i) {
+        float base = step_floor_[i];
+        for (int k = std::max(0, i - 12); k <= std::min(n - 1, i + 12); ++k) base = std::min(base, step_floor_[k]);
+        return db(step_floor_[i]) - db(base);
+    };
+    for (int i = 0; i < n; ++i) {
+        if (!band_at(centre(i)).wide || raised(i) < 5) continue;
+        int e = i;
+        float top = 0;
+        while (e < n && raised(e) >= 5 && &band_at(centre(e)) == &band_at(centre(i))) top = std::max(top, raised(e++));
+        const double f = scan_lo_ + (i + e) * 0.5 * kUsable;
+        const float bw = static_cast<float>((e - i) * kUsable);
+        ScanHit* match = nullptr;
+        for (ScanHit& h : hits_)
+            if (h.wide && std::fabs(h.freq - f) < 2.5e6) match = &h;
+        if (match) {
+            if (match->last_pass != pass_) ++match->seen;
+            match->last_pass = pass_;
+            match->snr = top;
+            match->best = std::max(match->best, top);
+        } else {
+            hits_.push_back({next_id_++, f, bw, top, top, 1, pass_, pass_, true});
+        }
+        i = e;
+    }
+}
+
+void Engine::seek_step() {
+    double from;
+    int dir;
+    float ppm;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        from = want_.freq;
+        dir = seek_dir_;
+        ppm = want_.ppm;
+    }
+    const double gap = std::max(3e3, 0.6 * std::min(band_at(from).channel, 300e3));
+    if (seek_centre_ == 0) seek_centre_ = from + dir * 0.9e6;
+    const double c = std::clamp(seek_centre_, Source::kMin, Source::kMax);
+    double lo = c - kUsable / 2, hi = c + kUsable / 2;
+    if (dir > 0) lo = std::max(lo, from + gap);
+    else hi = std::min(hi, from - gap);
+    std::vector<float> p;
+    if (!average(c, ppm, 4, p)) return;
+    const auto found = detect_signals(p, c, kRate, lo, hi);
+
+    std::lock_guard<std::mutex> g(m_);
+    if (job_serial_ != serial_seen_) return;
+    double hit = 0;
+    for (const Detection& d : found) {
+        if (d.snr < 5 || (dir > 0 ? d.freq < from + gap : d.freq > from - gap)) continue;
+        if (hit == 0 || (dir > 0 ? d.freq < hit : d.freq > hit)) hit = d.freq;
+    }
+    snap_.scan_at = c;
+    ++snap_.frame;
+    const bool end = c <= Source::kMin || c >= Source::kMax || ++seek_steps_ >= 60;
+    if (hit > 0 || end) {
+        seek_freq_ = hit;
+        seek_done_ = true;
+        job_ = Job::Listen;
+        ++job_serial_;
+        snap_.seeking = false;
+    }
+    seek_centre_ += dir * 1.9e6;
+}

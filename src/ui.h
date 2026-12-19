@@ -1,0 +1,123 @@
+// Screens and keys.
+#pragma once
+#include <deque>
+#include <future>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "bandplan.h"
+#include "engine.h"
+#include "gfx.h"
+#include "platform.h"
+#include "store.h"
+
+class Ui {
+public:
+    Ui(Engine& engine, Store& store);
+    void key(const KeyPress& k);
+    // Takes new data from the engine. True when the picture should be drawn again.
+    bool update();
+    void draw(Canvas& c);
+    bool quit() const { return quit_; }
+    bool keep_awake() const { return snap_.connected; }
+    void finish();  // saves everything
+
+private:
+    enum class View { Explore, Discover, Bands, Saved, Options, Help };
+    enum class Entry { None, Frequency, Name };
+    enum class Sort { Strength, Frequency, New, Activity, Count };
+
+    void apply();
+    void tune(double f, bool follow_band);
+    void set_mode(Mode m);
+    void step_by(int dir);
+    void toast(const std::string& s, int ms = 1800);
+    void save_bookmark(double f, Mode m, const std::string& suggestion);
+    void rename(int index);
+    void start_discover(const Band* band, bool keep);
+    void go(View v);
+    void toggle_record();
+
+    void key_explore(const KeyPress& k);
+    void key_discover(const KeyPress& k);
+    void key_bands(const KeyPress& k);
+    void key_saved(const KeyPress& k);
+    void key_options(const KeyPress& k);
+    void key_entry(const KeyPress& k);
+    void key_identify(const KeyPress& k);
+
+    void draw_explore(Canvas& c);
+    void draw_discover(Canvas& c);
+    void draw_bands(Canvas& c);
+    void draw_saved(Canvas& c);
+    void draw_options(Canvas& c);
+    void draw_help(Canvas& c);
+    void draw_identify(Canvas& c);
+    void draw_entry(Canvas& c);
+    void draw_missing(Canvas& c);
+    void title(Canvas& c, const std::string& left, const std::string& right);
+    void hints(Canvas& c, const std::string& s);
+    void add_waterfall_row();
+    void sort_hits();
+    std::string station_label() const;
+    void view_range(double& lo, double& hi) const;
+    void option(int row, int dir);
+    std::string option_value(int row) const;
+    void stop_identify();
+
+    Engine& eng_;
+    Store& store_;
+    Settings& set_;
+    Snapshot snap_;
+    View view_{View::Explore};
+    bool quit_{false}, dirty_{true}, mute_{false};
+    long settings_at_{0}, log_at_{0}, animate_at_{0};
+    std::string toast_;
+    long toast_until_{0};
+
+    // Waterfall: newest row first, levels in half dB above the floor.
+    struct Row {
+        double wide_lo, narrow_lo;
+        std::vector<uint8_t> wide, narrow;
+    };
+    std::deque<Row> rows_;
+    std::vector<float> peaks_;
+    double peaks_key_{0};
+    float top_db_{30};
+
+    // Discover
+    const Band* scan_band_{nullptr};  // null: the whole range
+    bool scanned_{false};
+    std::vector<float> pano_, pano_peak_;
+    std::vector<ScanHit> hits_;
+    std::map<int, bool> is_new_;  // by hit id
+    Sort sort_{Sort::Strength};
+    int hit_id_{0}, hit_top_{0};
+    bool moved_{false};
+    double picked_{0};  // frequency opened from the list, so D can return to it
+
+    int band_row_{0}, band_top_{0};
+    int saved_row_{0}, saved_top_{0};
+    bool history_{false};
+    std::vector<LogEntry> recent_;
+    long delete_until_{0};
+    int option_row_{0}, help_page_{0};
+
+    // Identify card
+    bool identifying_{false};
+    long identify_next_{0};
+    struct Finding {
+        Features f;
+        std::vector<Guess> guesses;
+        double freq{0};
+    };
+    std::future<Finding> work_;
+    Finding finding_;
+    std::map<std::string, float> votes_;
+    int findings_{0};
+
+    Entry entry_{Entry::None};
+    std::string text_, rec_path_;
+    int naming_{-1};
+};
