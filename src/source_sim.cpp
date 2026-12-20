@@ -41,7 +41,7 @@ std::vector<uint8_t> rds_bits(uint16_t pi, const char* ps, std::string text) {
     return bits;
 }
 
-enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier };
+enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier, Acars };
 struct Station {
     double freq;
     Sig type;
@@ -49,7 +49,38 @@ struct Station {
     const char* name;
     std::vector<uint8_t> bits{};
     double phase{0}, mod{0};
+    std::vector<double> starts{};  // ACARS: the tone's phase at the start of each bit, in cycles
 };
+
+// An ACARS block as a plane sends it: bits low first, each character with odd parity, then
+// the checksum. The tone is 2400 Hz where a bit repeats the last one and 1200 Hz where it changes.
+void acars_station(Station& s, const std::string& body) {
+    auto parity = [](uint8_t c) {
+        int n = 0;
+        for (int i = 0; i < 7; ++i) n += c >> i & 1;
+        return static_cast<uint8_t>(n & 1 ? c : c | 0x80);
+    };
+    std::vector<uint8_t> f(16, 0xFF);
+    for (char c : std::string("+*\x16\x16\x01")) f.push_back(parity(static_cast<uint8_t>(c)));
+    uint16_t crc = 0;
+    for (char c : body) {
+        const uint8_t b = parity(static_cast<uint8_t>(c));
+        f.push_back(b);
+        crc ^= b;
+        for (int k = 0; k < 8; ++k) crc = static_cast<uint16_t>(crc & 1 ? (crc >> 1) ^ 0x8408 : crc >> 1);
+    }
+    for (uint8_t c : {static_cast<uint8_t>(crc & 0xFF), static_cast<uint8_t>(crc >> 8), uint8_t{0xFF}}) f.push_back(c);
+    int prev = 1;
+    double ph = 0;
+    for (uint8_t c : f)
+        for (int k = 0; k < 8; ++k) {
+            const int b = c >> k & 1;
+            s.bits.push_back(b == prev ? 2 : 1);  // 2 for the 2400 Hz tone, 1 for 1200 Hz
+            s.starts.push_back(ph);
+            ph += b == prev ? 1.0 : 0.5;
+            prev = b;
+        }
+}
 
 class SimSource final : public Source {
 public:
@@ -62,6 +93,8 @@ public:
         fm(103.1e6, 0.12f, "ROCK 103", "Loud and clear");
         st_.push_back({118.1e6, Sig::Am, 0.05f, ""});
         st_.push_back({121.0e6, Sig::Am, 0.02f, ""});
+        st_.push_back({131.725e6, Sig::Acars, 0.04f, ""});
+        acars_station(st_.back(), std::string("2.SP-LWA\x15H12\x02M01ALO0281#DFB REQUEST WEATHER EPWA") + "\x03");
         st_.push_back({145.6e6, Sig::Nfm, 0.03f, ""});
         st_.push_back({446.00625e6 + 2 * 12.5e3, Sig::Nfm, 0.04f, ""});
         st_.push_back({446.00625e6 + 7 * 12.5e3, Sig::Nfm, 0.015f, ""});
@@ -137,6 +170,14 @@ private:
                 case Sig::Am: amp *= static_cast<float>(1 + 0.6 * std::sin(w * 800 * t) * (0.5 + 0.5 * std::sin(w * 3 * t))); break;
                 case Sig::Fob: if (std::fmod(t, 0.5) > 0.12 || std::fmod(t, 0.001) > 0.0005) continue; break;
                 case Sig::Carrier: break;
+                case Sig::Acars: {  // a burst every 0.8 seconds, the carrier only while it lasts
+                    const double at = std::fmod(t, 0.8) * 2400;
+                    const size_t k = static_cast<size_t>(at);
+                    if (k >= s.starts.size()) continue;
+                    const double cycles = s.starts[k] + (at - static_cast<double>(k)) * (s.bits[k] == 2 ? 1.0 : 0.5);
+                    amp *= static_cast<float>(1 + 0.8 * std::cos(w * cycles));
+                    break;
+                }
                 case Sig::Tetra: {
                     const double pos = 18000 * t;
                     const long k0 = static_cast<long>(pos);

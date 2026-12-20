@@ -2,6 +2,8 @@
 #include "radio_ids.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -925,6 +927,17 @@ bool MorseDecoder::take(std::string& id) {
 
 bool Decoders::dmr_here(double f, Mode m) { return m == Mode::NFM && ((f >= 136e6 && f <= 174e6) || (f >= 400e6 && f <= 470e6)); }
 
+// Airband channels in AM, where aircraft and ground stations also send ACARS text.
+bool Decoders::acars_here(double f, Mode m) { return m == Mode::AM && f >= 117.975e6 && f <= 137e6; }
+
+bool Decoders::acars_channel() const {
+    static const double channels[] = {131.525e6, 131.550e6, 131.725e6, 131.825e6};  // Europe, and the worldwide one
+    if (!acars_on_) return false;
+    for (double c : channels)
+        if (std::fabs(freq_ - c) < 3e3) return true;
+    return false;
+}
+
 void Decoders::select(double f, Mode m) {
     if (f == freq_ && m == mode_) return;
     freq_ = f;
@@ -938,6 +951,8 @@ void Decoders::select(double f, Mode m) {
     ais_on_ = fm && f >= 161.9e6 && f <= 162.1e6;
     morse_on_ = m == Mode::CW || (m == Mode::AM && f >= 108e6 && f <= 118e6);
     dcs_on_ = fm;  // any two-way radio channel may carry a squelch code
+    acars_on_ = acars_here(f, m);
+    acars_ = {};
     aprs_ = {};
     pager_ = {};
     ais_ = {};
@@ -962,6 +977,7 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
     if (balloon_on_) balloon_.push(fm, r), flush("Balloon");
     if (pager_on_) pager_.push(fm, r), flush("Pager");
     if (ais_on_) ais_.push(fm, r), flush("Ship");
+    if (acars_on_) acars_.push(audio, r), flush("Aircraft");
     if (dmr_on_) {
         dmr_.push(fm);
         bursts_.clear();
@@ -993,6 +1009,7 @@ std::string Decoders::status() const {
     if (dmr_on_ && !dmr_.status().empty()) return dmr_.status();
     if (morse_on_ && mode_ == Mode::CW && !morse_.text().empty()) return morse_.text();
     if (ais_on_) return "waiting for a ship report";
+    if (acars_channel()) return "waiting for aircraft data";
     if (sensor_on_) return "waiting for a sensor";
     if (pager_on_) return "";
     if (aprs_on_ && std::fabs(freq_ - 144.8e6) < 2e3) return "waiting for APRS";
@@ -1200,4 +1217,203 @@ bool AisDecoder::parse(const uint8_t* d, size_t bits, Report& out) {
         return true;
     }
     return false;
+}
+
+// ---------------------------------------------------------------- aircraft (ACARS)
+
+namespace {
+constexpr uint8_t kSyn = 0x16, kSoh = 0x01, kEtx = 0x83, kEtb = 0x97;  // with their parity bits
+
+bool odd_parity(uint8_t c) {
+    int n = 0;
+    for (int i = 0; i < 8; ++i) n += c >> i & 1;
+    return n & 1;
+}
+
+// CRC-16 with the bits reversed and no starting value, as ACARS sends it: over the block and its
+// two check bytes it comes to zero.
+uint16_t crc_acars(const uint8_t* d, size_t n, uint16_t c = 0) {
+    for (size_t i = 0; i < n; ++i) {
+        c ^= d[i];
+        for (int k = 0; k < 8; ++k) c = static_cast<uint16_t>(c & 1 ? (c >> 1) ^ 0x8408 : c >> 1);
+    }
+    return c;
+}
+
+bool acars_whole(const std::vector<uint8_t>& b, const uint8_t crc[2]) { return crc_acars(crc, 2, crc_acars(b.data(), b.size())) == 0; }
+
+// What the two-character label says the message is about. Only the common, well-known ones.
+const char* acars_label(const std::string& l) {
+    static const struct { const char* label; const char* what; } labels[] = {
+        {"_d", "Link check"},          {"SQ", "Ground station beacon"},   {"Q0", "Link test"},
+        {"H1", "Flight computer"},     {"5Z", "Airline message"},         {"SA", "Link status"},
+        {"B6", "Position for air traffic control"},                       {"A6", "Asks for position reports"},
+        {"C1", "Cockpit printer"},     {"RA", "Cockpit printer"},         {"10", "Times and position"},
+    };
+    for (const auto& x : labels)
+        if (l == x.label) return x.what;
+    return nullptr;
+}
+}  // namespace
+
+void AcarsDecoder::push(const std::vector<float>& audio, std::vector<Report>& out) {
+    // Each bit is one whole cycle of 2400 Hz or half a cycle of 1200 Hz, and the phase runs on
+    // from bit to bit, so the wave is at a peak or a trough at every bit boundary. The low tone
+    // flips which one, and so does a change of bit: the sign at each boundary is the bit itself.
+    // This shape picks out the wave around a boundary, whichever tones lie either side.
+    static const auto shape = [] {
+        std::array<float, 21> w{};
+        for (int j = 0; j < 21; ++j) {
+            const float t = static_cast<float>(j - 10) / 20;
+            w[j] = (std::cos(2 * kPi * t) + std::cos(kPi * t)) / 2;
+        }
+        return w;
+    }();
+    for (float x : audio) {
+        ++n_;
+        ring_[at_] = x;
+        at_ = at_ == 20 ? 0 : at_ + 1;
+        float y = 0;
+        for (int j = 0, k = at_; j < 21; ++j, k = k == 20 ? 0 : k + 1) y += shape[j] * ring_[k];
+        // Boundaries are where the filtered wave is largest on average; between two bits of the
+        // low tone it passes through zero. Each of the 20 places in a bit keeps a running score.
+        const int p = static_cast<int>(n_ % 20);
+        score_[p] += (std::fabs(y) - score_[p]) / 16;
+        if (p != pick_) continue;
+        bit((y > 0) != flip_, out);
+        // Follow the best place one sample at a time, so noise cannot throw the clock about.
+        int best = pick_;
+        for (int k = 0; k < 20; ++k)
+            if (score_[k] > score_[best]) best = k;
+        if (score_[best] > 1.1f * score_[pick_]) {
+            const int d = (best - pick_ + 30) % 20 - 10;
+            pick_ = (pick_ + (d > 0 ? 1 : 19)) % 20;
+        }
+    }
+}
+
+void AcarsDecoder::bit(int b, std::vector<Report>& out) {
+    shift_ = static_cast<uint8_t>(shift_ >> 1 | b << 7);  // characters arrive low bit first
+    if (state_ == State::Hunt) {
+        // Which way up the bits come out depends on how the radio's tone started. A turned-over
+        // sync character says so, and from then on the bits are turned back.
+        if (shift_ == kSyn || shift_ == static_cast<uint8_t>(~kSyn)) {
+            if (shift_ != kSyn) flip_ = !flip_;
+            state_ = State::Sync;
+            bits_ = 0;
+        }
+        return;
+    }
+    if (++bits_ < 8) return;
+    bits_ = 0;
+    byte(shift_, out);
+}
+
+void AcarsDecoder::byte(uint8_t c, std::vector<Report>& out) {
+    switch (state_) {
+    case State::Sync:
+        if (c == kSyn) state_ = State::Start;
+        else if (c == static_cast<uint8_t>(~kSyn)) flip_ = !flip_;
+        else state_ = State::Hunt;
+        return;
+    case State::Start:
+        state_ = c == kSoh ? State::Text : State::Hunt;
+        block_.clear();
+        return;
+    case State::Text: {
+        block_.push_back(c);
+        int bad = 0;
+        for (uint8_t k : block_) bad += !odd_parity(k);
+        if (bad > 2 || block_.size() > 240) state_ = State::Hunt;
+        else if (block_.size() >= 13 && (c == kEtx || c == kEtb)) state_ = State::Check1;
+        return;
+    }
+    case State::Check1:
+        check_[0] = c;
+        state_ = State::Check2;
+        return;
+    case State::Check2: {
+        check_[1] = c;
+        state_ = State::Hunt;
+        Report r;
+        if (!repair(block_, check_) || !parse(block_.data(), block_.size(), r)) return;
+        // Aircraft repeat a block until the ground answers; one copy is enough.
+        const std::string key = r.from + r.text;
+        if (key == last_ && n_ - last_at_ < 48000L * 30) return;
+        last_ = key;
+        last_at_ = n_;
+        out.push_back(r);
+        return;
+    }
+    case State::Hunt: return;
+    }
+}
+
+bool AcarsDecoder::repair(std::vector<uint8_t>& b, const uint8_t crc[2]) {
+    std::vector<size_t> bad;
+    for (size_t i = 0; i < b.size(); ++i)
+        if (!odd_parity(b[i])) bad.push_back(i);
+    if (bad.empty()) return acars_whole(b, crc);
+    if (bad.size() > 2) return false;
+    // A byte with the wrong parity has one bit wrong; try each, and let the checksum decide.
+    const size_t a = bad[0], z = bad.size() == 2 ? bad[1] : bad[0];
+    for (int i = 0; i < 8; ++i)
+        for (int k = 0; k < (bad.size() == 2 ? 8 : 1); ++k) {
+            b[a] ^= static_cast<uint8_t>(1 << i);
+            if (bad.size() == 2) b[z] ^= static_cast<uint8_t>(1 << k);
+            if (acars_whole(b, crc)) return true;
+            b[a] ^= static_cast<uint8_t>(1 << i);
+            if (bad.size() == 2) b[z] ^= static_cast<uint8_t>(1 << k);
+        }
+    return false;
+}
+
+bool AcarsDecoder::parse(const uint8_t* d, size_t n, Report& out) {
+    if (n < 13) return false;
+    auto ch = [&](size_t i) { return static_cast<char>(d[i] & 0x7F); };
+    auto clean = [](std::string s) {
+        for (char& c : s)
+            if (c < 32 || c > 126) c = ' ';
+        size_t a = s.find_first_not_of(" ."), e = s.find_last_not_of(' ');
+        return a == std::string::npos ? std::string() : s.substr(a, e - a + 1);
+    };
+    std::string reg;
+    for (size_t i = 1; i < 8; ++i) reg += ch(i);
+    reg = clean(reg);
+    std::string label{ch(9), ch(10)};
+    if (label[1] == 0x7F) label[1] = 'd';
+    const char block = ch(11);
+    const bool down = block >= '0' && block <= '9';  // aircraft number their blocks, the ground letters them
+    std::string flight, text;
+    if (ch(12) == 0x02) {
+        size_t at = 13;
+        const size_t end = n - 1;  // the closing ETX or ETB
+        if (down && end >= at + 10) {
+            at += 4;  // message number
+            for (size_t i = at; i < at + 6; ++i) flight += ch(i);
+            flight = clean(flight);
+            at += 6;
+        }
+        for (size_t i = at; i < end; ++i) {
+            const char c = ch(i);
+            text += c == '\r' || c == '\n' ? ' ' : c;
+        }
+        text = clean(text);
+        // Runs of spaces from line breaks read badly on a small screen.
+        std::string tight;
+        for (char c : text)
+            if (c != ' ' || tight.empty() || tight.back() != ' ') tight += c;
+        text = tight;
+    }
+    if (label == "SQ") {
+        out.from = "Ground station";
+        out.text = "Beacon" + (text.empty() ? std::string() : ": " + text);
+        return true;
+    }
+    if (reg.empty() && flight.empty()) return false;
+    out.from = flight.empty() ? reg : reg.empty() ? flight : flight + " " + reg;
+    const char* what = acars_label(label);
+    out.text = std::string(down ? "From the plane. " : "To the plane. ") + (what ? what : "Label " + label);
+    if (!text.empty()) out.text += ": " + text;
+    return true;
 }

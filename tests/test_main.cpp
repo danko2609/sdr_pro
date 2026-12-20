@@ -61,6 +61,10 @@ static void test_bandplan() {
     CHECK(std::string(band_at(96.5e6).name) == "FM radio", "96.5 MHz is FM radio");
     CHECK(std::string(band_at(446.05e6).name) == "PMR446 walkie-talkies", "446.05 MHz is PMR446, not the wider UHF band");
     CHECK(known_near(156.8004e6, 1e3) != nullptr, "marine channel 16 is known");
+    CHECK(std::fabs(airband_from_name(118.010e6) - 118.008333e6) < 1 && std::fabs(airband_from_name(132.840e6) - 132.841667e6) < 1 &&
+              airband_from_name(118.005e6) == 118.0e6 && airband_from_name(118.025e6) == 118.025e6 && airband_from_name(145.010e6) == 145.010e6,
+          "airband channel names turn into the frequencies they stand for");
+    CHECK(airband_name(118.0e6 + 25e3 / 3) == "118.010" && airband_name(118.025e6).empty(), "an 8.33 kHz frequency is shown by its channel name");
 }
 
 static void test_flatten() {
@@ -312,6 +316,110 @@ static void test_ais() {
     d.push(fsk(hdlc(bytes), 9600, 2400), out);
     CHECK(out.size() >= 1 && out[0].from == "Ship 227006760" && out[0].text.find("43.500 N") != std::string::npos,
           "AIS '%s' '%s'", out.empty() ? "-" : out[0].from.c_str(), out.empty() ? "-" : out[0].text.c_str());
+}
+
+
+// An ACARS transmission as a plane sends it: AM carrying 2400 baud MSK, at 240 kS/s.
+static uint8_t with_parity(uint8_t c) {
+    int n = 0;
+    for (int i = 0; i < 7; ++i) n += c >> i & 1;
+    return static_cast<uint8_t>(n & 1 ? c : c | 0x80);
+}
+
+static std::vector<uint8_t> acars_frame(const std::string& body, bool spoil = false) {
+    std::vector<uint8_t> block;
+    for (char c : body) block.push_back(with_parity(static_cast<uint8_t>(c)));
+    uint16_t crc = 0;
+    for (uint8_t b : block) {
+        crc ^= b;
+        for (int k = 0; k < 8; ++k) crc = static_cast<uint16_t>(crc & 1 ? (crc >> 1) ^ 0x8408 : crc >> 1);
+    }
+    if (spoil) block[20] ^= 0x04;  // one bit hit by noise
+    std::vector<uint8_t> f(16, 0xFF);
+    for (uint8_t c : {with_parity('+'), with_parity('*'), uint8_t{0x16}, uint8_t{0x16}, uint8_t{0x01}}) f.push_back(c);
+    f.insert(f.end(), block.begin(), block.end());
+    f.push_back(static_cast<uint8_t>(crc & 0xFF));
+    f.push_back(static_cast<uint8_t>(crc >> 8));
+    f.push_back(0xFF);
+    f.push_back(0xFF);
+    return f;
+}
+
+static std::vector<cf> acars_air(const std::vector<uint8_t>& frame, float clock, float noise, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<float> g(0, noise);
+    std::vector<cf> iq;
+    const float rate = 240000;
+    double ph = 0;
+    int prev = 1;
+    auto quiet = [&](int n) {
+        for (int i = 0; i < n; ++i) iq.push_back({1 + g(rng), g(rng)});
+    };
+    quiet(24000);
+    for (uint8_t c : frame)
+        for (int k = 0; k < 8; ++k) {
+            const int b = c >> k & 1;
+            const double tone = (b == prev ? 2400.0 : 1200.0) * clock;  // a change is the low tone
+            prev = b;
+            for (int i = 0; i < 100; ++i) {
+                ph += 2 * M_PI * tone / rate;
+                iq.push_back({1 + 0.8f * static_cast<float>(std::cos(ph)) + g(rng), g(rng)});
+            }
+        }
+    quiet(24000);
+    return iq;
+}
+
+static std::vector<Report> acars_hear(const std::vector<cf>& iq) {
+    Demodulator d;
+    d.set(Mode::AM, 1);
+    AcarsDecoder a;
+    std::vector<Report> out;
+    std::vector<float> l, r;
+    for (size_t at = 0; at < iq.size(); at += 4800) {
+        d.run(&iq[at], std::min<size_t>(4800, iq.size() - at), l, r);
+        a.push(l, out);
+    }
+    return out;
+}
+
+static void test_acars() {
+    const std::string body = std::string("2.G-EUPT\x15H13\x02M01ABA0123#DFB FUEL 4500\r\nETA 1432") + "\x03";
+    auto shown = [](const std::vector<Report>& o) { return o.empty() ? std::string("-") : o[0].from + " | " + o[0].text; };
+    std::vector<Report> out = acars_hear(acars_air(acars_frame(body), 1, 0.05f, 1));
+    CHECK(out.size() == 1 && out[0].from == "BA0123 G-EUPT" && out[0].text == "From the plane. Flight computer: #DFB FUEL 4500 ETA 1432",
+          "ACARS through AM: %s", shown(out).c_str());
+    out = acars_hear(acars_air(acars_frame(body), 1.0005f, 0.3f, 2));
+    CHECK(out.size() == 1 && out[0].from == "BA0123 G-EUPT", "ACARS with a noisy, slightly fast transmitter: %s", shown(out).c_str());
+    out = acars_hear(acars_air(acars_frame(body, true), 1, 0.05f, 3));
+    CHECK(out.size() == 1 && out[0].text.find("FUEL 4500") != std::string::npos, "ACARS puts right a bit hit by noise: %s", shown(out).c_str());
+    // The same message twice, as a plane repeats it until the ground answers: shown once.
+    std::vector<cf> twice = acars_air(acars_frame(body), 1, 0.05f, 4), again = acars_air(acars_frame(body), 1, 0.05f, 5);
+    twice.insert(twice.end(), again.begin(), again.end());
+    CHECK(acars_hear(twice).size() == 1, "a repeated ACARS block is shown once");
+    std::vector<cf> noise = acars_air({}, 1, 0.3f, 6);
+    noise.resize(240000 * 5, cf{1, 0});
+    CHECK(acars_hear(noise).empty(), "nothing is read from a bare carrier");
+    {
+        // The whole way through the receiver: the simulated plane on 131.725 ends up in Messages.
+        Engine e([](std::string&) { return make_sim_source(true); }, false);
+        Tuning t;
+        t.freq = 131.725e6;
+        t.mode = Mode::AM;
+        e.set(t);
+        std::vector<Message> got;
+        for (int i = 0; i < 60 && got.empty(); ++i) {
+            wait_ms(100);
+            for (Message& m : e.take_messages())
+                if (m.kind == "Aircraft") got.push_back(m);
+        }
+        CHECK(!got.empty() && got[0].from == "LO0281 SP-LWA", "the receiver reads a plane on 131.725: %s", got.empty() ? "-" : (got[0].from + " | " + got[0].text).c_str());
+    }
+    const std::string up = std::string("2.SP-LWA\x15_\x7f" "A\x03");
+    Report r;
+    std::vector<uint8_t> b;
+    for (char c : up) b.push_back(with_parity(static_cast<uint8_t>(c)));
+    CHECK(AcarsDecoder::parse(b.data(), b.size(), r) && r.from == "SP-LWA" && r.text == "To the plane. Link check", "ACARS uplink: %s | %s", r.from.c_str(), r.text.c_str());
 }
 
 static void test_sensor() {
@@ -759,6 +867,7 @@ int main(int, char** argv) {
     test_aprs();
     test_pager();
     test_ais();
+    test_acars();
     test_sensor();
     test_sound();
     test_pairs();
@@ -766,6 +875,7 @@ int main(int, char** argv) {
     test_two_way();
     check_identify(96.5e6, Mode::WFM, 100e3, Kind::BroadcastFm, "FM radio station");
     check_identify(118.1e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft or tower voice");
+    check_identify(131.725e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft text (ACARS)");
     check_identify(390.8e6, Mode::NFM, 15e3, Kind::Psk, "TETRA network");
     check_identify(446.03125e6, Mode::NFM, 15e3, Kind::NarrowFm, "Walkie-talkie (PMR446)");
     check_identify(432.0e6, Mode::NFM, 15e3, Kind::Carrier, "Your receiver itself");
