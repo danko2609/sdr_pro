@@ -44,7 +44,6 @@ void Store::load() {
         else if (k == "zoom") settings.zoom = std::clamp(i, 0, 5);
         else if (k == "ppm") settings.ppm = static_cast<float>(std::clamp(d, -200.0, 200.0));
         else if (k == "peaks") settings.peaks = i != 0;
-        else if (k == "guide") settings.guide = i != 0;
         else if (k == "keep_scan") settings.keep_scan = i != 0;
         else if (k == "level") settings.level = i != 0;
         else if (k == "watch" && (d == 0 || (d >= 50e6 && d <= 948e6))) settings.watch = d;
@@ -57,6 +56,15 @@ void Store::load() {
         Bookmark x{};
         if (std::getline(in, f, '\t') && std::getline(in, m, '\t') && std::getline(in, n) && mode_from_name(m, x.mode)) {
             x.freq = std::atof(f.c_str());
+            // A bookmark written before pairs existed has the name last; a newer one adds
+            // the second frequency of a dual watch after it.
+            const size_t tab = n.find('\t');
+            if (tab != std::string::npos) {
+                const size_t tab2 = n.find('\t', tab + 1);
+                x.pair = std::atof(n.substr(tab + 1, tab2 - tab - 1).c_str());
+                if (tab2 != std::string::npos) mode_from_name(n.substr(tab2 + 1), x.pair_mode);
+                n = n.substr(0, tab);
+            }
             x.name = n;
             if (x.freq >= 50e6 && x.freq <= 948e6) bookmarks.push_back(x);
         }
@@ -85,8 +93,8 @@ void Store::load() {
 bool Store::save_settings() const {
     char b[500];
     std::snprintf(b, sizeof b,
-                  "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nvolume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nguide=%d\nkeep_scan=%d\nwatch=%.0f\nwatch_mode=%s\nlevel=%d\n", settings.freq,
-                  mode_name(settings.mode), settings.width, settings.step, settings.volume, settings.squelch, settings.palette, settings.zoom, settings.ppm, settings.peaks, settings.guide,
+                  "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nvolume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nkeep_scan=%d\nwatch=%.0f\nwatch_mode=%s\nlevel=%d\n", settings.freq,
+                  mode_name(settings.mode), settings.width, settings.step, settings.volume, settings.squelch, settings.palette, settings.zoom, settings.ppm, settings.peaks,
                   settings.keep_scan, settings.watch, mode_name(settings.watch_mode), settings.level);
     return replace_file(dir_ + "/settings.ini", b);
 }
@@ -98,7 +106,13 @@ bool Store::save_bookmarks() const {
         std::replace_if(n.begin(), n.end(), [](char c) { return c == '\t' || c == '\n'; }, ' ');
         char h[64];
         std::snprintf(h, sizeof h, "%.0f\t%s\t", b.freq, mode_name(b.mode));
-        out += h + n + "\n";
+        out += h + n;
+        if (b.pair > 0) {
+            char t[48];
+            std::snprintf(t, sizeof t, "\t%.0f\t%s", b.pair, mode_name(b.pair_mode));
+            out += t;
+        }
+        out += "\n";
     }
     return replace_file(dir_ + "/bookmarks.tsv", out);
 }

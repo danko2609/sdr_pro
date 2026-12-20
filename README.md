@@ -43,11 +43,13 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 | K | Save a bookmark | P | Peak hold |
 | O | Options | T | Waterfall colours |
 | H | Help | R | Record |
-| J | Messages | G | Guide line |
-| Y | The data itself | U | Dual watch |
+| J | Messages | U U | Dual watch on and off |
+| Y | The data itself | U | Move between the two |
 | I | About a band | M | Watch for traffic (Discover) |
 
-On a repeater or duplex channel, U pairs the two halves for you.
+Dual watch: tap U twice to turn it on, once to move between the two frequencies. On a
+repeater or duplex channel the other half is filled in for you. Each frequency gets its own
+pane, and K offers to save both under one bookmark.
 
 Esc goes back. Holding it closes the app.
 

@@ -10,6 +10,8 @@ struct Bookmark {
     double freq;
     Mode mode;
     std::string name;
+    double pair{0};             // the other half of a dual watch, 0 when there is none
+    Mode pair_mode{Mode::NFM};
 };
 
 struct LogEntry {  // one frequency something was received on
@@ -46,7 +48,6 @@ struct Settings {
     int zoom{0};
     float ppm{0};
     bool peaks{false};
-    bool guide{true};
     bool keep_scan{true};  // keep sweeping in the background
     bool level{true};      // even out how loud stations are
     double watch{0};       // dual watch: the second frequency, 0 for off

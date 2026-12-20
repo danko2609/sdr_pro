@@ -51,6 +51,7 @@ struct Snapshot {
     double centre{0};            // middle of the wide spectrum
     std::vector<float> wide;     // dB, Source::kRate across
     std::vector<float> narrow;   // dB, 240 kHz across, centred on the tuned frequency
+    std::vector<float> narrow_b;  // the same for the second frequency of a dual watch
     float floor{-100};           // dB, wide spectrum
     float snr{0};
     bool open{true};             // squelch
@@ -192,10 +193,12 @@ private:
     WavWriter wav_;
     std::string wav_path_;
     std::vector<float> left_, right_, left_b_, right_b_, mix_l_, mix_r_;
-    Fft fft_wide_{kWide}, fft_narrow_{kNarrow}, fft_scan_{4096};
+    Fft fft_wide_{kWide}, fft_narrow_{kNarrow}, fft_narrow_b_{kNarrow}, fft_scan_{4096};
     std::vector<float> win_wide_, win_narrow_, win_scan_;
-    std::vector<float> acc_wide_, acc_narrow_, slow_;
-    std::vector<cf> narrow_buf_;
+    std::vector<float> acc_wide_, acc_narrow_, acc_narrow_b_, slow_;
+    std::vector<cf> narrow_buf_, narrow_buf_b_;
+    int narrow_count_b_{0};
+    std::vector<float> keep_a_, keep_b_;  // the last picture seen on each half while alternating
     int wide_count_{0}, narrow_count_{0}, blocks_{0}, slow_count_{0};
     float squelch_gain_{0};
     int hang_{0};

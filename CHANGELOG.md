@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.4.0
+
+- Dual watch is yours to set up. Two taps of U turn it on and off, one tap moves the tuning
+  between the two frequencies, and everything else works as usual on whichever one you are
+  on. A sensible second frequency is offered to start from: the other half of the pair on a
+  repeater channel, otherwise the nearest signal the last sweep found.
+- Each half gets a picture of its own. The screen splits into two panes, each 240 kHz across
+  and centred on its own frequency, so you can see both at once. Received together, both are
+  live; taking turns, each pane keeps what the receiver saw on its last visit and says so.
+- Saving a bookmark while dual watch is on asks whether to keep both frequencies under the
+  one name. Opening that bookmark brings the pair back and turns dual watch on again.
+- The hammering on busy two-way channels is gone. Two things caused it. The levelling
+  followed the average, so it crept the volume up through the gaps between digital bursts
+  and then let the next burst through four times too loud; it now follows the loudest
+  recent moment instead. And the limiter worked on samples already past, so the start of a
+  transmission arrived before anything could hold it; it now looks 1.3 ms ahead and the
+  volume is eased down before the burst is heard, never stepped. Measured on 153.165, where
+  the old build ran at three and a half times the loudness of an FM station with bursts on
+  top: FM, 153.165, 153.600 and the DMR channel now all arrive within a whisker of each
+  other, and nothing in a 44-second recording came near the ceiling.
+- Dual watch works out the other half of a two-way channel properly. It knows the offsets
+  two-way radio really uses and prefers a frequency the receiver has already heard
+  something on, from your last sweep, your history or a live signal. It says why it chose
+  one, and G steps through the other likely partners.
+- One more source of bangs is gone: changing frequency steps the demodulator, which arrived
+  as a crack however hard the limiter worked. The sound is now cut across the step and eased
+  back. Measured over three retunes and turning dual watch on, the loudest sample fell from
+  0.96 to 0.50 and nothing jumps.
+- The guide line saying what lives at a frequency is gone, along with the G key and its
+  option. The waterfall is taller for it, and the signal level has moved up next to the mode.
+
 ## 0.3.1
 
 - Nothing hits your ear any more. The sound is levelled and limited on the way out, so a

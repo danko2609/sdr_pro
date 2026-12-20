@@ -9,6 +9,7 @@
 #include "bandplan.h"
 #include "decode.h"
 #include "sound.h"
+#include "audio.h"
 #include "engine.h"
 #include "store.h"
 
@@ -376,6 +377,57 @@ static void test_pairs() {
     CHECK(paired_freq(446.05e6) == 0, "PMR446 has no pair");
 }
 
+// A digital channel like the ones on 153 MHz: full-strength bursts with gaps, which is
+// what used to arrive as hammering. Nothing may leave loud, and nothing may jump.
+// The channels Danko is listening on: the band plan knows the offset, so the partner for
+// 153.600 is 4.6 MHz down, and a pair is never its own partner.
+void test_two_way() {
+    CHECK(std::fabs(paired_freq(153.6e6) - 149.0e6) < 1, "153.600 pairs with %.4f", paired_freq(153.6e6) / 1e6);
+    CHECK(std::fabs(paired_freq(153.165e6) - 148.565e6) < 1, "153.165 pairs with %.4f", paired_freq(153.165e6) / 1e6);
+    CHECK(paired_freq(96.5e6) == 0, "FM radio has no partner");
+}
+
+void test_leveller() {
+    Leveller lv;
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> u(-1, 1);
+    float worst_peak = 0;
+    bool any_sound = false;
+    std::vector<float> onset, steady;  // the start of a burst against the middle of one
+    for (int block = 0; block < 400; ++block) {  // 400 blocks of 10 ms
+        std::vector<float> l(480), r(480);
+        const bool burst = (block / 3) % 2 == 0;  // 30 ms on, 30 ms off
+        for (int i = 0; i < 480; ++i) l[i] = r[i] = burst ? u(rng) : 0.f;
+        lv.run(l, r, 1.4f, true, true);  // volume at full
+        for (int i = 0; i < 480; ++i) {
+            worst_peak = std::max(worst_peak, std::fabs(l[i]));
+            if (std::fabs(l[i]) > 0.01f) any_sound = true;
+        }
+        if (block > 30 && burst) (block % 3 == 0 ? onset : steady).insert((block % 3 == 0 ? onset : steady).end(), l.begin(), l.end());
+    }
+    auto rms = [](const std::vector<float>& v) {
+        float sum = 0;
+        for (float x : v) sum += x * x;
+        return std::sqrt(sum / static_cast<float>(std::max<size_t>(1, v.size())));
+    };
+    CHECK(any_sound, "the bursts are still heard");
+    CHECK(worst_peak < 0.6f, "a sample left at %.3f, above the ceiling", worst_peak);
+    CHECK(rms(onset) < rms(steady) * 1.25f, "a burst starts %.2f times louder than it runs", rms(onset) / rms(steady));
+    // A quiet voice next to it should end up in the same place, not six times quieter.
+    Leveller soft;
+    std::vector<float> ql(48000), qr(48000);
+    for (int i = 0; i < 48000; ++i) ql[i] = qr[i] = 0.05f * std::sin(i * 0.05);
+    for (int o = 0; o < 48000; o += 480) {
+        std::vector<float> a(ql.begin() + o, ql.begin() + o + 480), b(a);
+        soft.run(a, b, 1.f, true, true);
+        if (o == 47520) {
+            float sum = 0;
+            for (float v : a) sum += v * v;
+            CHECK(std::sqrt(sum / 480) > 0.08f, "a quiet station stayed at %.3f", std::sqrt(sum / 480));
+        }
+    }
+}
+
 int main() {
     test_fft();
     test_bandplan();
@@ -390,6 +442,8 @@ int main() {
     test_sensor();
     test_sound();
     test_pairs();
+    test_leveller();
+    test_two_way();
     check_identify(96.5e6, Mode::WFM, 100e3, Kind::BroadcastFm, "FM radio station");
     check_identify(118.1e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft or tower voice");
     check_identify(390.8e6, Mode::NFM, 15e3, Kind::Psk, "TETRA network");

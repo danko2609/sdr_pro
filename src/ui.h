@@ -25,7 +25,7 @@ public:
 
 private:
     enum class View { Explore, Discover, Bands, Saved, Options, Help, Messages, Data, About };
-    enum class Entry { None, Frequency, Name };
+    enum class Entry { None, Frequency, Name, Pair };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
     void apply();
@@ -33,7 +33,7 @@ private:
     void set_mode(Mode m);
     void step_by(int dir);
     void toast(const std::string& s, int ms = 1800);
-    void save_bookmark(double f, Mode m, const std::string& suggestion);
+    void save_bookmark(double f, Mode m, const std::string& suggestion, double pair = 0, Mode pair_mode = Mode::NFM);
     void rename(int index);
     void start_discover(const Band* band, bool keep);
     void save_scan();
@@ -56,7 +56,6 @@ private:
     void draw_options(Canvas& c);
     void draw_help(Canvas& c);
     void draw_messages(Canvas& c);
-    void draw_guide(Canvas& c);  // what lives at this frequency, under the waterfall
     void draw_identify(Canvas& c);
     void draw_detail(Canvas& c);
     void draw_data(Canvas& c);
@@ -64,6 +63,22 @@ private:
     const Band* about_{nullptr};
     int data_view_{0};
     float last_symbols_{0};
+    void draw_dual(Canvas& c);
+    void pane(Canvas& c, int y, int h, double freq, Mode m, const std::vector<float>& data, bool focus, bool open, bool live);
+    struct PairGuess {
+        double freq;
+        std::string why;
+        int score;
+    };
+    std::vector<PairGuess> pair_guesses(double hz) const;
+    void dual_toggle();
+    void next_pair();
+    int pair_at_{0};  // which guess is in use, for G
+    double& focused();        // the frequency the keys are working on
+    Mode& focused_mode();
+    bool dual() const;
+    int watch_focus_{0};      // 0 the first frequency, 1 the second
+    long u_tapped_{0};        // when U was last pressed, for the double tap
     bool monitor_{false};
     size_t monitor_at_{0};
     long monitor_until_{0};
@@ -115,7 +130,6 @@ private:
 
     std::vector<Message> messages_;
     int message_row_{0}, unread_{0};
-    bool guide_{true};
 
     int band_row_{0}, band_top_{0};
     int saved_row_{0}, saved_top_{0};
