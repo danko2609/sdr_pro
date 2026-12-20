@@ -37,7 +37,7 @@ const std::vector<Band>& bands() {
 
         {"2 m amateur", "Amateur", 144e6, 146e6, Mode::NFM, 12.5e3, 12e3, 0, false,
          "Radio amateurs. SSB and Morse at the bottom, APRS on 144.800, FM repeaters from 145.6.",
-         "Licensed amateurs, and the most varied band you can listen to. The bottom is weak-signal work in single sideband and Morse, 144.800 carries APRS position data that this app decodes, and from 145.6 upwards sit FM repeaters that relay handheld radios across a whole region. 145.800 is the space station.", -600e3, 145.5875e6, 145.8125e6},
+         "Licensed amateurs, and the most varied band you can listen to. The bottom is weak-signal work in single sideband and Morse, 144.800 carries APRS position data that this app decodes, and from 145.6 upwards sit FM repeaters that relay handheld radios across a whole region. 145.800 is the space station, which now and then sends pictures (SSTV) that the app draws in Messages. Amateurs swap pictures on 144.500 too.", -600e3, 145.5875e6, 145.8125e6},
         {"70 cm amateur", "Amateur", 430e6, 440e6, Mode::NFM, 12.5e3, 12e3, 0, false,
          "Radio amateurs: FM and digital repeaters, satellites at 435 to 438.",
          "Amateurs again, with more repeaters and digital modes than 2 m, and a quieter noise floor. Between 435 and 438 MHz are amateur satellites: small spacecraft that repeat signals while they pass overhead for a few minutes at a time.", -7.6e6, 438.0e6, 440.0e6},
@@ -57,7 +57,7 @@ const std::vector<Band>& bands() {
          "A licence-free band shared by everything cheap and wireless: car keys, doorbells, weather stations, tyre pressure sensors, garage doors. Transmissions last a fraction of a second, so leave the app sitting on 433.92 and wait. This app reads the common weather sensors; car keys use a rolling code that changes every press and stays closed."},
         {"868 MHz gadgets", "Data", 863e6, 870e6, Mode::NFM, 25e3, 50e3, 0, false,
          "LoRa, smart meters, alarms and home automation. Short bursts, 868.0 to 868.6 is busiest.",
-         "The other licence-free band, used where more data is needed: LoRa, smart meters, alarms and home automation. Bursts are longer than at 433 MHz but still brief. Each device is limited in how often it may transmit, which is why you often wait minutes between bursts."},
+         "The other licence-free band, used where more data is needed: LoRa, smart meters, alarms and home automation. Bursts are longer than at 433 MHz but still brief. Each device is limited in how often it may transmit, which is why you often wait minutes between bursts. Water, heat and gas meters on 868.95 say who they are in the clear, and the app shows that in Messages; most encrypt the reading itself, which stays private."},
         {"169 MHz meters", "Data", 169.4e6, 169.8125e6, Mode::NFM, 12.5e3, 12.5e3, 12.5e3, false,
          "Smart meters and trackers.",
          "A narrow band set aside across Europe for meter reading: water, gas and heat meters sending a few bytes at a time, plus some tracking devices. Quiet, but a good place to see how little radio a useful message needs."},

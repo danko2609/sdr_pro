@@ -422,6 +422,231 @@ static void test_acars() {
     CHECK(AcarsDecoder::parse(b.data(), b.size(), r) && r.from == "SP-LWA" && r.text == "To the plane. Link check", "ACARS uplink: %s | %s", r.from.c_str(), r.text.c_str());
 }
 
+
+// SSTV as a sender makes it: tones for a test picture of colour bars, as FM discriminator samples.
+struct ToneOut {
+    std::vector<float> hz;
+    double ph{0}, t{0}, clock{1};  // clock: how fast the sender's timing runs against ours
+    std::mt19937 rng{3};
+    float noise{0};
+    void tone(double f, double ms) {
+        std::normal_distribution<float> g(0, 1);
+        t += ms / 1000 * 48000 / clock;
+        while (static_cast<double>(hz.size()) < t) {
+            ph += 2 * M_PI * f / 48000;
+            hz.push_back(static_cast<float>(3000 * std::sin(ph)) + 150 + noise * g(rng));  // a little off-centre, like Doppler
+        }
+    }
+    void level(double v, double ms) { tone(1500 + std::clamp(v, 0.0, 255.0) / 255 * 800, ms); }
+    void vis(int code) {
+        tone(1900, 300), tone(1200, 10), tone(1900, 300), tone(1200, 30);
+        int ones = 0;
+        for (int i = 0; i < 7; ++i) ones += code >> i & 1, tone(code >> i & 1 ? 1100 : 1300, 30);
+        tone(ones & 1 ? 1100 : 1300, 30);
+        tone(1200, 30);
+    }
+};
+
+static void bars(int x, int y, int h, double rgb[3]) {
+    static const int c[8][3] = {{255, 255, 255}, {255, 255, 0}, {0, 255, 255}, {0, 255, 0}, {255, 0, 255}, {255, 0, 0}, {0, 0, 255}, {0, 0, 0}};
+    const int b = x * 8 / 320;
+    const double fade = 0.4 + 0.6 * (1 - static_cast<double>(y) / h);
+    for (int i = 0; i < 3; ++i) rgb[i] = c[b][i] * fade;
+}
+
+static void yuv_of(const double rgb[3], double& y, double& ry, double& by) {
+    y = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+    ry = 128 + (rgb[0] - y) / 1.402;
+    by = 128 + (rgb[2] - y) / 1.772;
+}
+
+// Average difference from the bars, leaving out a few pixels at each bar's edges.
+static double picture_error(const Picture& p) {
+    const std::vector<uint8_t> px = p.copy();
+    double err = 0;
+    long n = 0;
+    for (int y = 2; y < p.height - 2; ++y)
+        for (int x = 0; x < 320; ++x) {
+            if (x % 40 < 5 || x % 40 > 34) continue;
+            double want[3];
+            bars(x, y, p.height, want);
+            for (int i = 0; i < 3; ++i) err += std::fabs(px[(static_cast<size_t>(y) * 320 + x) * 3 + i] - want[i]), ++n;
+        }
+    return n ? err / static_cast<double>(n) : 999;
+}
+
+static std::shared_ptr<Picture> sstv_hear(const ToneOut& o) {
+    SstvDecoder d;
+    std::shared_ptr<Picture> got;
+    for (size_t at = 0; at < o.hz.size(); at += 4800) {
+        std::vector<float> part(o.hz.begin() + static_cast<long>(at), o.hz.begin() + static_cast<long>(std::min(o.hz.size(), at + 4800)));
+        if (auto p = d.push(part)) got = p;
+    }
+    return got;
+}
+
+static void test_sstv() {
+    auto report = [](const char* what, const std::shared_ptr<Picture>& p) {
+        const double e = p ? picture_error(*p) : 999;
+        CHECK(p && p->done && p->rows == p->height && e < 22, "%s: %s, %d of %d lines, off by %.1f", what, p ? p->mode.c_str() : "-", p ? p->rows.load() : 0, p ? p->height : 0, e);
+    };
+    {   // Robot 36, as amateurs send it
+        ToneOut o;
+        o.tone(1500, 500);
+        o.vis(SstvDecoder::vis_code("Robot 36"));
+        for (int y = 0; y < 240; ++y) {
+            o.tone(1200, 9), o.tone(1500, 3);
+            double c[320][3];
+            for (int x = 0; x < 320; ++x) bars(x, y, 240, c[x]);
+            for (int x = 0; x < 320; ++x) {
+                double l, ry, by;
+                yuv_of(c[x], l, ry, by);
+                o.level(l, 88.0 / 320);
+            }
+            o.tone(y % 2 ? 2300 : 1500, 4.5), o.tone(1900, 1.5);
+            for (int x = 0; x < 320; ++x) {
+                double l, ry, by, pair[3];
+                bars(x, y % 2 ? y - 1 : y + 1, 240, pair);
+                double l2, ry2, by2;
+                yuv_of(c[x], l, ry, by);
+                yuv_of(pair, l2, ry2, by2);
+                o.level(y % 2 ? (by + by2) / 2 : (ry + ry2) / 2, 44.0 / 320);
+            }
+        }
+        o.tone(1500, 500);
+        report("Robot 36 picture", sstv_hear(o));
+    }
+    // PD 120, as the space station sends it, with a sender clock 0.05% off and some noise.
+    for (double clock : {1.0, 1.0005}) {
+        ToneOut o;
+        o.clock = clock;
+        o.noise = 600;
+        o.tone(1500, 300);
+        o.vis(SstvDecoder::vis_code("PD 120"));
+        for (int f = 0; f < 248; ++f) {
+            o.tone(1200, 20), o.tone(1500, 2.08);
+            double l0[640], l1[640], ry[640], by[640];
+            for (int x = 0; x < 640; ++x) {
+                double a[3], b[3], ya, yb, ra, rb, ba, bb;
+                bars(x / 2, 2 * f, 496, a), bars(x / 2, 2 * f + 1, 496, b);
+                yuv_of(a, ya, ra, ba), yuv_of(b, yb, rb, bb);
+                l0[x] = ya, l1[x] = yb, ry[x] = (ra + rb) / 2, by[x] = (ba + bb) / 2;
+            }
+            for (double* ch : {l0, ry, by, l1})
+                for (int x = 0; x < 640; ++x) o.level(ch[x], 121.6 / 640);
+        }
+        o.tone(1500, 300);
+        report(clock == 1 ? "PD 120 picture" : "PD 120 picture from a sender running 0.05% fast", sstv_hear(o));
+    }
+    {   // Martin 1 and Scottie 1: red, green and blue one after another.
+        for (const char* name : {"Martin 1", "Scottie 1"}) {
+            const bool scottie = name[0] == 'S';
+            ToneOut o;
+            o.tone(1500, 300);
+            o.vis(SstvDecoder::vis_code(name));
+            if (scottie) o.tone(1200, 9);
+            const double scan = scottie ? 138.24 : 146.432, sep = scottie ? 1.5 : 0.572;
+            for (int y = 0; y < 256; ++y) {
+                double c[320][3];
+                for (int x = 0; x < 320; ++x) bars(x, y, 256, c[x]);
+                auto chan = [&](int i) {
+                    for (int x = 0; x < 320; ++x) o.level(c[x][i], scan / 320);
+                };
+                if (scottie) o.tone(1500, sep), chan(1), o.tone(1500, sep), chan(2), o.tone(1200, 9), o.tone(1500, sep), chan(0);
+                else o.tone(1200, 4.862), o.tone(1500, sep), chan(1), o.tone(1500, sep), chan(2), o.tone(1500, sep), chan(0), o.tone(1500, sep);
+            }
+            o.tone(1500, 300);
+            report(name, sstv_hear(o));
+        }
+    }
+    {   // Speech-like tones must not start a picture.
+        ToneOut o;
+        o.noise = 400;
+        for (int i = 0; i < 400; ++i) o.tone(900 + (i * 377) % 1600, 25);
+        CHECK(!sstv_hear(o), "no picture from a jumble of tones");
+    }
+}
+
+
+// A wireless M-Bus telegram as a meter sends it, at 240 kS/s.
+static std::vector<uint8_t> mbus_block(std::vector<uint8_t> d) {
+    uint16_t c = 0;
+    for (uint8_t b : d) {
+        c = static_cast<uint16_t>(c ^ b << 8);
+        for (int k = 0; k < 8; ++k) c = static_cast<uint16_t>(c & 0x8000 ? c << 1 ^ 0x3D65 : c << 1);
+    }
+    c = static_cast<uint16_t>(~c);
+    d.push_back(static_cast<uint8_t>(c >> 8));
+    d.push_back(static_cast<uint8_t>(c & 0xFF));
+    return d;
+}
+
+// Format A: a header block, then blocks of up to 16 bytes, each with its own checksum.
+static std::vector<uint8_t> mbus_frame(const std::vector<uint8_t>& body) {
+    std::vector<uint8_t> head = {static_cast<uint8_t>(9 + body.size()), 0x44, 0x2D, 0x2C, 0x78, 0x56, 0x34, 0x12, 0x1B, 0x16};  // KAM, 12345678, cold water
+    std::vector<uint8_t> f = mbus_block(head);
+    for (size_t at = 0; at < body.size(); at += 16) {
+        const auto b = mbus_block({body.begin() + static_cast<long>(at), body.begin() + static_cast<long>(std::min(body.size(), at + 16))});
+        f.insert(f.end(), b.begin(), b.end());
+    }
+    return f;
+}
+
+static std::vector<cf> mbus_air(const std::vector<uint8_t>& frame, bool mode_t, float offset, float noise, unsigned seed) {
+    std::vector<int> chips;
+    auto put = [&](uint32_t v, int n) {
+        for (int k = n - 1; k >= 0; --k) chips.push_back(v >> k & 1);
+    };
+    for (int i = 0; i < 20; ++i) put(1, 2);  // 01 01 ...
+    put(0x543D, 16);
+    if (mode_t) {
+        static const int codes[16] = {0x16, 0x0D, 0x0E, 0x0B, 0x1C, 0x19, 0x1A, 0x13, 0x2C, 0x25, 0x26, 0x23, 0x34, 0x31, 0x32, 0x29};
+        for (uint8_t b : frame) put(static_cast<uint32_t>(codes[b >> 4]), 6), put(static_cast<uint32_t>(codes[b & 15]), 6);
+    } else {
+        put(0x54CD, 16);
+        for (uint8_t b : frame) put(b, 8);
+    }
+    put(0x55, 8);
+    std::mt19937 rng(seed);
+    std::normal_distribution<float> g(0, noise);
+    std::vector<cf> iq;
+    double ph = 0, t = 0;
+    for (int i = 0; i < 3000; ++i) iq.push_back({g(rng), g(rng)});
+    for (int c : chips) {
+        t += 2.4 * 1.0001;  // the meter's clock a little fast
+        while (static_cast<double>(iq.size()) - 3000 < t) {
+            ph += 2 * M_PI * ((c ? 50e3 : -50e3) + offset) / 240000;
+            iq.push_back(std::polar(1.f, static_cast<float>(ph)) + cf{g(rng), g(rng)});
+        }
+    }
+    for (int i = 0; i < 3000; ++i) iq.push_back({g(rng), g(rng)});
+    return iq;
+}
+
+static void test_meter() {
+    auto hear = [](const std::vector<cf>& iq) {
+        MeterDecoder d;
+        std::vector<Report> out;
+        for (size_t at = 0; at < iq.size(); at += 2400) d.push(&iq[at], std::min<size_t>(2400, iq.size() - at), out);
+        return out;
+    };
+    auto shown = [](const std::vector<Report>& o) { return o.empty() ? std::string("-") : o[0].from + " | " + o[0].text; };
+    // Plain: short header with no encryption, then a volume of 123.456 m3 (VIF 0x13: litres).
+    const std::vector<uint8_t> plain = {0x7A, 0x01, 0x00, 0x00, 0x00, 0x04, 0x13, 0x40, 0xE2, 0x01, 0x00};
+    std::vector<Report> out = hear(mbus_air(mbus_frame(plain), true, 12e3f, 0.25f, 1));
+    CHECK(out.size() == 1 && out[0].from == "Cold water meter 12345678" && out[0].text == "Kamstrup. Reading 123.456 m3", "meter in mode T: %s", shown(out).c_str());
+    out = hear(mbus_air(mbus_frame(plain), false, -15e3f, 0.25f, 2));
+    CHECK(out.size() == 1 && out[0].text == "Kamstrup. Reading 123.456 m3", "meter in mode C: %s", shown(out).c_str());
+    // Encrypted (mode 5 in the configuration word): only who it is.
+    std::vector<uint8_t> secret = {0x7A, 0x02, 0x00, 0x10, 0x05};
+    for (int i = 0; i < 16; ++i) secret.push_back(static_cast<uint8_t>(i * 37));
+    out = hear(mbus_air(mbus_frame(secret), true, 0, 0.25f, 3));
+    CHECK(out.size() == 1 && out[0].text.find("encrypted") != std::string::npos, "encrypted meter shows only who it is: %s", shown(out).c_str());
+    std::vector<uint8_t> bad = mbus_frame(plain);
+    bad[14] ^= 0x10;
+    CHECK(hear(mbus_air(bad, false, 0, 0.1f, 4)).empty(), "a meter telegram with a wrong checksum is dropped");
+}
+
 static void test_sensor() {
     // A Nexus-style sensor: 36 bits, 21.5 C and 48% humidity, on 433.92 MHz.
     std::vector<uint8_t> bits;
@@ -868,6 +1093,8 @@ int main(int, char** argv) {
     test_pager();
     test_ais();
     test_acars();
+    test_sstv();
+    test_meter();
     test_sensor();
     test_sound();
     test_pairs();
