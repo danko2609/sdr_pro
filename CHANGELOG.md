@@ -2,10 +2,18 @@
 
 ## 0.3.0
 
+- Nothing hits your ear any more. The sound is levelled and limited on the way out, so a
+  buzzing data channel and a quiet voice arrive at the same comfortable level and no peak
+  gets through hard. Measured on the device: everything leaves at the same loudness, with no
+  jumps. It can be turned off in Options; the limiter stays on either way.
+- Fixed keys acting twice.
+- The shortcut bar and the help pages fit properly: hints keep a clear gap and the help
+  columns are sized to the widest key.
+- Dual watch knows about repeaters and duplex channels. On a frequency that has a pair, U
+  sets the other half straight away, so you hear both sides of the conversation.
 - Fixed the stuttering, slowed-down sound. The audio now has its own thread and a half-second
   buffer, so a busy moment no longer punches a hole in it, and the radio sheds picture work
   before it ever falls behind the sound.
-- Fixed keys acting twice.
 - Dual watch on U: listen to two frequencies at once when they are close enough to share the
   receiver's window, and take turns between them when they are not.
 - Tuning steps from 1 Hz to 1 MHz.

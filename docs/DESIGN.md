@@ -25,6 +25,9 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
   only after a second sweep sees them. Eight or more bare lines in one view are treated as local interference.
 - `identify` scores a capture against the band plan, width, modulation, symbol rate and tones.
 - `bandplan` holds the European bands.
+- `audio` also levels and limits what leaves for the speaker: a slow stage evens out how loud
+  stations are and a fast one catches peaks in about a millisecond, so a data channel buzzing
+  at full strength cannot arrive as a bang.
 - `audio` hands finished sound to a ring buffer and pours it into the player from its own
   thread, so a hiccup in the radio thread is covered instead of becoming a hole in the sound.
   The radio thread measures how much of real time it is managing to process and drops picture

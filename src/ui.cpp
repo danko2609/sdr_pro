@@ -105,7 +105,7 @@ void meter(Canvas& c, int x, int y, int w, int h, float snr) {  // 0..40 dB
 const char* kSortNames[] = {"strongest first", "by frequency", "new first", "busiest first"};
 const char* kSquelchNames[] = {"Off", "1", "2", "3", "4", "5"};
 const char* kWidthNames[] = {"Narrow", "Normal", "Wide"};
-constexpr int kOptions = 11;
+constexpr int kOptions = 12;
 
 }  // namespace
 
@@ -157,6 +157,7 @@ void Ui::apply() {
     t.mute = mute_;
     t.squelch = set_.squelch;
     t.ppm = set_.ppm;
+    t.level = set_.level;
     t.watch = set_.watch;
     t.watch_mode = set_.watch_mode;
     eng_.set(t);
@@ -515,10 +516,16 @@ void Ui::key_explore(const KeyPress& k) {
     }
     switch (ch) {
         case 'y': return go(View::Data);
-        case 'u':
+        case 'u': {
             if (set_.watch > 0) {
                 set_.watch = 0;
                 toast("Dual watch off");
+            } else if (const double pair = paired_freq(set_.freq)) {
+                // Repeaters and duplex channels: the other half of the pair is known, so
+                // listening to both sides of the conversation takes one key.
+                set_.watch = pair;
+                set_.watch_mode = set_.mode;
+                toast("Also on " + mhz(pair) + ", the other half of the pair", 2800);
             } else {
                 set_.watch = set_.freq;
                 set_.watch_mode = set_.mode;
@@ -526,6 +533,7 @@ void Ui::key_explore(const KeyPress& k) {
             }
             apply();
             break;
+        }
         case 'm': set_mode(static_cast<Mode>((static_cast<int>(set_.mode) + 1) % static_cast<int>(Mode::Count))); break;
         case 'a':
             set_.width = (set_.width + 1) % 3;
@@ -741,15 +749,18 @@ void Ui::option(int row, int dir) {
         case 5: set_.palette = (set_.palette + dir + kPaletteCount) % kPaletteCount; break;
         case 6: set_.peaks = !set_.peaks, peaks_.clear(); break;
         case 7:
+            set_.level = !set_.level;
+            break;
+        case 8:
             set_.keep_scan = !set_.keep_scan;
             eng_.background_scan(set_.keep_scan && !hits_.empty());
             break;
-        case 8:
+        case 9:
             set_.guide = !set_.guide;
             guide_ = set_.guide;
             break;
-        case 9: set_.ppm = std::clamp(set_.ppm + static_cast<float>(dir), -200.f, 200.f); break;
-        case 10:
+        case 10: set_.ppm = std::clamp(set_.ppm + static_cast<float>(dir), -200.f, 200.f); break;
+        case 11:
             if (set_.mode != Mode::WFM || !snap_.stereo || snap_.snr < 15) {
                 toast("Tune to a strong FM radio station first", 2500);
             } else {
@@ -773,9 +784,10 @@ std::string Ui::option_value(int row) const {
         case 4: return std::to_string(set_.volume);
         case 5: return kPalettes[set_.palette].name;
         case 6: return set_.peaks ? "On" : "Off";
-        case 7: return set_.keep_scan ? "On" : "Off";
-        case 8: return set_.guide ? "On" : "Off";
-        case 9: return fmt("%.1f ppm", set_.ppm);
+        case 7: return set_.level ? "On" : "Off";
+        case 8: return set_.keep_scan ? "On" : "Off";
+        case 9: return set_.guide ? "On" : "Off";
+        case 10: return fmt("%.1f ppm", set_.ppm);
         default: return "press " I_ENTER;
     }
 }
@@ -799,9 +811,9 @@ void Ui::key_messages(const KeyPress& k) {
 void Ui::key_options(const KeyPress& k) {
     if (k.key == Key::Up) option_row_ = (option_row_ + kOptions - 1) % kOptions;
     else if (k.key == Key::Down) option_row_ = (option_row_ + 1) % kOptions;
-    else if (option_row_ == 10 && k.key == Key::Enter) option(10, 1);
-    else if (option_row_ != 10 && (k.key == Key::Right || k.key == Key::Enter)) option(option_row_, 1);
-    else if (option_row_ != 10 && k.key == Key::Left) option(option_row_, -1);
+    else if (option_row_ == 11 && k.key == Key::Enter) option(11, 1);
+    else if (option_row_ != 11 && (k.key == Key::Right || k.key == Key::Enter)) option(option_row_, 1);
+    else if (option_row_ != 11 && k.key == Key::Left) option(option_row_, -1);
     else if (k.key == Key::Char && (k.ch == 'o' || k.ch == 'O')) go(View::Explore);
 }
 
@@ -892,7 +904,16 @@ void Ui::hints(Canvas& c, const std::string& s) {
         total += Canvas::width(font_small, items.back().first) + 3 + Canvas::width(font_small, items.back().second);
         at = end + 1;
     }
-    const int gap = items.size() > 1 ? std::min(16, (Canvas::W - 12 - total) / static_cast<int>(items.size() - 1)) : 0;
+    // Each pair needs a clear space of its own. If the line is too long for that, hints are
+    // dropped from the end, keeping the last one, which is the way back.
+    constexpr int kGap = 7;
+    auto width_of = [&](const std::pair<std::string, std::string>& it) { return Canvas::width(font_small, it.first) + 3 + Canvas::width(font_small, it.second); };
+    while (items.size() > 2 && total + kGap * static_cast<int>(items.size() - 1) > Canvas::W - 12) {
+        total -= width_of(items[items.size() - 2]);
+        items.erase(items.end() - 2);
+    }
+    const int room = Canvas::W - 12 - total;
+    const int gap = items.size() > 1 ? std::clamp(room / static_cast<int>(items.size() - 1), kGap, 16) : 0;
     int x = 6;
     for (const auto& [k, a] : items) {
         x = c.text(font_small, x, kHintY + 1, k, kAmber) + 3;
@@ -1250,7 +1271,7 @@ void Ui::draw_saved(Canvas& c) {
 }
 
 void Ui::draw_options(Canvas& c) {
-    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Keep sweeping", "Frequency guide", "Frequency correction", "Correct from this station"};
+    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "Keep sweeping", "Frequency guide", "Frequency correction", "Correct from this station"};
     static const char* notes[kOptions] = {
         "WFM for radio stations, NFM for two-way radio, AM for aircraft, USB, LSB and CW for amateurs.",
         "Narrow cuts neighbours and noise, wide sounds fuller.",
@@ -1259,6 +1280,7 @@ void Ui::draw_options(Canvas& c) {
         "V and B change it while listening.",
         "Colours of the spectrum and waterfall.",
         "Keeps a trace of the highest level, to catch short signals.",
+        "Brings loud stations down and quiet ones up, so nothing hits your ear. A limiter stays on either way.",
         "Carries on sweeping quietly while you listen, so the list in Discover stays fresh.",
         "The line under the waterfall saying what lives at this frequency.",
         "Error of the crystal inside the receiver.",
@@ -1272,7 +1294,7 @@ void Ui::draw_options(Canvas& c) {
         if (i == option_row_) c.round_rect(2, y, 316, row_h - 1, 3, kLine);
         c.text(font_body, 8, y, names[i], kText);
         const std::string v = option_value(i);
-        c.text_right(font_body, 312, y, i == option_row_ && i != 10 ? I_LEFT " " + v + " " I_RIGHT : v, kAmber);
+        c.text_right(font_body, 312, y, i == option_row_ && i != 11 ? I_LEFT " " + v + " " I_RIGHT : v, kAmber);
     }
     c.rect(0, 125, Canvas::W, 1, kLine);
     c.paragraph(font_small, 8, 128, 306, 13, 2, notes[option_row_], kDim);
@@ -1294,10 +1316,13 @@ void Ui::draw_help(Canvas& c) {
     };
     static const char* heads[5] = {"Find and tune", "Listen", "More keys", "Places to try", "What things mean"};
     title(c, heads[help_page_], "page " + std::to_string(help_page_ + 1) + " of 5");
+    int keys = 0;
+    for (int i = 0; i < 9; ++i) keys = std::max(keys, Canvas::width(font_body, pages[help_page_][i][0]));
+    const int col = std::min(132, 10 + keys + 10);
     for (int i = 0; i < 9; ++i) {
         const int y = 22 + i * 15;
-        c.text(font_body, 10, y, pages[help_page_][i][0], kAmber);
-        c.text(font_body, 72, y, pages[help_page_][i][1], kText);
+        c.text(font_body, 10, y, Canvas::fit(font_body, pages[help_page_][i][0], col - 14), kAmber);
+        c.text(font_body, col, y, Canvas::fit(font_body, pages[help_page_][i][1], Canvas::W - col - 6), kText);
     }
     hints(c, I_LEFT I_RIGHT " Page|Esc Back");
 }
@@ -1318,11 +1343,14 @@ void Ui::draw_about(Canvas& c) {
     fact(1, "Channels", b.raster > 0 ? hertz(b.raster) + " apart" : "no fixed grid");
     fact(2, "Signal width", hertz(b.channel));
     fact(3, "Width of band", hertz(b.hi - b.lo));
+    if (b.duplex != 0)
+        c.text(font_small, 8, y + 26,
+               "Pairs: radios transmit " + hertz(std::fabs(b.duplex)) + (b.duplex < 0 ? " below" : " above") + " what you hear. Press U to listen to both.", kDim);
     int known = 0;
     std::string list;
     for (const KnownFreq& x : known_freqs())
         if (x.freq >= b.lo && x.freq <= b.hi && ++known <= 3) list += (list.empty() ? "" : ", ") + mhz(x.freq) + " " + x.name;
-    if (!list.empty()) c.text(font_small, 8, y + 26, Canvas::fit(font_small, "Worth a try: " + list, 304), kDim);
+    if (!list.empty()) c.text(font_small, 8, y + 38, Canvas::fit(font_small, "Worth a try: " + list, 304), kDim);
     else if (b.wide) c.text(font_small, 8, y + 26, "Wider than this receiver can see at once: you get a slice.", kDim);
     hints(c, I_ENTER " Listen here|D Sweep it|Esc Back");
 }

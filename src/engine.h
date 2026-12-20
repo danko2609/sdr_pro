@@ -24,6 +24,7 @@ struct Tuning {
     bool mute{false};
     int squelch{0};  // index into kSquelchDb
     float ppm{0};    // crystal error of the receiver
+    bool level{true};     // even out how loud stations are
     double watch{0};      // dual watch: a second frequency to listen to, 0 for off
     Mode watch_mode{Mode::NFM};
 };
