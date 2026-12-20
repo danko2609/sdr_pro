@@ -138,6 +138,7 @@ public:
     void push(const std::vector<float>& hz);
     void reset() { *this = DmrDecoder{}; }
     std::string status() const;  // empty when there is no DMR
+    bool active() const;         // DMR is on the air right now
     const DmrCall& call() const { return call_; }
     std::vector<std::string> detail() const;  // every field, for the identify card
 
@@ -194,6 +195,8 @@ public:
     void push(const cf* iq, size_t n, const std::vector<float>& fm, const std::vector<float>& audio, std::vector<Message>& out);
     bool waiting() const { return aprs_on_ || sensor_on_ || balloon_on_ || ais_on_; }  // listening for short bursts
     std::string status() const;
+    static bool dmr_here(double freq, Mode mode);  // a frequency where DMR is used
+    bool dmr_active() const { return dmr_on_ && dmr_.active(); }
     bool dmr() const { return dmr_on_ && !dmr_.status().empty(); }
     std::vector<std::string> detail() const { return dmr_on_ ? dmr_.detail() : std::vector<std::string>{}; }
     int dcs() const { return dcs_on_ ? dcs_.code() : -1; }  // digital squelch code, -1 for none

@@ -34,8 +34,14 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
 - `audio` also levels and limits what leaves for the speaker: a slow stage evens out how loud
   stations are and a fast one catches peaks in about a millisecond, so a data channel buzzing
   at full strength cannot arrive as a bang.
+- One tuner does one thing: it never sweeps while something is playing.
 - `audio` hands finished sound to a ring buffer and pours it into the player from its own
-  thread, so a hiccup in the radio thread is covered instead of becoming a hole in the sound.
+  thread. It keeps a fixed reserve of a fifth of a second. A retune uses some up and the silence around the retune
+  puts it back; if it ever runs out, silence goes out until it is whole again. PipeWire answers a short pipe with
+  a 43 ms hole, so it is never allowed to run short. A tiny resampling keeps the receiver's clock and the sound
+  card's in step.
+- The spectrum and the second half of a dual watch run on helper threads, since one core can't do a dual watch in
+  real time.
   The radio thread measures how much of real time it is managing to process and drops picture
   work before it falls behind, because sound that arrives slower than it is played drags in
   pitch.

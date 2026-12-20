@@ -133,8 +133,14 @@ public:
             const double at = static_cast<double>(b.timestamp.tv_sec) + static_cast<double>(b.timestamp.tv_usec) * 1e-6;
             const bool fresh = at >= fresh_after_;
             if (fresh) {
-                if (have_seq_ && b.sequence > seq_ + 1) lost_ += b.sequence - seq_ - 1;
-                seq_ = b.sequence;
+                // The driver does not number the blocks it had no room for, so count them by the
+                // clock: blocks arrive at a steady pace, give or take how USB delivers them.
+                const double block = b.bytesused / 2 / kRate;
+                if (!have_seq_) first_at_ = at, received_ = 0, behind_ = 0;
+                const double behind = (at - first_at_) / block - received_;
+                if (behind > behind_ + 2.5) lost_ += static_cast<uint64_t>(behind - behind_ + 0.5), behind_ = behind;
+                else behind_ += 0.002 * (behind - behind_);  // the two clocks drift apart slowly
+                received_ += 1;
                 have_seq_ = true;
                 const auto* d = static_cast<const uint8_t*>(maps_[b.index].data);
                 iq.assign(d, d + b.bytesused);
@@ -159,7 +165,7 @@ private:
     std::vector<Map> maps_;
     std::string name_{"SDR"};
     double fresh_after_{0};
-    unsigned seq_{0};
+    double first_at_{0}, received_{0}, behind_{0};
     bool have_seq_{false};
     int silent_{0};
 };

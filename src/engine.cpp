@@ -22,6 +22,68 @@ constexpr float kBase = 240000.f;
 float db(float x) { return 10 * std::log10(x + 1e-20f); }
 }  // namespace
 
+Helper::~Helper() {
+    {
+        std::lock_guard<std::mutex> g(m_);
+        quit_ = true;
+    }
+    cv_.notify_all();
+    thread_.join();
+}
+
+void Helper::run(std::function<void()> f) {
+    {
+        std::lock_guard<std::mutex> g(m_);
+        work_ = std::move(f);
+        busy_ = true;
+    }
+    cv_.notify_all();
+}
+
+void Helper::wait() {
+    std::unique_lock<std::mutex> g(m_);
+    cv_.wait(g, [this] { return !busy_; });
+}
+
+void Helper::loop() {
+    std::unique_lock<std::mutex> g(m_);
+    for (;;) {
+        cv_.wait(g, [this] { return busy_ || quit_; });
+        if (!busy_) return;
+        g.unlock();
+        work_();
+        g.lock();
+        busy_ = false;
+        cv_.notify_all();
+    }
+}
+
+bool DmrGate::hold(double freq, bool dmr, bool signal, double dt) {
+    constexpr double kRemember = 600;
+    clock_ += dt;
+    auto at = std::find_if(seen_.begin(), seen_.end(), [&](const auto& s) { return std::fabs(s.first - freq) < 3e3; });
+    if (freq != freq_) {
+        freq_ = freq;
+        other_ = 0;
+        wait_ = at != seen_.end() && clock_ - at->second < kRemember;
+    }
+    if (dmr) {
+        if (at != seen_.end()) at->second = clock_;
+        else seen_.push_back({freq, clock_});
+        if (seen_.size() > 200) seen_.erase(seen_.begin());
+        wait_ = true;
+        other_ = 0;
+        return true;
+    }
+    if (!wait_) return false;
+    other_ = signal ? other_ + dt : 0;
+    if (other_ > 1.0) {  // whatever this is, it is not DMR
+        wait_ = false;
+        if (at != seen_.end()) seen_.erase(at);
+    }
+    return wait_;
+}
+
 Engine::Engine(Opener opener, bool audio) : opener_(std::move(opener)), audio_on_(audio) {
     stage1_.init(lowpass(71, 108e3f / static_cast<float>(kRate) + 0.012f), 10);
     stage1_b_.init(lowpass(31, 108e3f / static_cast<float>(kRate) + 0.03f), 10);
@@ -72,12 +134,6 @@ void Engine::start_scan(double lo, double hi, bool keep) {
     snap_.scan_hi = scan_hi_;
 }
 
-void Engine::background_scan(bool on) {
-    std::lock_guard<std::mutex> g(m_);
-    background_ = on;
-    snap_.background = on && !hits_.empty();
-}
-
 void Engine::load_scan(double lo, double hi, std::vector<ScanHit> hits) {
     std::lock_guard<std::mutex> g(m_);
     scan_lo_ = lo;
@@ -103,6 +159,12 @@ void Engine::scan_data(std::vector<float>& now, std::vector<float>& peak, std::v
     now = pano_;
     peak = pano_peak_;
     hits = hits_;
+}
+
+void Engine::tag_hit(double freq, Tag tag) {
+    std::lock_guard<std::mutex> g(m_);
+    for (ScanHit& h : hits_)
+        if (std::fabs(h.freq - freq) < 3e3) h.tag = tag;
 }
 
 void Engine::seek(int direction) {
@@ -184,52 +246,13 @@ void Engine::loop() {
         }
         if (job != Job::Listen) wav_.close(), wav_path_.clear();
         switch (job) {
-            case Job::Listen:
-                listen();
-                background_step();
-                break;
+            case Job::Listen: listen(); break;
             case Job::Scan: scan_step(); break;
             case Job::Seek: seek_step(); break;
         }
     }
     audio_.stop();
     wav_.close();
-}
-
-// One sweep step now and then while listening, so the list stays fresh.
-void Engine::background_step() {
-    double lo, hi;
-    {
-        std::lock_guard<std::mutex> g(m_);
-        if (!background_ || hits_.empty() || job_ != Job::Listen) return;
-        if (snap_.rec_seconds >= 0 || collecting_) return;  // never interrupt a recording or a capture
-        // Never while there is something to hear: a sweep takes the tuner away for a moment,
-        // which would cut the sound. It waits until the squelch closes.
-        if (snap_.open && want_.squelch > 0) {
-            background_at_ = 0;
-            return;
-        }
-        if (snap_.open && want_.squelch == 0 && snap_.snr > 10) {  // squelch off, but a real signal is there
-            background_at_ = 0;
-            return;
-        }
-        if (++background_at_ % 8) return;
-        lo = scan_lo_;
-        hi = scan_hi_;
-    }
-    const double was = centre_;
-    const Mode mode = mode_;
-    scan_step();
-    {
-        std::lock_guard<std::mutex> g(m_);
-        snap_.scanning = false;
-        snap_.background = true;
-    }
-    // Go back to what is being listened to.
-    if (was > 0 && centre_ != was) retune(was, tuned_ppm_);
-    mode_ = mode;
-    demod_.reset();
-    narrow_buf_.clear();
 }
 
 bool Engine::retune(double centre, float ppm) {
@@ -241,6 +264,7 @@ bool Engine::retune(double centre, float ppm) {
     }
     centre_ = centre;
     tuned_ppm_ = ppm;
+    keep_at_ = 0;  // the time spent tuning is not falling behind
     return true;
 }
 
@@ -292,14 +316,32 @@ bool Engine::next_block(std::vector<cf>& out) {
 }
 
 // Adds power per Hz to acc, lowest frequency first.
-void Engine::power_spectrum(const cf* x, int n, const Fft& fft, const std::vector<float>& win, std::vector<float>& acc) {
-    scratch_.resize(n);
-    for (int i = 0; i < n; ++i) scratch_[i] = x[i] * win[i];
-    fft.run(scratch_.data());
+void Engine::power_spectrum(const cf* x, int n, const Fft& fft, const std::vector<float>& win, std::vector<float>& acc, std::vector<cf>& scratch) {
+    scratch.resize(n);
+    for (int i = 0; i < n; ++i) scratch[i] = x[i] * win[i];
+    fft.run(scratch.data());
     acc.resize(n, 0);
     const float rate = n == kNarrow ? kBase : static_cast<float>(kRate);
     const float k = 1.f / (static_cast<float>(n) * 0.375f * rate);
-    for (int i = 0; i < n; ++i) acc[i] += std::norm(scratch_[(i + n / 2) & (n - 1)]) * k;
+    for (int i = 0; i < n; ++i) acc[i] += std::norm(scratch[(i + n / 2) & (n - 1)]) * k;
+}
+
+// The second half of a dual watch, up to its sound. Runs on a helper thread.
+void Engine::receive_b(double freq, bool look_for_dmr) {
+    shifted_b_ = block_;
+    mixer_b_.set(-(freq - centre_) / kRate);
+    mixer_b_.run(shifted_b_.data(), shifted_b_.size());
+    stage1_b_.run(shifted_b_.data(), shifted_b_.size(), base_b_);
+    narrow_buf_b_.insert(narrow_buf_b_.end(), base_b_.begin(), base_b_.end());
+    size_t at = 0;
+    for (; at + kNarrow <= narrow_buf_b_.size(); at += kNarrow) {
+        power_spectrum(&narrow_buf_b_[at], kNarrow, fft_narrow_b_, win_narrow_, acc_narrow_b_, scratch_b_);
+        ++narrow_count_b_;
+    }
+    narrow_buf_b_.erase(narrow_buf_b_.begin(), narrow_buf_b_.begin() + static_cast<long>(at));
+    demod_b_.run(base_b_.data(), base_b_.size(), left_b_, right_b_);
+    if (freq != dmr_b_freq_) dmr_b_.reset(), dmr_b_freq_ = freq;
+    if (look_for_dmr) dmr_b_.push(demod_b_.discriminator());
 }
 
 void Engine::listen() {
@@ -325,7 +367,7 @@ void Engine::listen() {
     Mode hear_mode = t.mode;
     if (watch && !together) {
         const double now = seconds();
-        const bool quiet = !snap_.open;
+        const bool quiet = !snap_.open || (t.skip_dmr && snap_.dmr > 0 && snap_.dmr == last_freq_);  // DMR kept quiet is no reason to stay
         if (watch_at_ == 0) watch_at_ = now;
         if (quiet && now - watch_at_ > 0.5) {
             watch_side_ = !watch_side_;
@@ -393,15 +435,21 @@ void Engine::listen() {
     }
 
     if (!next_block(block_)) return;
+    const double began = seconds();
 
     // The picture of the whole window is the most expensive thing here, so it is the first
     // thing to go when the computer cannot keep up with the sound.
     const size_t stride = thin_ >= 1 ? block_.size() : block_.size() / 2;
     if (thin_ < 3 || (blocks_ & 1) == 0)
-        for (size_t at = 0; at + kWide <= block_.size(); at += stride) {
-            power_spectrum(&block_[at], kWide, fft_wide_, win_wide_, acc_wide_);
-            ++wide_count_;
-        }
+        wide_help_.run([this, stride] {
+            for (size_t at = 0; at + kWide <= block_.size(); at += stride) {
+                power_spectrum(&block_[at], kWide, fft_wide_, win_wide_, acc_wide_, scratch_wide_);
+                ++wide_count_;
+            }
+        });
+    // The second frequency, when both fit in one window: its own mixer, filter and demodulator.
+    const bool may = together && t.skip_dmr && Decoders::dmr_here(t.watch, t.watch_mode);
+    if (together) watch_help_.run([this, may, at_b = t.watch] { receive_b(at_b, may); });
 
     shifted_ = block_;
     mixer_.set(-(hear - centre_) / kRate);
@@ -411,10 +459,8 @@ void Engine::listen() {
     narrow_buf_.insert(narrow_buf_.end(), base_.begin(), base_.end());
     size_t used = 0;
     for (; used + kNarrow <= narrow_buf_.size(); used += kNarrow) {
-        if (thin_ < 2 || (narrow_count_ & 1) == 0) {
-            power_spectrum(&narrow_buf_[used], kNarrow, fft_narrow_, win_narrow_, acc_narrow_);
-            ++narrow_count_;
-        } else {
+        if (thin_ < 2 || (++narrow_skip_ & 1) == 0) {
+            power_spectrum(&narrow_buf_[used], kNarrow, fft_narrow_, win_narrow_, acc_narrow_, scratch_);
             ++narrow_count_;
         }
     }
@@ -452,58 +498,47 @@ void Engine::listen() {
 
     demod_.run(base_.data(), base_.size(), left_, right_);
 
-    // The second frequency, when both fit in one window: its own mixer, filter and demodulator.
-    float watch_snr = 0;
-    bool watch_open = false;
-    if (together) {
-        shifted_b_ = block_;
-        mixer_b_.set(-(t.watch - centre_) / kRate);
-        mixer_b_.run(shifted_b_.data(), shifted_b_.size());
-        stage1_b_.run(shifted_b_.data(), shifted_b_.size(), base_b_);
-        narrow_buf_b_.insert(narrow_buf_b_.end(), base_b_.begin(), base_b_.end());
-        size_t at_b = 0;
-        for (; at_b + kNarrow <= narrow_buf_b_.size(); at_b += kNarrow) {
-            if (thin_ < 2 || (narrow_count_b_ & 1) == 0) power_spectrum(&narrow_buf_b_[at_b], kNarrow, fft_narrow_b_, win_narrow_, acc_narrow_b_);
-            ++narrow_count_b_;
-        }
-        narrow_buf_b_.erase(narrow_buf_b_.begin(), narrow_buf_b_.begin() + static_cast<long>(at_b));
-        demod_b_.run(base_b_.data(), base_b_.size(), left_b_, right_b_);
-        float power = 0;
-        for (float v : left_b_) power += v * v;
-        power = left_b_.empty() ? 0 : power / static_cast<float>(left_b_.size());
-        watch_snr = 10 * std::log10(std::max(power, 1e-9f)) + 60;
-        watch_open = watch_snr > (t.squelch == 0 ? 12.f : kSquelchDb[t.squelch] + 25);
-        // Both voices come through together, each a little quieter so the pair does not clip.
-        const float target = watch_open ? 0.75f : 0.f;
-        mix_l_ = left_b_;
-        mix_r_ = right_b_;
-        const size_t n = std::min(left_.size(), mix_l_.size());
-        for (size_t i = 0; i < n; ++i) {
-            watch_gain_ += 0.004f * (target - watch_gain_);
-            left_[i] = left_[i] * 0.75f + mix_l_[i] * watch_gain_;
-            right_[i] = right_[i] * 0.75f + mix_r_[i] * watch_gain_;
-        }
-    } else {
-        watch_gain_ = 0;
-    }
-    decoders_.select(t.freq, mode_);
+    decoders_.select(hear, mode_);
     decoders_.push(base_.data(), base_.size(), demod_.discriminator(), left_, messages_);
     // Only listen to the sound when there is really something there, so noise is not labelled.
     if (snap_.open && snap_.snr > 7) sound_.push(left_);
     else if (snap_.snr < 4) sound_.reset();
-    const float target = hang_ > 0 || t.squelch == 0 ? 1.f : 0.f;
+    const double took = static_cast<double>(block_.size()) / kRate;
+    hushed_ = t.skip_dmr && gate_.hold(hear, decoders_.dmr_active(), snap_.snr > 7, took);
+    const float target = (hang_ > 0 || t.squelch == 0) && !hushed_ ? (together ? 0.75f : 1.f) : 0.f;
     for (size_t i = 0; i < left_.size(); ++i) {
         squelch_gain_ += 0.004f * (target - squelch_gain_);
         left_[i] *= squelch_gain_;
         right_[i] *= squelch_gain_;
     }
+
+    const bool watch_open = together && hang_b_ > 0;
+    watch_help_.wait();
+    if (together) {
+        hushed_b_ = may && gate_b_.hold(t.watch, dmr_b_.active(), watch_open, took);
+        // Both voices come through together, each a little quieter so the pair does not clip.
+        const float target_b = watch_open && !hushed_b_ ? 0.75f : 0.f;
+        const size_t n = std::min(left_.size(), left_b_.size());
+        for (size_t i = 0; i < n; ++i) {
+            watch_gain_ += 0.004f * (target_b - watch_gain_);
+            left_[i] += left_b_[i] * watch_gain_;
+            right_[i] += right_b_[i] * watch_gain_;
+        }
+    } else {
+        watch_gain_ = 0;
+        hang_b_ = 0;
+        watch_snr_ = 0;
+        hushed_b_ = false;
+        dmr_b_freq_ = 0;
+    }
     watch_ = watch;
     watch_together_ = together;
     watch_open_ = watch_open;
-    watch_snr_ = watch_snr;
     if (wav_.active()) wav_.write(left_, right_);
-    if (audio_on_) audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level, snap_.open && snap_.snr > 8);
+    if (audio_on_) audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level, (snap_.open && snap_.snr > 8 && !hushed_) || (watch_open && !hushed_b_));
 
+    wide_help_.wait();
+    log_worst_ = std::max(log_worst_, seconds() - began);
     keeping_up(block_.size());
     if (++blocks_ >= 3) publish_spectrum();
     rate_log(block_.size(), left_.size());
@@ -526,7 +561,10 @@ void Engine::keeping_up(size_t samples) {
     keep_samples_ = 0;
     keep_at_ = t;
     if (keep_ < 0.97f && thin_ < 3) ++thin_;
-    else if (keep_ > 0.995f && thin_ > 0) --thin_;
+    // Take the work back only after ten seconds of keeping up. Sooner, and it would fall behind
+    // again at once, over and over, losing a little sound each time.
+    steady_ = keep_ > 0.995f ? steady_ + 1 : 0;
+    if (steady_ >= 20 && thin_ > 0) --thin_, steady_ = 0;
 }
 
 // A one-second tally of what came in and what went out, so a stutter can be traced to its cause.
@@ -538,8 +576,8 @@ void Engine::rate_log(size_t iq, size_t audio) {
     const double t = seconds();
     if (log_at_ == 0) log_at_ = t;
     if (t - log_at_ < 1.0) return;
-    std::fprintf(stderr, "rate: keep %.3f thin %d iq %.0f/s audio %.0f/s lost %llu dropped %ld slowest %.0f ms\n", static_cast<double>(keep_), thin_, log_iq_ / (t - log_at_), log_audio_ / (t - log_at_),
-                 static_cast<unsigned long long>(src_->lost()), audio_.dropped(), log_worst_ * 1000);
+    std::fprintf(stderr, "rate: keep %.3f thin %d iq %.0f/s audio %.0f/s lost %llu dropped %ld gaps %ld reserve %ld ms ratio %+.0f ppm slowest %.0f ms\n", static_cast<double>(keep_), thin_, log_iq_ / (t - log_at_), log_audio_ / (t - log_at_),
+                 static_cast<unsigned long long>(src_->lost()), audio_.dropped(), audio_.gaps(), audio_.buffered() / 48, (audio_.ratio() - 1) * 1e6, log_worst_ * 1000);
     log_iq_ = log_audio_ = 0;
     log_worst_ = 0;
     log_at_ = t;
@@ -562,14 +600,17 @@ void Engine::publish_spectrum() {
     for (int i = 0; i < kWide; ++i) slow_[i] += a * (acc_wide_[i] - slow_[i]);
 
     const double bin = kRate / kWide;
-    const int at = static_cast<int>(std::lround((last_freq_ - centre_) / bin)) + mid;
-    const int half = std::max(2, static_cast<int>(mode_bandwidth(mode_, width_) / 2 / bin));
-    float sum = 0;
-    int count = 0;
-    const int shift = mode_ == Mode::USB ? half : mode_ == Mode::LSB ? -half : 0;
-    for (int i = at + shift - half; i <= at + shift + half; ++i)
-        if (i >= 0 && i < kWide) sum += acc_wide_[i], ++count;
-    const float snr = db(sum / static_cast<float>(std::max(1, count))) - db(floor);
+    auto snr_at = [&](double freq, Mode mode, int width) {
+        const int at = static_cast<int>(std::lround((freq - centre_) / bin)) + mid;
+        const int half = std::max(2, static_cast<int>(mode_bandwidth(mode, width) / 2 / bin));
+        float sum = 0;
+        int count = 0;
+        const int shift = mode == Mode::USB ? half : mode == Mode::LSB ? -half : 0;
+        for (int i = at + shift - half; i <= at + shift + half; ++i)
+            if (i >= 0 && i < kWide) sum += acc_wide_[i], ++count;
+        return db(sum / static_cast<float>(std::max(1, count))) - db(floor);
+    };
+    const float snr = snr_at(last_freq_, mode_, width_);
 
     Tuning t;
     {
@@ -578,6 +619,13 @@ void Engine::publish_spectrum() {
     }
     if (snr >= kSquelchDb[t.squelch]) hang_ = 10;
     else if (hang_ > 0) --hang_;
+    if (watch_together_) {
+        // Judged by the strength of the signal, like the first one. An empty FM channel is
+        // loud noise, so the loudness of the sound says nothing.
+        watch_snr_ = snr_at(t.watch, t.watch_mode, 1);
+        if (watch_snr_ >= (t.squelch == 0 ? 7.f : kSquelchDb[t.squelch])) hang_b_ = 10;
+        else if (hang_b_ > 0) --hang_b_;
+    }
 
     std::vector<Detection> found;
     const bool refresh = slow_count_ % 10 == 4;
@@ -617,6 +665,9 @@ void Engine::publish_spectrum() {
     snap_.on_watch = watch_side_;
     snap_.watch_open = watch_open_;
     snap_.watch_snr = watch_snr_;
+    snap_.dmr = decoders_.dmr_active() ? last_freq_ : 0;
+    snap_.hushed = hushed_;
+    snap_.watch_hushed = hushed_b_;
     snap_.decoded = decoders_.status();
     snap_.detail = decoders_.detail();
     snap_.dcs = decoders_.dcs();
@@ -641,7 +692,8 @@ void Engine::publish_spectrum() {
     else if (slow_count_ == 1) snap_.signals.clear(), snap_.comb = false;
     std::fill(acc_wide_.begin(), acc_wide_.end(), 0.f);
     std::fill(acc_narrow_.begin(), acc_narrow_.end(), 0.f);
-    wide_count_ = narrow_count_ = blocks_ = 0;
+    std::fill(acc_narrow_b_.begin(), acc_narrow_b_.end(), 0.f);
+    wide_count_ = narrow_count_ = narrow_count_b_ = blocks_ = 0;
 }
 
 bool Engine::average(double centre, float ppm, int blocks, std::vector<float>& out) {
@@ -653,7 +705,7 @@ bool Engine::average(double centre, float ppm, int blocks, std::vector<float>& o
     for (int b = 0; b < blocks; ++b) {
         if (!next_block(block_)) return false;
         for (size_t at = 0; at + 4096 <= block_.size(); at += 4096) {
-            power_spectrum(&block_[at], 4096, fft_scan_, win_scan_, out);
+            power_spectrum(&block_[at], 4096, fft_scan_, win_scan_, out, scratch_);
             ++count;
         }
     }

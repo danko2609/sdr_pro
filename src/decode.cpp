@@ -571,26 +571,37 @@ void DmrDecoder::burst(const uint8_t* dibits, int type) {
 }
 
 void DmrDecoder::push(const std::vector<float>& hz) {
-    // Base station patterns, as the four frequency levels (only the outer ones are used).
-    static const auto pattern = [] {
-        std::vector<float> v;
-        const uint64_t data = 0xDFF57D75DF5D;
-        for (int i = 46; i >= 0; i -= 2) v.push_back((data >> i & 3) == 1 ? 1.f : -1.f);
+    // The data patterns of repeaters, hand radios, and hand radios talking directly in either
+    // time slot, as frequency levels (only the outer ones are used). Voice is each one inverted.
+    static const auto patterns = [] {
+        std::array<std::array<float, 24>, 4> v{};
+        const uint64_t data[4] = {0xDFF57D75DF5D, 0xD5D7F77FD757, 0xF7FDD5DDFD55, 0xD7557F5FF7F5};
+        for (size_t p = 0; p < 4; ++p)
+            for (size_t i = 0; i < 24; ++i) v[p][i] = (data[p] >> (46 - 2 * i) & 3) == 1 ? 1.f : -1.f;
         return v;
     }();
     buf_.insert(buf_.end(), hz.begin(), hz.end());
     constexpr size_t pre = 56 * 10, span = 24 * 10, post = 82 * 10;
     size_t at = pre;
     for (; at + span + post < buf_.size(); ++at) {
-        float m = 0, c = 0, e = 1e-6f;
+        float m = 0, e = 1e-6f, v[24];
         for (size_t i = 0; i < 24; ++i) m += buf_[at + i * 10] / 24;
         for (size_t i = 0; i < 24; ++i) {
-            const float v = buf_[at + i * 10] - m;
-            c += v * pattern[i];
-            e += v * v;
+            v[i] = buf_[at + i * 10] - m;
+            e += v[i] * v[i];
         }
+        if (e / 24 < 600.f * 600.f) continue;
+        float match[4]{};
+        for (size_t p = 0; p < 4; ++p)
+            for (size_t i = 0; i < 24; ++i) match[p] += v[i] * patterns[p][i];
+        size_t which = 0;
+        float most = std::fabs(match[0]);
+        for (size_t p = 1; p < 4; ++p)
+            if (const float s = std::fabs(match[p]); s > most) most = s, which = p;
+        const float c = match[which];
+        const auto& pattern = patterns[which];
         const float fit = c / std::sqrt(e * 24);
-        if (std::fabs(fit) < 0.93f || e / 24 < 600.f * 600.f) continue;
+        if (std::fabs(fit) < 0.93f) continue;
         size_t best = at;
         float top = std::fabs(c);
         for (size_t k = at + 1; k < at + 7; ++k) {
@@ -630,6 +641,8 @@ void DmrDecoder::push(const std::vector<float>& hz) {
     n_ += static_cast<long>(drop);
     buf_.erase(buf_.begin(), buf_.begin() + static_cast<long>(drop));
 }
+
+bool DmrDecoder::active() const { return syncs_ >= 3 && n_ + static_cast<long>(buf_.size()) - sync_at_ < 48000; }
 
 std::string DmrDecoder::status() const {
     const long now = n_ + static_cast<long>(buf_.size());
@@ -811,6 +824,8 @@ bool MorseDecoder::take(std::string& id) {
 
 // ---------------------------------------------------------------- choosing
 
+bool Decoders::dmr_here(double f, Mode m) { return m == Mode::NFM && ((f >= 136e6 && f <= 174e6) || (f >= 400e6 && f <= 470e6)); }
+
 void Decoders::select(double f, Mode m) {
     if (f == freq_ && m == mode_) return;
     freq_ = f;
@@ -819,7 +834,7 @@ void Decoders::select(double f, Mode m) {
     aprs_on_ = fm && f >= 144e6 && f <= 146e6;
     sensor_on_ = m != Mode::WFM && f >= 433.0e6 && f <= 434.8e6;
     balloon_on_ = fm && f >= 400.1e6 && f <= 406.1e6;
-    dmr_on_ = fm && ((f >= 136e6 && f <= 174e6) || (f >= 400e6 && f <= 470e6));
+    dmr_on_ = dmr_here(f, m);
     pager_on_ = fm && ((f >= 138e6 && f <= 174e6) || (f >= 440e6 && f <= 470e6));
     ais_on_ = fm && f >= 161.9e6 && f <= 162.1e6;
     morse_on_ = m == Mode::CW || (m == Mode::AM && f >= 108e6 && f <= 118e6);

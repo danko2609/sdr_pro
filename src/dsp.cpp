@@ -295,8 +295,11 @@ void Demodulator::run_wfm(std::vector<float>& l, std::vector<float>& r) {
         const float m = l[i], d = r[i] * blend_;
         deemph_l_ += k * (m + d - deemph_l_);
         deemph_r_ += k * (m - d - deemph_r_);
-        l[i] = std::clamp(0.8f * deemph_l_, -1.f, 1.f);
-        r[i] = std::clamp(0.8f * deemph_r_, -1.f, 1.f);
+        // A station a little off frequency shifts the whole waveform to one side. That is not
+        // sound, but it uses up the room before the limiter and thumps at every start and stop.
+        dc_ += 0.0013f * (0.5f * (deemph_l_ + deemph_r_) - dc_);  // below 10 Hz
+        l[i] = std::clamp(0.8f * (deemph_l_ - dc_), -1.f, 1.f);
+        r[i] = std::clamp(0.8f * (deemph_r_ - dc_), -1.f, 1.f);
     }
     rds_lp_.run(mix57_.data(), n, rds_bb_);
     if (stereo())

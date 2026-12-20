@@ -2,6 +2,7 @@
 // demodulates, sweeps bands and hands snapshots to the user interface.
 #pragma once
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -27,6 +28,7 @@ struct Tuning {
     bool level{true};     // even out how loud stations are
     double watch{0};      // dual watch: a second frequency to listen to, 0 for off
     Mode watch_mode{Mode::NFM};
+    bool skip_dmr{false};     // keep channels quiet while they carry DMR, which is only a buzz
 };
 constexpr int kSquelchSteps = 6;
 extern const float kSquelchDb[kSquelchSteps];
@@ -67,6 +69,8 @@ struct Snapshot {
     bool on_watch{false};  // alternating, and currently on the second frequency
     bool watch_open{false};
     float watch_snr{0};
+    double dmr{0};         // the frequency being heard, when it carries DMR, else 0
+    bool hushed{false}, watch_hushed{false};  // kept quiet because of DMR
     std::string decoded;            // what the decoders have to say
     std::vector<std::string> detail;  // everything a digital channel says about itself
     std::vector<float> wave;          // the demodulated data signal, for the data view
@@ -82,7 +86,6 @@ struct Snapshot {
     float rec_seconds{-1};
 
     bool scanning{false};
-    bool background{false};  // sweeping while something else is on screen
     double scan_lo{0}, scan_hi{0}, scan_at{0};
     int scan_pass{0};
     bool seeking{false};
@@ -93,6 +96,37 @@ struct Capture {
     float noise{0};
     float wide_bw{0};
     double freq{0};
+};
+
+// Keeps a channel quiet while it carries DMR. A channel that had DMR lately stays quiet until
+// something else has been on it for a second, so the start of each call is not heard as a buzz.
+class DmrGate {
+public:
+    // dt: seconds since the last call. signal: the channel carries something. True: keep quiet.
+    bool hold(double freq, bool dmr, bool signal, double dt);
+
+private:
+    std::vector<std::pair<double, double>> seen_;  // frequency, and the clock when DMR was last there
+    double freq_{0}, clock_{0}, other_{0};
+    bool wait_{false};
+};
+
+// A thread that does one piece of work at a time alongside the caller. The radio has under 14 ms
+// for each block and one core is not enough for a dual watch, so the work is shared out.
+class Helper {
+public:
+    Helper() : thread_([this] { loop(); }) {}
+    ~Helper();
+    void run(std::function<void()> f);
+    void wait();  // until the work is done
+
+private:
+    void loop();
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::function<void()> work_;
+    bool busy_{false}, quit_{false};
+    std::thread thread_;
 };
 
 class Engine {
@@ -111,11 +145,11 @@ public:
     // keep continues the last sweep's results instead of starting over.
     void start_scan(double lo, double hi, bool keep = false);
     void stop_scan();
-    // Keeps sweeping with the screen elsewhere: one step at a time, between listening.
-    void background_scan(bool on);
     void load_scan(double lo, double hi, std::vector<ScanHit> hits);
     // Sweep picture: current and highest level per column, dB over the noise floor.
     void scan_data(std::vector<float>& now, std::vector<float>& peak, std::vector<ScanHit>& hits) const;
+
+    void tag_hit(double freq, Tag tag);  // remembers what a found signal turned out to be
 
     void seek(int direction);  // +1 up, -1 down
     void cancel_seek();
@@ -129,7 +163,6 @@ public:
 
 private:
     enum class Job { Listen, Scan, Seek };
-    void background_step();
     void rate_log(size_t iq, size_t audio);
     void keeping_up(size_t samples);
     double keep_at_{0}, keep_samples_{0};
@@ -141,14 +174,19 @@ private:
     bool retune(double centre, float ppm);
     bool next_block(std::vector<cf>& out);
     void listen();
+    void receive_b(double freq, bool look_for_dmr);
+    int narrow_skip_{0};
     void scan_step();
     void seek_step();
     bool average(double centre, float ppm, int blocks, std::vector<float>& out);
-    void power_spectrum(const cf* x, int n, const Fft& fft, const std::vector<float>& win, std::vector<float>& acc);
+    void power_spectrum(const cf* x, int n, const Fft& fft, const std::vector<float>& win, std::vector<float>& acc, std::vector<cf>& scratch);
     void publish_spectrum();
     void merge_hits(const std::vector<Detection>& found);
     void merge_wide();
 
+    Helper wide_help_, watch_help_;  // used by the engine thread only
+    std::vector<cf> scratch_wide_, scratch_b_;
+    int steady_{0};  // half seconds in a row of keeping up
     Opener opener_;
     bool audio_on_;
     std::thread thread_;
@@ -164,8 +202,6 @@ private:
     bool seek_done_{false};
     double seek_freq_{0};
     bool capture_wanted_{false}, capture_ready_{false};
-    bool background_{false};
-    long background_at_{0};
     Capture capture_;
     std::string record_path_;
     std::vector<float> pano_, pano_peak_;
@@ -201,7 +237,11 @@ private:
     std::vector<float> keep_a_, keep_b_;  // the last picture seen on each half while alternating
     int wide_count_{0}, narrow_count_{0}, blocks_{0}, slow_count_{0};
     float squelch_gain_{0};
-    int hang_{0};
+    int hang_{0}, hang_b_{0};
+    DmrGate gate_, gate_b_;
+    DmrDecoder dmr_b_;
+    double dmr_b_freq_{0};
+    bool hushed_{false}, hushed_b_{false};
     bool collecting_{false};
     std::vector<cf> collect_;
     int serial_seen_{-1};
