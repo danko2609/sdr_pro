@@ -953,6 +953,8 @@ void Decoders::select(double f, Mode m) {
     dcs_on_ = fm;  // any two-way radio channel may carry a squelch code
     acars_on_ = acars_here(f, m);
     acars_ = {};
+    meter_on_ = f >= 868.85e6 && f <= 869.05e6;  // modes T and C share 868.95
+    meter_ = {};
     // Pictures come on FM in the amateur bands, the space station's on 145.800 among them.
     sstv_on_ = fm && ((f >= 144e6 && f <= 146e6) || (f >= 430e6 && f <= 440e6));
     if (sstv_.picture()) sstv_.picture()->done = true;  // tuned away: what came in is all there is
@@ -982,6 +984,7 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
     if (pager_on_) pager_.push(fm, r), flush("Pager");
     if (ais_on_) ais_.push(fm, r), flush("Ship");
     if (acars_on_) acars_.push(audio, r), flush("Aircraft");
+    if (meter_on_) meter_.push(iq, n, r), flush("Meter");
     if (sstv_on_)
         if (auto p = sstv_.push(fm)) out.push_back({static_cast<long>(std::time(nullptr)), freq_, "Picture", p->mode + " picture", "", p});
     if (dmr_on_) {
@@ -1019,6 +1022,7 @@ std::string Decoders::status() const {
     if (dmr_on_ && !dmr_.status().empty()) return dmr_.status();
     if (morse_on_ && mode_ == Mode::CW && !morse_.text().empty()) return morse_.text();
     if (ais_on_) return "waiting for a ship report";
+    if (meter_on_) return "waiting for a meter";
     if (acars_channel()) return "waiting for aircraft data";
     if (sensor_on_) return "waiting for a sensor";
     if (pager_on_) return "";
@@ -1426,4 +1430,255 @@ bool AcarsDecoder::parse(const uint8_t* d, size_t n, Report& out) {
     out.text = std::string(down ? "From the plane. " : "To the plane. ") + (what ? what : "Label " + label);
     if (!text.empty()) out.text += ": " + text;
     return true;
+}
+
+// ---------------------------------------------------------------- utility meters (wireless M-Bus)
+
+namespace {
+// EN 13757-4: CRC-16 with polynomial 0x3D65, sent inverted, high byte first.
+bool mbus_crc_ok(const uint8_t* d, size_t n) {
+    uint16_t c = 0;
+    for (size_t i = 0; i < n; ++i) {
+        c = static_cast<uint16_t>(c ^ d[i] << 8);
+        for (int k = 0; k < 8; ++k) c = static_cast<uint16_t>(c & 0x8000 ? c << 1 ^ 0x3D65 : c << 1);
+    }
+    c = static_cast<uint16_t>(~c);
+    return d[n] == (c >> 8) && d[n + 1] == (c & 0xFF);
+}
+
+// Mode T sends each half byte as six chips with three ones, so the radio never sits on one tone.
+int from_3of6(int six) {
+    static const int codes[16] = {0x16, 0x0D, 0x0E, 0x0B, 0x1C, 0x19, 0x1A, 0x13, 0x2C, 0x25, 0x26, 0x23, 0x34, 0x31, 0x32, 0x29};
+    for (int i = 0; i < 16; ++i)
+        if (codes[i] == six) return i;
+    return -1;
+}
+
+const char* meter_kind(int type) {
+    switch (type) {
+    case 0x02: return "Electricity meter";
+    case 0x03: return "Gas meter";
+    case 0x04: case 0x0C: return "Heat meter";
+    case 0x06: case 0x15: return "Hot water meter";
+    case 0x07: return "Water meter";
+    case 0x08: return "Heating cost allocator";
+    case 0x0A: case 0x0B: return "Cooling meter";
+    case 0x0D: return "Heat and cooling meter";
+    case 0x16: return "Cold water meter";
+    case 0x1A: return "Smoke alarm";
+    case 0x1B: return "Room sensor";
+    case 0x28: return "Waste water meter";
+    case 0x31: case 0x32: case 0x33: case 0x36: case 0x37: return "Meter radio relay";
+    default: return "Meter";
+    }
+}
+
+const char* meter_maker(const std::string& code) {
+    static const struct { const char* code; const char* name; } makers[] = {
+        {"KAM", "Kamstrup"}, {"DME", "Diehl"}, {"TCH", "Techem"}, {"ITW", "Itron"}, {"SEN", "Sensus"}, {"QDS", "Qundis"},
+        {"APA", "Apator"},   {"ZRI", "Zenner"}, {"LUG", "Landis+Gyr"}, {"ELS", "Elster"}, {"HYD", "Hydrometer"},
+        {"BMT", "B Meters"}, {"EFE", "Engelmann"}, {"SON", "Sontex"}, {"ISK", "Iskraemeco"}, {"MAD", "Maddalena"}, {"AMT", "Aquametro"},
+    };
+    for (const auto& m : makers)
+        if (code == m.code) return m.name;
+    return nullptr;
+}
+
+std::string number(double v, const char* unit) {
+    char b[48];
+    std::snprintf(b, sizeof b, "%.10g %s", v, unit);
+    return b;
+}
+
+// The first current readings in plain data records: energy, volume, or cost allocator units.
+std::string meter_reading(const uint8_t* p, size_t n) {
+    static const int lengths[16] = {0, 1, 2, 3, 4, 4, 6, 8, 0, 1, 2, 3, 4, -1, 6, -1};
+    std::string out;
+    size_t i = 0;
+    int found = 0;
+    while (i < n && found < 2) {
+        const uint8_t dif = p[i++];
+        if (dif == 0x2F) continue;  // filler
+        if ((dif & 0x0F) == 0x0F || lengths[dif & 0x0F] < 0) break;  // maker's own data from here on
+        bool more = dif & 0x80;
+        int storage = dif >> 6 & 1;
+        while (more && i < n) {
+            const uint8_t e = p[i++];
+            storage |= (e & 0x0F) << 1;
+            more = e & 0x80;
+        }
+        if (i >= n) break;
+        const uint8_t vif = p[i++];
+        more = vif & 0x80;
+        while (more && i < n) more = p[i++] & 0x80;
+        const int len = lengths[dif & 0x0F];
+        if (i + static_cast<size_t>(len) > n) break;
+        double v = 0;
+        const bool bcd = (dif & 0x0F) >= 9;
+        for (int k = len - 1; k >= 0; --k) v = bcd ? v * 100 + (p[i + k] >> 4) * 10 + (p[i + k] & 15) : v * 256 + p[i + k];
+        i += static_cast<size_t>(len);
+        if (storage != 0 || (dif >> 4 & 3) != 0 || len == 0) continue;  // only the current value
+        const int base = vif & 0x7F, e = base & 7;
+        std::string r;
+        if (base <= 0x07) r = number(v * std::pow(10.0, e - 3) / 1000, "kWh");
+        else if (base >= 0x10 && base <= 0x17) r = number(v * std::pow(10.0, e - 6), "m3");
+        else if (base == 0x6E) r = number(v, "units");
+        if (r.empty()) continue;
+        add(out, r);
+        ++found;
+    }
+    return out;
+}
+}  // namespace
+
+size_t MeterDecoder::frame_size(uint8_t l, bool b) {
+    if (l < 10) return 0;
+    if (b) return static_cast<size_t>(l) + 1;
+    return static_cast<size_t>(l) + 3 + 2 * ((static_cast<size_t>(l) - 9 + 15) / 16);
+}
+
+bool MeterDecoder::parse(const uint8_t* d, size_t n, bool b, Report& out) {
+    const size_t l = d[0];
+    if (n < frame_size(d[0], b) || frame_size(d[0], b) == 0) return false;
+    std::vector<uint8_t> data;  // everything after the 10-byte header, checksums taken out
+    if (!b) {
+        if (!mbus_crc_ok(d, 10)) return false;
+        size_t at = 12, left = l - 9;
+        while (left > 0) {
+            const size_t k = std::min<size_t>(16, left);
+            if (!mbus_crc_ok(d + at, k)) return false;
+            data.insert(data.end(), d + at + 0, d + at + k);
+            at += k + 2;
+            left -= k;
+        }
+    } else {
+        const size_t k = std::min<size_t>(l - 1, 126);
+        if (!mbus_crc_ok(d, k)) return false;
+        data.assign(d + 10, d + k);
+    }
+    const unsigned m = d[2] | d[3] << 8;
+    const std::string maker{static_cast<char>((m >> 10 & 31) + 64), static_cast<char>((m >> 5 & 31) + 64), static_cast<char>((m & 31) + 64)};
+    char id[12];
+    std::snprintf(id, sizeof id, "%02X%02X%02X%02X", d[7], d[6], d[5], d[4]);
+    out.from = std::string(meter_kind(d[9])) + " " + id;
+    const char* who = meter_maker(maker);
+    out.text = who ? who : "Maker " + maker;
+    if (data.empty()) return true;
+    const uint8_t ci = data[0];
+    size_t at = 0;
+    unsigned config = 0;
+    if (ci == 0x7A && data.size() >= 5) at = 5, config = data[3] | data[4] << 8;
+    else if (ci == 0x72 && data.size() >= 13) at = 13, config = data[11] | data[12] << 8;
+    else if (ci == 0x78) at = 1;
+    if (!at) {
+        out.text += ". Data in a form the app doesn't read";
+        return true;
+    }
+    if (config >> 8 & 0x1F) {
+        out.text += ". The reading is encrypted; only who the meter is goes out in the clear";
+        return true;
+    }
+    const std::string r = meter_reading(data.data() + at, data.size() - at);
+    out.text += r.empty() ? ". No reading the app understands" : ". Reading " + r;
+    return true;
+}
+
+void MeterDecoder::push(const cf* x, size_t n, std::vector<Report>& out) {
+    constexpr double step = 100000.0 / 240000;  // chips a sample: a chip lasts 2.4 samples
+    for (size_t i = 0; i < n; ++i) {
+        ++n_;
+        const cf d = x[i] * std::conj(prev_iq_);
+        prev_iq_ = x[i];
+        const float f = fast_atan2(d.imag(), d.real());
+        // Each chip is judged by how far the phase turned over the whole of it, split exactly at
+        // its edges, which is the least noisy way to tell two tones apart.
+        const int level = f > dc_;
+        if (level != level_) {
+            clock_ += (clock_ < 0.5 ? -clock_ : 1 - clock_) * 0.12;
+            level_ = level;
+        }
+        const double before = clock_;
+        clock_ += step;
+        if (clock_ >= 1) {
+            const float part = static_cast<float>((1 - before) / step);  // share of this sample in the ending chip
+            turn_ += f * part;
+            const float chip = turn_ / static_cast<float>(1 / step);
+            // The meter's own frequency error, learned from the even 0101 of the preamble and then
+            // held, because a run of equal bytes in mode C would drag it along.
+            if (state_ == State::Hunt) dc_ += 0.03f * (chip - dc_);
+            bit(chip > dc_, out);
+            turn_ = f * (1 - part);
+            clock_ -= 1;
+        } else {
+            turn_ += f;
+        }
+    }
+}
+
+void MeterDecoder::bit(int b, std::vector<Report>& out) {
+    b ^= flip_;
+    shift_ = shift_ << 1 | static_cast<uint32_t>(b);
+    switch (state_) {
+    case State::Hunt:
+        // The preamble, 01 repeated, then the sync word 0x543D. Turned over, the tones are the other way round.
+        if ((shift_ & 0xFFFFFF) == 0x55543D) state_ = State::Kind, bits_ = 0;
+        else if ((shift_ & 0xFFFFFF) == 0xAAABC2) flip_ = !flip_, state_ = State::Kind, bits_ = 0;
+        return;
+    case State::Kind:
+        if (++bits_ < 8) return;
+        if ((shift_ & 0xFF) == 0x54) {  // mode C: one more byte says which frame format
+            state_ = State::FormatC, bits_ = 0;
+            return;
+        }
+        three_ = true, b_ = false;  // mode T: these were the first chips of the data
+        raw_.clear();
+        for (int k = 7; k >= 0; --k) raw_.push_back(static_cast<uint8_t>(shift_ >> k & 1));
+        state_ = State::Data;
+        return;
+    case State::FormatC:
+        if (++bits_ < 8) return;
+        three_ = false;
+        raw_.clear();
+        if ((shift_ & 0xFF) == 0xCD) b_ = false, state_ = State::Data;
+        else if ((shift_ & 0xFF) == 0x3D) b_ = true, state_ = State::Data;
+        else state_ = State::Hunt, flip_ = false;
+        return;
+    case State::Data: {
+        raw_.push_back(static_cast<uint8_t>(b));
+        const size_t per = three_ ? 12 : 8;
+        if (raw_.size() < per) return;
+        auto byte_at = [&](size_t k, bool& ok) {
+            int v = 0;
+            if (three_) {
+                int hi = 0, lo = 0;
+                for (int j = 0; j < 6; ++j) hi = hi << 1 | raw_[k * 12 + j], lo = lo << 1 | raw_[k * 12 + 6 + j];
+                hi = from_3of6(hi), lo = from_3of6(lo);
+                if (hi < 0 || lo < 0) ok = false;
+                v = (hi & 15) << 4 | (lo & 15);
+            } else {
+                for (int j = 0; j < 8; ++j) v = v << 1 | raw_[k * 8 + j];
+            }
+            return static_cast<uint8_t>(v);
+        };
+        bool ok = true;
+        const size_t size = frame_size(byte_at(0, ok), b_);
+        if (!ok || size == 0) {
+            state_ = State::Hunt, flip_ = false;
+            return;
+        }
+        if (raw_.size() < size * per) return;
+        std::vector<uint8_t> bytes(size);
+        for (size_t k = 0; k < size && ok; ++k) bytes[k] = byte_at(k, ok);
+        state_ = State::Hunt, flip_ = false;
+        Report r;
+        if (!ok || !parse(bytes.data(), bytes.size(), b_, r)) return;
+        // Meters repeat themselves every few seconds; a reading is shown again only when it changes.
+        const std::string key = r.from + r.text;
+        if (key == last_ && n_ - last_at_ < 240000L * 600) return;
+        last_ = key;
+        last_at_ = n_;
+        out.push_back(r);
+        return;
+    }
+    }
 }

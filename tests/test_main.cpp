@@ -567,6 +567,86 @@ static void test_sstv() {
     }
 }
 
+
+// A wireless M-Bus telegram as a meter sends it, at 240 kS/s.
+static std::vector<uint8_t> mbus_block(std::vector<uint8_t> d) {
+    uint16_t c = 0;
+    for (uint8_t b : d) {
+        c = static_cast<uint16_t>(c ^ b << 8);
+        for (int k = 0; k < 8; ++k) c = static_cast<uint16_t>(c & 0x8000 ? c << 1 ^ 0x3D65 : c << 1);
+    }
+    c = static_cast<uint16_t>(~c);
+    d.push_back(static_cast<uint8_t>(c >> 8));
+    d.push_back(static_cast<uint8_t>(c & 0xFF));
+    return d;
+}
+
+// Format A: a header block, then blocks of up to 16 bytes, each with its own checksum.
+static std::vector<uint8_t> mbus_frame(const std::vector<uint8_t>& body) {
+    std::vector<uint8_t> head = {static_cast<uint8_t>(9 + body.size()), 0x44, 0x2D, 0x2C, 0x78, 0x56, 0x34, 0x12, 0x1B, 0x16};  // KAM, 12345678, cold water
+    std::vector<uint8_t> f = mbus_block(head);
+    for (size_t at = 0; at < body.size(); at += 16) {
+        const auto b = mbus_block({body.begin() + static_cast<long>(at), body.begin() + static_cast<long>(std::min(body.size(), at + 16))});
+        f.insert(f.end(), b.begin(), b.end());
+    }
+    return f;
+}
+
+static std::vector<cf> mbus_air(const std::vector<uint8_t>& frame, bool mode_t, float offset, float noise, unsigned seed) {
+    std::vector<int> chips;
+    auto put = [&](uint32_t v, int n) {
+        for (int k = n - 1; k >= 0; --k) chips.push_back(v >> k & 1);
+    };
+    for (int i = 0; i < 20; ++i) put(1, 2);  // 01 01 ...
+    put(0x543D, 16);
+    if (mode_t) {
+        static const int codes[16] = {0x16, 0x0D, 0x0E, 0x0B, 0x1C, 0x19, 0x1A, 0x13, 0x2C, 0x25, 0x26, 0x23, 0x34, 0x31, 0x32, 0x29};
+        for (uint8_t b : frame) put(static_cast<uint32_t>(codes[b >> 4]), 6), put(static_cast<uint32_t>(codes[b & 15]), 6);
+    } else {
+        put(0x54CD, 16);
+        for (uint8_t b : frame) put(b, 8);
+    }
+    put(0x55, 8);
+    std::mt19937 rng(seed);
+    std::normal_distribution<float> g(0, noise);
+    std::vector<cf> iq;
+    double ph = 0, t = 0;
+    for (int i = 0; i < 3000; ++i) iq.push_back({g(rng), g(rng)});
+    for (int c : chips) {
+        t += 2.4 * 1.0001;  // the meter's clock a little fast
+        while (static_cast<double>(iq.size()) - 3000 < t) {
+            ph += 2 * M_PI * ((c ? 50e3 : -50e3) + offset) / 240000;
+            iq.push_back(std::polar(1.f, static_cast<float>(ph)) + cf{g(rng), g(rng)});
+        }
+    }
+    for (int i = 0; i < 3000; ++i) iq.push_back({g(rng), g(rng)});
+    return iq;
+}
+
+static void test_meter() {
+    auto hear = [](const std::vector<cf>& iq) {
+        MeterDecoder d;
+        std::vector<Report> out;
+        for (size_t at = 0; at < iq.size(); at += 2400) d.push(&iq[at], std::min<size_t>(2400, iq.size() - at), out);
+        return out;
+    };
+    auto shown = [](const std::vector<Report>& o) { return o.empty() ? std::string("-") : o[0].from + " | " + o[0].text; };
+    // Plain: short header with no encryption, then a volume of 123.456 m3 (VIF 0x13: litres).
+    const std::vector<uint8_t> plain = {0x7A, 0x01, 0x00, 0x00, 0x00, 0x04, 0x13, 0x40, 0xE2, 0x01, 0x00};
+    std::vector<Report> out = hear(mbus_air(mbus_frame(plain), true, 12e3f, 0.25f, 1));
+    CHECK(out.size() == 1 && out[0].from == "Cold water meter 12345678" && out[0].text == "Kamstrup. Reading 123.456 m3", "meter in mode T: %s", shown(out).c_str());
+    out = hear(mbus_air(mbus_frame(plain), false, -15e3f, 0.25f, 2));
+    CHECK(out.size() == 1 && out[0].text == "Kamstrup. Reading 123.456 m3", "meter in mode C: %s", shown(out).c_str());
+    // Encrypted (mode 5 in the configuration word): only who it is.
+    std::vector<uint8_t> secret = {0x7A, 0x02, 0x00, 0x10, 0x05};
+    for (int i = 0; i < 16; ++i) secret.push_back(static_cast<uint8_t>(i * 37));
+    out = hear(mbus_air(mbus_frame(secret), true, 0, 0.25f, 3));
+    CHECK(out.size() == 1 && out[0].text.find("encrypted") != std::string::npos, "encrypted meter shows only who it is: %s", shown(out).c_str());
+    std::vector<uint8_t> bad = mbus_frame(plain);
+    bad[14] ^= 0x10;
+    CHECK(hear(mbus_air(bad, false, 0, 0.1f, 4)).empty(), "a meter telegram with a wrong checksum is dropped");
+}
+
 static void test_sensor() {
     // A Nexus-style sensor: 36 bits, 21.5 C and 48% humidity, on 433.92 MHz.
     std::vector<uint8_t> bits;
@@ -1014,6 +1094,7 @@ int main(int, char** argv) {
     test_ais();
     test_acars();
     test_sstv();
+    test_meter();
     test_sensor();
     test_sound();
     test_pairs();
