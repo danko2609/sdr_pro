@@ -24,7 +24,7 @@ public:
     void finish();  // saves everything
 
 private:
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Messages, Data, About, Hunt };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Messages, Data, About, Hunt, Sky };
     enum class Entry { None, Frequency, Name, Pair };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
@@ -49,6 +49,7 @@ private:
     void key_entry(const KeyPress& k);
     void key_identify(const KeyPress& k);
     void key_hunt(const KeyPress& k);
+    void key_sky(const KeyPress& k);
 
     void draw_explore(Canvas& c);
     void draw_discover(Canvas& c);
@@ -62,6 +63,7 @@ private:
     void draw_data(Canvas& c);
     void draw_about(Canvas& c);
     void draw_hunt(Canvas& c);
+    void draw_sky(Canvas& c);
     void check_tuning(long now);
     const Band* about_{nullptr};
     int data_view_{0};
@@ -182,6 +184,22 @@ private:
     std::string busy_name_;
     void show_busy(double freq, const std::string& name);
     void draw_busy(Canvas& c);
+
+    // Weather pictures
+    double sky_back_{0};      // where to go back to afterwards
+    Mode sky_back_mode_{Mode::NFM};
+    int sky_try_{0};          // which frequency and speed is being listened to
+    long sky_switch_{0};      // when to try the next one, while nothing has come
+    long sky_last_{0};        // when frames last came through
+    int sky_good_{0};
+    bool sky_saved_{false};
+    long sky_preview_at_{0};
+    int sky_lines_{0};
+    std::vector<uint16_t> sky_rows_;  // the picture so far, 320 pixels across
+    void sky_listen(int attempt);
+    void sky_tick(long now);
+    bool sky_save();
+    void sky_leave();
 
     // Signal finder
     int hunt_sound_{1};  // 1 beeps, 2 the signal itself

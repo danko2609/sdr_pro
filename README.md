@@ -32,6 +32,8 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 - **Bookmarks and history** of everything it found.
 - **Scan your bookmarks** like a scanner: M in Bookmarks goes round them and stops wherever someone talks. P makes
   one the priority channel, checked every second or so between the others; S leaves one out.
+- **Weather pictures** from the Meteor-M satellites on 137 MHz: W in Bands opens a screen that waits for a pass and
+  builds the picture line by line, then saves it as a PNG in `pictures`. It needs a 137 MHz antenna outdoors.
 - **Busy hours**: B on a bookmark, a found signal or a history entry shows a 24-hour picture of when that channel is
   on the air, filled in by sweeps, watching, the scan and listening.
 - **Stays on frequency by itself**: it measures the receiver's crystal error on a GSM phone mast when it opens and
@@ -96,6 +98,8 @@ spkg build --docker # the .spkg package for the Cardputer
 ```
 
 It is plain C++17 (and mbelib, in C) with no other libraries, in one static program. The design is described in [docs/DESIGN.md](docs/DESIGN.md).
+
+The Meteor-M picture decoding is dbdexter-dev's meteor_demod and meteor_decode (MIT), in [src/meteor](src/meteor).
 
 Fonts: Montserrat and DejaVu Sans Mono, with licences in [assets/fonts](assets/fonts).
 

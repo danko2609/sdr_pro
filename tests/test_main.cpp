@@ -19,6 +19,8 @@
 #include "sound.h"
 #include "audio.h"
 #include "calibrate.h"
+#include "meteor.h"
+#include "meteor/shim.h"
 #include "engine.h"
 #include "store.h"
 #include "radio_ids.h"
@@ -800,6 +802,82 @@ static void test_fcch() {
     CHECK(done && c.ok && std::fabs(c.change) < 0.1f, "measured again from the same mast, it agrees (%+.2f ppm)", static_cast<double>(c.change));
 }
 
+// Meteor-M frames as the satellite's coder makes them: a sync word, then a frame of zeros
+// scrambled with the CCSDS sequence (which Reed-Solomon accepts as it is), all through the
+// rate 1/2 convolutional code. As soft symbols, negative for a one.
+static std::vector<int8_t> meteor_soft;
+static size_t meteor_at = 0;
+static int meteor_read(int8_t* dst, size_t len) {
+    if (meteor_at + len > meteor_soft.size()) return 0;
+    std::memcpy(dst, meteor_soft.data() + meteor_at, len);
+    meteor_at += len;
+    return 1;
+}
+
+static void test_meteor() {
+    std::vector<uint8_t> noise(255);
+    uint8_t state = 0xFF;
+    for (auto& b : noise)
+        for (int j = 0; j < 8; ++j) {
+            const uint8_t bit = (state >> 7 ^ state >> 5 ^ state >> 3 ^ state) & 1;
+            b = static_cast<uint8_t>(b << 1 | (state & 1));
+            state = static_cast<uint8_t>(state >> 1 | bit << 7);
+        }
+    std::vector<uint8_t> bytes;
+    for (int f = 0; f < 12; ++f) {
+        for (uint8_t b : {0x1A, 0xCF, 0xFC, 0x1D}) bytes.push_back(b);
+        for (int i = 0; i < 1020; ++i) bytes.push_back(noise[i % 255]);
+    }
+    auto parity = [](unsigned v) { return __builtin_parity(v); };
+    unsigned st = 0;
+    std::mt19937 rng(5);
+    std::normal_distribution<float> g(0, 25);
+    meteor_soft.clear();
+    for (uint8_t b : bytes)
+        for (int i = 7; i >= 0; --i) {
+            st = ((st >> 1) | ((b >> i & 1u) << 6)) & 127;
+            for (unsigned out : {parity(st & 0x5B), parity(st & 0x79)})  // the second polynomial goes first
+                meteor_soft.push_back(static_cast<int8_t>(std::clamp((out ? -70.f : 70.f) + g(rng), -127.f, 127.f)));
+        }
+    meteor_at = 0;
+    meteor_decode_start(0, 0);
+    int good = 0, bad = 0;
+    for (int i = 0; i < 400; ++i) {
+        const int r = meteor_decode_step(meteor_read);
+        if (r == METEOR_EOF) break;
+        if (r == METEOR_FRAME_BAD) ++bad;
+        else if (meteor_viterbi() > 0 && meteor_rs() == 0) ++good;
+    }
+    meteor_decode_stop();
+    CHECK(good > 5 && bad == 0, "Meteor frames are found, Viterbi decoded and pass Reed-Solomon in noise (cost %d, %d bad)", meteor_viterbi(), bad);
+
+    // The demodulator finds the carrier of offset QPSK at 72k symbols a second, 400 Hz off.
+    Meteor m;
+    m.start();
+    std::vector<cf> x;
+    double ph = 0;
+    std::vector<float> taps = lowpass(41, 40e3f / 240e3f);
+    for (int block = 0; block < 50; ++block) {
+        x.assign(24000, {0, 0});
+        for (int i = 0; i < 24000; ++i) {
+            const long n = block * 24000L + i;
+            // Offset QPSK: I and Q change half a symbol apart.
+            static float vi = 1, vq = 1;
+            const double sym = n * 72000.0 / 240000.0;
+            if (std::fmod(sym, 1.0) < 72000.0 / 240000.0) vi = rng() & 1 ? 1.f : -1.f;
+            if (std::fmod(sym + 0.5, 1.0) < 72000.0 / 240000.0) vq = rng() & 1 ? 1.f : -1.f;
+            ph += 2 * M_PI * 400 / 240000;
+            x[i] = cf(vi, vq) * std::polar(0.3f, static_cast<float>(ph)) + cf(g(rng) / 400, g(rng) / 400);
+        }
+        m.push(x.data(), x.size());
+        wait_ms(40);
+    }
+    wait_ms(300);
+    const Meteor::Status st2 = m.status();
+    CHECK(st2.locked && std::fabs(st2.carrier - 400) < 120, "the satellite's carrier is found (%.0f Hz)", static_cast<double>(st2.carrier));
+    m.stop();
+}
+
 int main(int, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
@@ -808,6 +886,7 @@ int main(int, char** argv) {
     test_dmr_voice();
     test_radio_ids();
     test_fcch();
+    test_meteor();
     test_fft();
     test_bandplan();
     test_store();

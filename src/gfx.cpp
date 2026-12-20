@@ -116,7 +116,7 @@ int Canvas::paragraph(const Font& f, int x, int y, int w, int line, int max_line
     return y;
 }
 
-bool Canvas::save_png(const std::string& path) const {
+bool write_png(const std::string& path, int W, int H, const std::vector<uint8_t>& rgb) {
     static uint32_t table[256];
     if (!table[1])
         for (uint32_t i = 0; i < 256; ++i) {
@@ -146,11 +146,8 @@ bool Canvas::save_png(const std::string& path) const {
     for (int y = 0; y < H; ++y) {
         raw += '\0';
         for (int x = 0; x < W; ++x) {
-            const uint16_t p = px[y * W + x];
-            const int r = p >> 11, g = (p >> 5) & 63, b = p & 31;
-            raw += static_cast<char>(r << 3 | r >> 2);
-            raw += static_cast<char>(g << 2 | g >> 4);
-            raw += static_cast<char>(b << 3 | b >> 2);
+            const size_t at = (static_cast<size_t>(y) * static_cast<size_t>(W) + static_cast<size_t>(x)) * 3;
+            raw.append(reinterpret_cast<const char*>(&rgb[at]), 3);
         }
     }
     std::string z("\x78\x01", 2);  // stored, not compressed
@@ -169,4 +166,16 @@ bool Canvas::save_png(const std::string& path) const {
     chunk("IDAT", z);
     chunk("IEND", "");
     return std::fclose(f) == 0;
+}
+
+bool Canvas::save_png(const std::string& path) const {
+    std::vector<uint8_t> rgb;
+    rgb.reserve(px.size() * 3);
+    for (uint16_t p : px) {
+        const int r = p >> 11, g = (p >> 5) & 63, b = p & 31;
+        rgb.push_back(static_cast<uint8_t>(r << 3 | r >> 2));
+        rgb.push_back(static_cast<uint8_t>(g << 2 | g >> 4));
+        rgb.push_back(static_cast<uint8_t>(b << 3 | b >> 2));
+    }
+    return write_png(path, W, H, rgb);
 }

@@ -14,6 +14,9 @@
 - Scan your bookmarks: M in Bookmarks goes round them and stops wherever someone talks. P makes
   one the priority channel: the scan looks at it every few channels and first after each
   transmission ends, but never cuts away from someone talking. S leaves a bookmark out.
+- Weather pictures from the Meteor-M satellites: W in Bands opens a screen that waits on
+  137.9 and 137.1 MHz, builds the picture line by line while a satellite passes, and saves it
+  when the pass ends. It needs a 137 MHz antenna outdoors.
 - Busy hours: B on a bookmark, a found signal or a history entry shows when that channel is on
   the air across the day. Sweeps, Discover's watch, the scan and listening fill it in as they go.
 

@@ -50,3 +50,6 @@ public:
 private:
     int cx0_{0}, cx1_{W};
 };
+
+// Writes rows of w RGB pixels, top first, as a PNG file.
+bool write_png(const std::string& path, int w, int h, const std::vector<uint8_t>& rgb);

@@ -2,6 +2,8 @@
 
 #include "sound.h"
 
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -167,6 +169,10 @@ void Ui::apply() {
     t.watch = set_.watch;
     t.watch_mode = set_.watch_mode;
     t.skip_dmr = set_.skip_dmr && (dual() || monitor_ || scanner_);
+    if (view_ == View::Sky) {
+        t.meteor = true;
+        t.squelch = 0;
+    }
     if (view_ == View::Hunt) {
         t.hunt = hunt_sound_;
         t.squelch = 0;  // the finder has to hear the weakest trace
@@ -188,6 +194,7 @@ void Ui::go(View v) {
         save_scan();
         eng_.stop_scan();  // one tuner: it either sweeps or plays, never both
     }
+    if (view_ == View::Sky && v != View::Sky) sky_leave();
     const bool hunt = view_ == View::Hunt || v == View::Hunt;
     view_ = v;
     dirty_ = true;
@@ -484,6 +491,7 @@ bool Ui::update() {
         apply();
     }
     check_tuning(now);
+    if (view_ == View::Sky) sky_tick(now);
     if (scanner_) scanner_step(now);
     note_activity(now);
     if (view_ == View::Messages) message_row_ = std::min(message_row_, std::max(0, static_cast<int>(messages_.size()) - 1));
@@ -603,6 +611,7 @@ void Ui::key(const KeyPress& k) {
         case View::Options: key_options(k); break;
         case View::Messages: key_messages(k); break;
         case View::Hunt: key_hunt(k); break;
+        case View::Sky: key_sky(k); break;
         case View::Data:
             if (k.key == Key::Left || k.key == Key::Right || k.key == Key::Char) data_view_ = (data_view_ + 1) % 3;
             break;
@@ -844,6 +853,16 @@ void Ui::key_bands(const KeyPress& k) {
     const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
     if (k.key == Key::Up || k.key == Key::Down) band_row_ = (band_row_ + (k.key == Key::Down ? 1 : n - 1)) % n;
     else if (k.key == Key::Enter || ch == 'd') start_discover(band_row_ ? &bands()[band_row_ - 1] : nullptr, false);
+    else if (ch == 'w') {
+        if (dual()) dual_toggle();
+        sky_back_ = set_.freq;
+        sky_back_mode_ = set_.mode;
+        sky_rows_.clear();
+        sky_lines_ = sky_good_ = 0;
+        sky_saved_ = false;
+        go(View::Sky);
+        sky_listen(0);
+    }
     else if ((ch == 'i' || k.key == Key::Right) && band_row_) {
         about_ = &bands()[band_row_ - 1];
         go(View::About);
@@ -1183,13 +1202,14 @@ void Ui::draw(Canvas& c) {
         case View::About: draw_about(c); break;
         case View::Help: draw_help(c); break;
         case View::Hunt: draw_hunt(c); break;
+        case View::Sky: draw_sky(c); break;
     }
     if (snap_.calibrating && snap_.connected && (view_ == View::Explore || view_ == View::Hunt)) {
         c.round_rect(60, 52, 200, 32, 5, kPanel);
         c.text_centre(font_body, 160, 53, "Checking the tuning", kText);
         c.text_centre(font_small, 160, 69, "on a phone mast, about two seconds", kDim);
     }
-    if (!snap_.connected && (view_ == View::Explore || view_ == View::Discover || view_ == View::Hunt)) draw_missing(c);
+    if (!snap_.connected && (view_ == View::Explore || view_ == View::Discover || view_ == View::Hunt || view_ == View::Sky)) draw_missing(c);
     if (identifying_ && snap_.connected) draw_identify(c);
     if (busy_card_) draw_busy(c);
     if (entry_ != Entry::None) draw_entry(c);
@@ -1548,7 +1568,7 @@ void Ui::draw_bands(Canvas& c) {
     }
     c.rect(0, 125, Canvas::W, 1, kLine);
     c.paragraph(font_small, 8, 128, 306, 13, 2, at(band_row_).note, kText);
-    hints(c, I_UP I_DOWN " Choose|I About|" I_ENTER " Sweep|T Tune|Esc Back");
+    hints(c, I_UP I_DOWN " Choose|I About|" I_ENTER " Sweep|T Tune|W Weather pictures|Esc Back");
 }
 
 void Ui::draw_saved(Canvas& c) {
@@ -1865,7 +1885,7 @@ void Ui::check_tuning(long now) {
     }
     // Quiet: the squelch has kept everything out for a minute, and nothing else is going on.
     const bool quiet = set_.squelch > 0 && !snap_.open && !dual() && !monitor_ && rec_path_.empty() && !identifying_ && !snap_.seeking &&
-                       view_ != View::Hunt && !(view_ == View::Discover && snap_.scanning);
+                       view_ != View::Hunt && view_ != View::Sky && !(view_ == View::Discover && snap_.scanning);
     if (!quiet) cal_quiet_ = now;
     if (!set_.auto_ppm || !snap_.connected || snap_.calibrating || now < cal_next_) return;
     const bool sweeping = view_ == View::Discover && snap_.scanning;
@@ -1977,7 +1997,7 @@ void Ui::note_visit(double next) {
 // few hops and first thing after each transmission ends, but never while something is heard:
 // leaving a voice mid-sentence would be a cutout.
 void Ui::scanner_step(long now) {
-    if (view_ == View::Discover || view_ == View::Hunt || dual()) return scanner_stop();
+    if (view_ == View::Discover || view_ == View::Hunt || view_ == View::Sky || dual()) return scanner_stop();
     std::vector<size_t> list;
     for (size_t i = 0; i < store_.bookmarks.size(); ++i)
         if (!store_.skipped(store_.bookmarks[i].freq)) list.push_back(i);
@@ -2040,7 +2060,7 @@ void Ui::note_activity(long now) {
     } else if (view_ != View::Discover) {
         seen_pass_ = -1;
     }
-    const bool plain = view_ != View::Discover && view_ != View::Hunt && !scanner_ && !monitor_ && !dual() && snap_.connected && !snap_.seeking && !snap_.calibrating;
+    const bool plain = view_ != View::Discover && view_ != View::Hunt && view_ != View::Sky && !scanner_ && !monitor_ && !dual() && snap_.connected && !snap_.seeking && !snap_.calibrating;
     if (!plain || set_.freq != minute_freq_) {
         minute_freq_ = plain ? set_.freq : 0;
         minute_at_ = now;
@@ -2099,4 +2119,125 @@ void Ui::draw_busy(Canvas& c) {
     else if (best < 0 || best_share < 0.02f) say = "Quiet at every hour looked at so far, from " + std::to_string(looks) + " looks.";
     else say = "Busiest around " + fmt("%02.0f:00", best) + ", on the air " + fmt("%.0f%%", best_share * 100) + " of the time then. " + std::to_string(looks) + " looks so far" + (known < 24 ? "; grey hours not yet seen." : ".");
     c.paragraph(font_small, 12, 126, 296, 12, 2, say, kText);
+}
+
+// ---------------------------------------------------------------- weather pictures
+
+namespace {
+// Where Meteor-M 2-3 and 2-4 send, and how fast: 72k is usual, 80k interleaved now and then.
+struct SkyTry {
+    double freq;
+    bool fast;
+};
+const SkyTry kSkyTries[] = {{137.9e6, false}, {137.1e6, false}, {137.9e6, true}, {137.1e6, true}};
+constexpr int kSkyTryCount = 4;
+}  // namespace
+
+void Ui::sky_listen(int attempt) {
+    sky_try_ = attempt % kSkyTryCount;
+    set_.freq = kSkyTries[sky_try_].freq;
+    set_.mode = Mode::NFM;
+    eng_.meteor().start(kSkyTries[sky_try_].fast);
+    sky_switch_ = millis() + 20000;
+    apply();
+}
+
+// Until a satellite comes through, go round its frequencies and speeds. Once it does, stay, and
+// when it has been gone a minute, keep the picture and wait for the next one.
+void Ui::sky_tick(long now) {
+    const Meteor::Status st = eng_.meteor().status();
+    if (st.good != sky_good_) sky_good_ = st.good, sky_last_ = now, dirty_ = true;
+    if (st.lines != sky_lines_ && now > sky_preview_at_) {
+        sky_preview_at_ = now + 1500;
+        sky_lines_ = st.lines;
+        std::vector<uint8_t> rgb;
+        const int lines = eng_.meteor().picture(rgb);
+        // About five pixels to one each way, averaged, so the picture keeps its shape.
+        constexpr int W = Canvas::W;
+        const double k = static_cast<double>(Meteor::kWidth) / W;
+        const int rows = static_cast<int>(lines / k);
+        sky_rows_.assign(static_cast<size_t>(rows) * W, 0);
+        for (int y = 0; y < rows; ++y)
+            for (int x = 0; x < W; ++x) {
+                int sum[3]{}, n = 0;
+                for (int yy = static_cast<int>(y * k); yy < static_cast<int>((y + 1) * k) && yy < lines; ++yy)
+                    for (int xx = static_cast<int>(x * k); xx < static_cast<int>((x + 1) * k); ++xx, ++n)
+                        for (int c = 0; c < 3; ++c) sum[c] += rgb[(static_cast<size_t>(yy) * Meteor::kWidth + static_cast<size_t>(xx)) * 3 + static_cast<size_t>(c)];
+                n = std::max(n, 1);
+                sky_rows_[static_cast<size_t>(y) * W + static_cast<size_t>(x)] = Canvas::pack(static_cast<Rgb>(sum[0] / n) << 16 | static_cast<Rgb>(sum[1] / n) << 8 | static_cast<Rgb>(sum[2] / n));
+            }
+        dirty_ = true;
+    }
+    if (sky_good_ == 0) {
+        if (now > sky_switch_) sky_listen(sky_try_ + 1);
+    } else if (now - sky_last_ > 60000) {
+        if (sky_save()) toast("The pass is over. The picture is saved.", 3000);
+        sky_rows_.clear();
+        sky_lines_ = sky_good_ = 0;
+        sky_saved_ = false;
+        sky_listen(0);
+    }
+    if (now > animate_at_ + 500) dirty_ = true;
+}
+
+bool Ui::sky_save() {
+    if (sky_saved_) return true;
+    std::vector<uint8_t> rgb;
+    const int lines = eng_.meteor().picture(rgb);
+    if (lines < 8) return false;
+    const std::string dir = store_.dir() + "/pictures";
+    mkdir(dir.c_str(), 0700);
+    char name[64];
+    const std::time_t t = std::time(nullptr);
+    std::strftime(name, sizeof name, "/meteor-%Y%m%d-%H%M.png", std::localtime(&t));
+    sky_saved_ = write_png(dir + name, Meteor::kWidth, lines, rgb);
+    return sky_saved_;
+}
+
+void Ui::sky_leave() {
+    sky_save();
+    eng_.meteor().stop();
+    if (sky_back_ > 0) set_.freq = sky_back_, set_.mode = sky_back_mode_;
+}
+
+void Ui::key_sky(const KeyPress& k) {
+    const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
+    if (ch == 's') {
+        sky_saved_ = false;
+        toast(sky_save() ? "Saved in pictures, in the app's data folder" : "Nothing to save yet", 2200);
+    } else if (k.key == Key::Left || k.key == Key::Right) {
+        if (sky_good_) return toast("A satellite is coming in: staying on it", 1600);
+        sky_listen(sky_try_ + (k.key == Key::Right ? 1 : kSkyTryCount - 1));
+    }
+}
+
+void Ui::draw_sky(Canvas& c) {
+    const Meteor::Status st = eng_.meteor().status();
+    const SkyTry& now = kSkyTries[sky_try_];
+    title(c, "Weather pictures", mhz(now.freq) + " MHz, " + (now.fast ? "80k" : "72k"));
+    std::string line;
+    Rgb ink = kDim;
+    if (st.frames) line = "Receiving Meteor-M: " + std::to_string(st.lines) + " lines" + (st.time.empty() ? "" : ", " + st.time.substr(0, 8) + " on board"), ink = kMint;
+    else if (sky_good_) line = "Signal lost, waiting for it to come back (" + std::to_string(st.lines) + " lines)", ink = kAmber;
+    else line = "Waiting for a satellite";
+    c.text(font_body, 6, 22, Canvas::fit(font_body, line, 230), ink);
+    meter(c, 244, 28, 70, 4, snap_.snr);
+    constexpr int top = 38, h = kHintY - top - 1;
+    c.rect(0, top, Canvas::W, h, kInk);
+    const int rows = static_cast<int>(sky_rows_.size() / Canvas::W);
+    if (rows > 0) {
+        // Newest at the bottom, as the satellite sweeps.
+        const int first = std::max(0, rows - h);
+        for (int y = 0; y < std::min(rows, h); ++y)
+            std::copy_n(&sky_rows_[static_cast<size_t>(first + y) * Canvas::W], Canvas::W, &c.px[static_cast<size_t>(top + y) * Canvas::W]);
+    } else {
+        c.paragraph(font_small, 10, top + 6, 300, 13, 7,
+                    "Meteor-M 2-3 and 2-4 pass over a few times a day, about 15 minutes each. Leave this open and the picture "
+                    "builds up line by line as one passes; it is saved when the pass ends. A 137 MHz antenna outdoors, such as "
+                    "a V-dipole, makes the difference. It goes round 137.9 and 137.1 MHz by itself.",
+                    kDim);
+        if (snap_.connected)
+            c.text(font_small, 10, top + 100, snap_.snr > 4 ? "Something on the air here, " + fmt("%.0f dB", snap_.snr) + ". Checking it." : "Nothing on this frequency now.", snap_.snr > 4 ? kAmber : kDim);
+    }
+    hints(c, I_LEFT I_RIGHT " Other frequency|S Save picture|Esc Back");
 }

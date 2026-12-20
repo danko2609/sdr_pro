@@ -522,6 +522,7 @@ void Engine::listen() {
     }
 
     demod_.run(base_.data(), base_.size(), left_, right_);
+    if (t.meteor) meteor_.push(base_.data(), base_.size());
 
     decoders_.select(hear, mode_);
     decoders_.push(base_.data(), base_.size(), demod_.discriminator(), left_, messages_);
@@ -530,7 +531,8 @@ void Engine::listen() {
     else if (snap_.snr < 4) sound_.reset();
     const double took = static_cast<double>(block_.size()) / kRate;
     hushed_ = t.skip_dmr && gate_.hold(hear, decoders_.dmr_active(), snap_.snr > 7, took);
-    const float target = (hang_ > 0 || t.squelch == 0) && !hushed_ ? (together ? 0.75f : 1.f) : 0.f;
+    // A satellite's data is only a hiss to the ear.
+    const float target = (hang_ > 0 || t.squelch == 0) && !hushed_ && !t.meteor ? (together ? 0.75f : 1.f) : 0.f;
     for (size_t i = 0; i < left_.size(); ++i) {
         squelch_gain_ += 0.004f * (target - squelch_gain_);
         left_[i] *= squelch_gain_;

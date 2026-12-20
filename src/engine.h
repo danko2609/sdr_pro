@@ -15,6 +15,7 @@
 #include "sound.h"
 #include "audio.h"
 #include "dsp.h"
+#include "meteor.h"
 #include "source.h"
 
 struct Tuning {
@@ -29,6 +30,7 @@ struct Tuning {
     double watch{0};      // dual watch: a second frequency to listen to, 0 for off
     Mode watch_mode{Mode::NFM};
     bool skip_dmr{false};     // keep channels quiet while they carry DMR, which is only a buzz
+    bool meteor{false};       // feed the weather satellite decoder, and keep quiet
     int hunt{0};              // signal finder: 0 off, 1 beeps that climb with strength, 2 the signal's own sound
 };
 constexpr int kSquelchSteps = 6;
@@ -176,6 +178,7 @@ public:
     // Measures the receiver's error on a GSM phone mast, then goes back to what it was doing.
     // hint: a channel that worked before, tried first, or 0.
     void calibrate(double hint);
+    Meteor& meteor() { return meteor_; }  // the weather satellite decoder; safe from any thread
     bool calibration(Calibration& out);  // once, when a measurement is done
 
 private:
@@ -205,6 +208,7 @@ private:
     void merge_hits(const std::vector<Detection>& found);
     void merge_wide();
 
+    Meteor meteor_;
     Helper wide_help_, watch_help_;  // used by the engine thread only
     std::vector<cf> scratch_wide_, scratch_b_;
     int steady_{0};  // half seconds in a row of keeping up
