@@ -74,7 +74,7 @@ std::vector<float> sstv_tones() {
     return t;
 }
 
-enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier, Acars, Sstv };
+enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier, Acars, Sstv, Gsm };
 struct Station {
     double freq;
     Sig type;
@@ -117,7 +117,7 @@ void acars_station(Station& s, const std::string& body) {
 
 class SimSource final : public Source {
 public:
-    explicit SimSource(bool realtime) : realtime_(realtime), start_(std::chrono::steady_clock::now()) {
+    SimSource(bool realtime, float ppm) : realtime_(realtime), ppm_(ppm), start_(std::chrono::steady_clock::now()) {
         auto fm = [&](double f, float a, const char* ps, const char* rt) { st_.push_back({f, Sig::Fm, a, ps, rds_bits(static_cast<uint16_t>(0x9000 + st_.size()), ps, rt)}); };
         fm(88.7e6, 0.10f, "RADIO 1 ", "Morning show");
         fm(91.3e6, 0.05f, "CLASSIC ", "Bach: Cello Suite No. 1");
@@ -137,6 +137,8 @@ public:
         st_.push_back({391.15e6, Sig::Tetra, 0.03f, ""});
         st_.push_back({433.92e6, Sig::Fob, 0.08f, ""});
         st_.push_back({432.0e6, Sig::Carrier, 0.01f, ""});
+        st_.push_back({942.4e6, Sig::Gsm, 0.05f, ""});
+        st_.push_back({943.6e6, Sig::Gsm, 0.02f, ""});
         noise_.resize(1 << 18);
         std::mt19937 rng(7);
         std::normal_distribution<float> g(0, 1);
@@ -146,7 +148,7 @@ public:
     }
 
     bool tune(double hz) override {
-        centre_ = hz;
+        centre_ = hz * (1 + ppm_ * 1e-6);  // a crystal that runs fast or slow
         if (realtime_) std::this_thread::sleep_for(std::chrono::milliseconds(60));
         return true;
     }
@@ -205,6 +207,14 @@ private:
                 case Sig::Am: amp *= static_cast<float>(1 + 0.6 * std::sin(w * 800 * t) * (0.5 + 0.5 * std::sin(w * 3 * t))); break;
                 case Sig::Fob: if (std::fmod(t, 0.5) > 0.12 || std::fmod(t, 0.001) > 0.0005) continue; break;
                 case Sig::Carrier: break;
+                case Sig::Gsm: {
+                    // Random bits sent with minimum shift keying, and every ten frames (46 ms)
+                    // a correction burst: all zeros, which is a steady tone 67.7 kHz up.
+                    const double frame = std::fmod(t, 120e-3 / 26 * 10);
+                    if (frame < 148 / 270833.0) dev = 1625000.0 / 24;
+                    else dev = (sym_[static_cast<size_t>(t * 270833.0) & 4095] & 1 ? 1 : -1) * 1625000.0 / 24;
+                    break;
+                }
                 case Sig::Sstv: {
                     const float hz = sstv_[static_cast<size_t>(t * 10000) % sstv_.size()];
                     if (hz <= 0) continue;
@@ -250,6 +260,7 @@ private:
     }
 
     bool realtime_;
+    float ppm_;
     std::chrono::steady_clock::time_point start_, next_{};
     double centre_{100e6};
     uint64_t t_{0};
@@ -263,4 +274,4 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Source> make_sim_source(bool realtime) { return std::make_unique<SimSource>(realtime); }
+std::unique_ptr<Source> make_sim_source(bool realtime, float ppm) { return std::make_unique<SimSource>(realtime, ppm); }

@@ -48,6 +48,8 @@ void Store::load() {
         else if (k == "skip_dmr") settings.skip_dmr = i != 0;
         else if (k == "watch" && (d == 0 || (d >= 50e6 && d <= 948e6))) settings.watch = d;
         else if (k == "watch_mode") mode_from_name(v, settings.watch_mode);
+        else if (k == "auto_ppm") settings.auto_ppm = i != 0;
+        else if (k == "gsm") settings.gsm = d >= 935e6 && d <= 948e6 ? d : 0;
     }
     std::ifstream b(dir_ + "/bookmarks.tsv");
     while (std::getline(b, line)) {
@@ -82,6 +84,33 @@ void Store::load() {
     }
     if (scan.hits.empty()) scan = SavedScan{};
 
+    std::ifstream ac(dir_ + "/activity.csv");
+    std::getline(ac, line);  // heading
+    while (std::getline(ac, line)) {
+        std::istringstream in(line);
+        std::string cell;
+        Activity a;
+        std::vector<long> v;
+        if (!std::getline(in, cell, ',')) continue;
+        a.freq = std::atof(cell.c_str());
+        while (std::getline(in, cell, ',')) v.push_back(std::atol(cell.c_str()));
+        if (v.size() != 48 || a.freq < 50e6 || a.freq > 948e6) continue;
+        for (int h = 0; h < 24; ++h) {
+            a.looks[h] = static_cast<uint16_t>(std::clamp(v[h], 0L, 65535L));
+            a.busy[h] = static_cast<uint16_t>(std::clamp(v[24 + h], 0L, static_cast<long>(a.looks[h])));
+        }
+        activity.push_back(a);
+    }
+    std::ifstream sl(dir_ + "/scanlist.txt");
+    while (std::getline(sl, line)) {
+        const size_t sp = line.find(' ');
+        if (sp == std::string::npos) continue;
+        const double f = std::atof(line.c_str() + sp + 1);
+        if (f < 50e6 || f > 948e6) continue;
+        if (line.compare(0, sp, "skip") == 0) scan_list.skip.push_back(f);
+        else if (line.compare(0, sp, "priority") == 0) scan_list.priority = f;
+    }
+
     std::ifstream l(dir_ + "/log.csv");
     std::getline(l, line);  // heading
     while (std::getline(l, line)) {
@@ -96,7 +125,9 @@ bool Store::save_settings() const {
                   "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nvolume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nwatch=%.0f\nwatch_mode=%s\nlevel=%d\nskip_dmr=%d\n", settings.freq,
                   mode_name(settings.mode), settings.width, settings.step, settings.volume, settings.squelch, settings.palette, settings.zoom, settings.ppm, settings.peaks,
                   settings.watch, mode_name(settings.watch_mode), settings.level, settings.skip_dmr);
-    return replace_file(dir_ + "/settings.ini", b);
+    char more[100];
+    std::snprintf(more, sizeof more, "auto_ppm=%d\ngsm=%.0f\n", settings.auto_ppm, settings.gsm);
+    return replace_file(dir_ + "/settings.ini", std::string(b) + more);
 }
 
 bool Store::save_bookmarks() const {
@@ -156,6 +187,59 @@ bool Store::note(double f, float bw, float snr) {
         log.erase(std::min_element(log.begin(), log.end(), [](const LogEntry& a, const LogEntry& b) { return a.last < b.last; }));
     log.push_back({f, bw, snr, 1, now, now});
     return true;
+}
+
+void Store::note_activity(double f, bool busy) {
+    const std::time_t now = std::time(nullptr);
+    const int hour = std::localtime(&now)->tm_hour;
+    auto at = std::find_if(activity.begin(), activity.end(), [&](const Activity& a) { return std::fabs(a.freq - f) < 2e3; });
+    if (at == activity.end()) {
+        if (activity.size() >= 600)  // forget the channel looked at least
+            activity.erase(std::min_element(activity.begin(), activity.end(), [](const Activity& a, const Activity& b) { return a.total() < b.total(); }));
+        activity.push_back({});
+        at = activity.end() - 1;
+        at->freq = f;
+    }
+    if (at->looks[hour] >= 60000)  // older looks count for half, and there is room again
+        for (int h = 0; h < 24; ++h) at->looks[h] = static_cast<uint16_t>(at->looks[h] / 2), at->busy[h] = static_cast<uint16_t>(at->busy[h] / 2);
+    ++at->looks[hour];
+    if (busy) ++at->busy[hour];
+    activity_dirty_ = true;
+}
+
+const Activity* Store::activity_at(double f) const {
+    for (const Activity& a : activity)
+        if (std::fabs(a.freq - f) < 2e3) return &a;
+    return nullptr;
+}
+
+bool Store::save_activity() {
+    if (!activity_dirty_) return true;
+    activity_dirty_ = false;
+    std::string out = "frequency_hz,looks_hour_0..23,busy_hour_0..23\n";
+    char b[16];
+    for (const Activity& a : activity) {
+        std::snprintf(b, sizeof b, "%.0f", a.freq);
+        out += b;
+        for (uint16_t v : a.looks) out += "," + std::to_string(v);
+        for (uint16_t v : a.busy) out += "," + std::to_string(v);
+        out += "\n";
+    }
+    return replace_file(dir_ + "/activity.csv", out);
+}
+
+bool Store::skipped(double f) const {
+    for (double s : scan_list.skip)
+        if (std::fabs(s - f) < 1) return true;
+    return false;
+}
+
+bool Store::save_scan_list() const {
+    std::string out;
+    char b[48];
+    for (double f : scan_list.skip) std::snprintf(b, sizeof b, "skip %.0f\n", f), out += b;
+    if (scan_list.priority > 0) std::snprintf(b, sizeof b, "priority %.0f\n", scan_list.priority), out += b;
+    return replace_file(dir_ + "/scanlist.txt", out);
 }
 
 int Store::find_bookmark(double f, double tol) const {

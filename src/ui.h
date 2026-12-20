@@ -24,7 +24,7 @@ public:
     void finish();  // saves everything
 
 private:
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Messages, Data, About };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Messages, Data, About, Hunt, Sky };
     enum class Entry { None, Frequency, Name, Pair };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
@@ -48,6 +48,8 @@ private:
     void key_messages(const KeyPress& k);
     void key_entry(const KeyPress& k);
     void key_identify(const KeyPress& k);
+    void key_hunt(const KeyPress& k);
+    void key_sky(const KeyPress& k);
 
     void draw_explore(Canvas& c);
     void draw_discover(Canvas& c);
@@ -60,6 +62,9 @@ private:
     void draw_detail(Canvas& c);
     void draw_data(Canvas& c);
     void draw_about(Canvas& c);
+    void draw_hunt(Canvas& c);
+    void draw_sky(Canvas& c);
+    void check_tuning(long now);
     const Band* about_{nullptr};
     int data_view_{0};
     float last_symbols_{0};
@@ -151,6 +156,56 @@ private:
     Finding finding_;
     std::map<std::string, float> votes_;
     int findings_{0};
+
+    // Frequency correction from phone masts
+    bool cal_asked_{false};  // the person asked for this one, so say how it went
+    int cal_count_{0};       // measurements that worked this session
+    long cal_next_{0};       // when to measure again by itself
+    long cal_quiet_{0};      // since when nothing has been heard
+    long cal_at_{0};         // when the last one worked
+
+    // Going round the bookmarks, and noting what each channel does at each hour
+    bool scanner_{false};
+    size_t scanner_at_{0};
+    long scanner_until_{0};
+    int scanner_hops_{0};
+    bool on_priority_{false};
+    double visit_freq_{0};  // the channel the scan or watch is sitting on
+    bool visit_busy_{false};
+    void scanner_step(long now);
+    void scanner_stop();
+    void note_visit(double next);
+    int seen_pass_{-1};
+    long minute_at_{0};
+    double minute_freq_{0};
+    bool minute_heard_{false};
+    void note_activity(long now);
+    bool busy_card_{false};
+    double busy_freq_{0};
+    std::string busy_name_;
+    void show_busy(double freq, const std::string& name);
+    void draw_busy(Canvas& c);
+
+    // Weather pictures
+    double sky_back_{0};      // where to go back to afterwards
+    Mode sky_back_mode_{Mode::NFM};
+    int sky_try_{0};          // which frequency and speed is being listened to
+    long sky_switch_{0};      // when to try the next one, while nothing has come
+    long sky_last_{0};        // when frames last came through
+    int sky_good_{0};
+    bool sky_saved_{false};
+    long sky_preview_at_{0};
+    int sky_lines_{0};
+    std::vector<uint16_t> sky_rows_;  // the picture so far, 320 pixels across
+    void sky_listen(int attempt);
+    void sky_tick(long now);
+    bool sky_save();
+    void sky_leave();
+
+    // Signal finder
+    int hunt_sound_{1};  // 1 beeps, 2 the signal itself
+    float hunt_level_{0}, hunt_peak_{0};
+    std::deque<float> hunt_trace_;  // newest first
 
     Entry entry_{Entry::None};
     std::string text_, rec_path_;

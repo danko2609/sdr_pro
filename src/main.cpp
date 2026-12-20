@@ -75,7 +75,7 @@ int main(int argc, char** argv) {
     std::string last_error;
     Engine engine(
         [&](std::string& error) {
-            auto s = sim ? make_sim_source(true) : open_v4l2_source(error);
+            auto s = sim ? make_sim_source(true, std::getenv("SDR_SIM_PPM") ? static_cast<float>(std::atof(std::getenv("SDR_SIM_PPM"))) : 0.f) : open_v4l2_source(error);
             const std::string now = s ? "receiver: " + s->name() : error;
             if (now != last_error) note(last_error = now);
             return s;

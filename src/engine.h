@@ -15,6 +15,7 @@
 #include "sound.h"
 #include "audio.h"
 #include "dsp.h"
+#include "meteor.h"
 #include "source.h"
 
 struct Tuning {
@@ -29,6 +30,8 @@ struct Tuning {
     double watch{0};      // dual watch: a second frequency to listen to, 0 for off
     Mode watch_mode{Mode::NFM};
     bool skip_dmr{false};     // keep channels quiet while they carry DMR, which is only a buzz
+    bool meteor{false};       // feed the weather satellite decoder, and keep quiet
+    int hunt{0};              // signal finder: 0 off, 1 beeps that climb with strength, 2 the signal's own sound
 };
 constexpr int kSquelchSteps = 6;
 extern const float kSquelchDb[kSquelchSteps];
@@ -89,6 +92,17 @@ struct Snapshot {
     double scan_lo{0}, scan_hi{0}, scan_at{0};
     int scan_pass{0};
     bool seeking{false};
+    bool calibrating{false};  // away measuring the receiver's error on a phone mast
+};
+
+// What measuring the receiver's error on a GSM phone mast came to.
+struct Calibration {
+    bool ok{false};
+    float ppm{0};     // the correction to use from now on
+    float change{0};  // how far that is from the one in use
+    double freq{0};   // the mast's channel
+    int bursts{0};    // correction bursts heard
+    std::string why;  // when it failed, in plain words
 };
 
 struct Capture {
@@ -161,6 +175,12 @@ public:
 
     void record(const std::string& path);  // empty stops
 
+    // Measures the receiver's error on a GSM phone mast, then goes back to what it was doing.
+    // hint: a channel that worked before, tried first, or 0.
+    void calibrate(double hint);
+    Meteor& meteor() { return meteor_; }  // the weather satellite decoder; safe from any thread
+    bool calibration(Calibration& out);  // once, when a measurement is done
+
 private:
     enum class Job { Listen, Scan, Seek };
     void rate_log(size_t iq, size_t audio);
@@ -178,12 +198,17 @@ private:
     int narrow_skip_{0};
     void scan_step();
     void seek_step();
+    void calibrate_now();
+    bool measure_fcch(double freq, float ppm, float& offset, int& bursts);
+    void hunt_tone(std::vector<float>& l, std::vector<float>& r, float snr);
+    double beep_phase_{0}, beep_clock_{0};
     bool average(double centre, float ppm, int blocks, std::vector<float>& out);
     void power_spectrum(const cf* x, int n, const Fft& fft, const std::vector<float>& win, std::vector<float>& acc, std::vector<cf>& scratch);
     void publish_spectrum();
     void merge_hits(const std::vector<Detection>& found);
     void merge_wide();
 
+    Meteor meteor_;
     Helper wide_help_, watch_help_;  // used by the engine thread only
     std::vector<cf> scratch_wide_, scratch_b_;
     int steady_{0};  // half seconds in a row of keeping up
@@ -206,6 +231,9 @@ private:
     std::string record_path_;
     std::vector<float> pano_, pano_peak_;
     std::vector<ScanHit> hits_;
+    bool calib_wanted_{false}, calib_ready_{false};
+    double calib_hint_{0};
+    Calibration calib_;
 
     // Used by the engine thread only
     std::unique_ptr<Source> src_;

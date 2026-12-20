@@ -18,6 +18,9 @@
 #include "decode.h"
 #include "sound.h"
 #include "audio.h"
+#include "calibrate.h"
+#include "meteor.h"
+#include "meteor/shim.h"
 #include "engine.h"
 #include "store.h"
 #include "radio_ids.h"
@@ -175,6 +178,25 @@ static void test_store() {
     r.load();
     CHECK(r.bookmarks.size() == 2 && r.bookmarks[0].name == "Sim FM" && r.bookmarks[1].mode == Mode::NFM, "bookmarks survive a restart");
     CHECK(r.settings.palette == 2, "settings survive a restart");
+
+    // Busy hours, the scan list and the phone mast that worked.
+    s.activity.clear();
+    for (int i = 0; i < 10; ++i) s.note_activity(153.165e6, i < 3);
+    s.note_activity(153.1655e6, true);  // the same channel, a little off
+    s.scan_list.skip = {96.5e6};
+    s.scan_list.priority = 446.03125e6;
+    s.settings.gsm = 942.4e6;
+    s.save_activity();
+    s.save_scan_list();
+    s.save_settings();
+    Store q(".test-data");
+    q.load();
+    const Activity* a = q.activity_at(153.165e6);
+    int looks = 0, busy = 0;
+    for (int h = 0; a && h < 24; ++h) looks += a->looks[h], busy += a->busy[h];
+    CHECK(q.activity.size() == 1 && looks == 11 && busy == 4, "busy hours are counted and kept (%d looks, %d busy)", looks, busy);
+    CHECK(q.skipped(96.5e6) && !q.skipped(446.03125e6) && q.scan_list.priority == 446.03125e6, "the scan list is kept");
+    CHECK(q.settings.gsm == 942.4e6 && q.settings.auto_ppm, "the phone mast that worked is remembered");
 }
 
 // ---------------------------------------------------------------- decoders
@@ -1075,6 +1097,120 @@ static void test_radio_ids() {
     CHECK(c.call == "YY4CGE" && c.city == "La Victoria Aragua", "RadioID.net's own list is read too (%s)", c.city.c_str());
 }
 
+static void test_fcch() {
+    // A burst every 46 ms, 300 Hz off, in noise and among random minimum-shift bits.
+    std::mt19937 rng(3);
+    std::normal_distribution<float> g(0, 0.15f);
+    std::vector<cf> x;
+    double ph = 0;
+    for (int i = 0; i < 180000; ++i) {
+        const double t = i / static_cast<double>(gsm::kRate);
+        const bool burst = std::fmod(t, 0.04615) < 148 / 270833.0;
+        const double f = burst ? gsm::kFcchTone + 300 : (rng() & 1 ? 1 : -1) * gsm::kFcchTone;
+        ph += 2 * M_PI * f / gsm::kRate;
+        x.push_back(std::polar(1.f, static_cast<float>(ph)) + cf(g(rng), g(rng)));
+    }
+    const gsm::Measure m = gsm::combine(gsm::fcch_offsets(x));
+    CHECK(m.ok && std::fabs(m.offset - 300) < 15 && m.bursts >= 10, "correction bursts are found and measured: %d bursts, %.1f Hz off", m.bursts, static_cast<double>(m.offset));
+    std::vector<cf> tone(180000);
+    for (int i = 0; i < 180000; ++i) tone[i] = std::polar(1.f, static_cast<float>(2 * M_PI * gsm::kFcchTone * i / gsm::kRate));
+    CHECK(gsm::fcch_offsets(tone).empty(), "a steady carrier is not taken for correction bursts");
+
+    // The whole way, on a simulated receiver whose crystal is 23.5 ppm fast.
+    Engine e([](std::string&) { return make_sim_source(true, 23.5f); }, false);
+    Tuning t;
+    t.freq = 145.6e6;
+    t.mode = Mode::NFM;
+    e.set(t);
+    e.calibrate(0);
+    Calibration c;
+    bool done = false;
+    for (int i = 0; i < 200 && !done; ++i) wait_ms(50), done = e.calibration(c);
+    CHECK(done && c.ok && std::fabs(c.ppm - 23.5f) < 0.15f && std::fabs(c.freq - 942.4e6) < 1, "the receiver's error is measured on a phone mast: %.2f ppm from %.1f MHz (%d bursts)", static_cast<double>(c.ppm), c.freq / 1e6, c.bursts);
+    t.ppm = c.ppm;
+    e.set(t);
+    e.calibrate(c.freq);
+    done = false;
+    for (int i = 0; i < 100 && !done; ++i) wait_ms(50), done = e.calibration(c);
+    CHECK(done && c.ok && std::fabs(c.change) < 0.1f, "measured again from the same mast, it agrees (%+.2f ppm)", static_cast<double>(c.change));
+}
+
+// Meteor-M frames as the satellite's coder makes them: a sync word, then a frame of zeros
+// scrambled with the CCSDS sequence (which Reed-Solomon accepts as it is), all through the
+// rate 1/2 convolutional code. As soft symbols, negative for a one.
+static std::vector<int8_t> meteor_soft;
+static size_t meteor_at = 0;
+static int meteor_read(int8_t* dst, size_t len) {
+    if (meteor_at + len > meteor_soft.size()) return 0;
+    std::memcpy(dst, meteor_soft.data() + meteor_at, len);
+    meteor_at += len;
+    return 1;
+}
+
+static void test_meteor() {
+    std::vector<uint8_t> noise(255);
+    uint8_t state = 0xFF;
+    for (auto& b : noise)
+        for (int j = 0; j < 8; ++j) {
+            const uint8_t bit = (state >> 7 ^ state >> 5 ^ state >> 3 ^ state) & 1;
+            b = static_cast<uint8_t>(b << 1 | (state & 1));
+            state = static_cast<uint8_t>(state >> 1 | bit << 7);
+        }
+    std::vector<uint8_t> bytes;
+    for (int f = 0; f < 12; ++f) {
+        for (uint8_t b : {0x1A, 0xCF, 0xFC, 0x1D}) bytes.push_back(b);
+        for (int i = 0; i < 1020; ++i) bytes.push_back(noise[i % 255]);
+    }
+    auto parity = [](unsigned v) { return __builtin_parity(v); };
+    unsigned st = 0;
+    std::mt19937 rng(5);
+    std::normal_distribution<float> g(0, 25);
+    meteor_soft.clear();
+    for (uint8_t b : bytes)
+        for (int i = 7; i >= 0; --i) {
+            st = ((st >> 1) | ((b >> i & 1u) << 6)) & 127;
+            for (unsigned out : {parity(st & 0x5B), parity(st & 0x79)})  // the second polynomial goes first
+                meteor_soft.push_back(static_cast<int8_t>(std::clamp((out ? -70.f : 70.f) + g(rng), -127.f, 127.f)));
+        }
+    meteor_at = 0;
+    meteor_decode_start(0, 0);
+    int good = 0, bad = 0;
+    for (int i = 0; i < 400; ++i) {
+        const int r = meteor_decode_step(meteor_read);
+        if (r == METEOR_EOF) break;
+        if (r == METEOR_FRAME_BAD) ++bad;
+        else if (meteor_viterbi() > 0 && meteor_rs() == 0) ++good;
+    }
+    meteor_decode_stop();
+    CHECK(good > 5 && bad == 0, "Meteor frames are found, Viterbi decoded and pass Reed-Solomon in noise (cost %d, %d bad)", meteor_viterbi(), bad);
+
+    // The demodulator finds the carrier of offset QPSK at 72k symbols a second, 400 Hz off.
+    Meteor m;
+    m.start();
+    std::vector<cf> x;
+    double ph = 0;
+    std::vector<float> taps = lowpass(41, 40e3f / 240e3f);
+    for (int block = 0; block < 50; ++block) {
+        x.assign(24000, {0, 0});
+        for (int i = 0; i < 24000; ++i) {
+            const long n = block * 24000L + i;
+            // Offset QPSK: I and Q change half a symbol apart.
+            static float vi = 1, vq = 1;
+            const double sym = n * 72000.0 / 240000.0;
+            if (std::fmod(sym, 1.0) < 72000.0 / 240000.0) vi = rng() & 1 ? 1.f : -1.f;
+            if (std::fmod(sym + 0.5, 1.0) < 72000.0 / 240000.0) vq = rng() & 1 ? 1.f : -1.f;
+            ph += 2 * M_PI * 400 / 240000;
+            x[i] = cf(vi, vq) * std::polar(0.3f, static_cast<float>(ph)) + cf(g(rng) / 400, g(rng) / 400);
+        }
+        m.push(x.data(), x.size());
+        wait_ms(40);
+    }
+    wait_ms(300);
+    const Meteor::Status st2 = m.status();
+    CHECK(st2.locked && std::fabs(st2.carrier - 400) < 120, "the satellite's carrier is found (%.0f Hz)", static_cast<double>(st2.carrier));
+    m.stop();
+}
+
 int main(int, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
@@ -1082,6 +1218,8 @@ int main(int, char** argv) {
     test_dmr();
     test_dmr_voice();
     test_radio_ids();
+    test_fcch();
+    test_meteor();
     test_fft();
     test_bandplan();
     test_store();

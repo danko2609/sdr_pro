@@ -7,6 +7,7 @@
 #include <cstdlib>
 
 #include "bandplan.h"
+#include "calibrate.h"
 
 const float kSquelchDb[kSquelchSteps] = {-100, 4, 7, 10, 15, 20};
 
@@ -211,6 +212,21 @@ void Engine::record(const std::string& path) {
     record_path_ = path;
 }
 
+void Engine::calibrate(double hint) {
+    std::lock_guard<std::mutex> g(m_);
+    calib_wanted_ = true;
+    calib_hint_ = hint;
+    snap_.calibrating = true;
+}
+
+bool Engine::calibration(Calibration& out) {
+    std::lock_guard<std::mutex> g(m_);
+    if (!calib_ready_) return false;
+    calib_ready_ = false;
+    out = calib_;
+    return true;
+}
+
 // ---------------------------------------------------------------- engine thread
 
 void Engine::loop() {
@@ -230,6 +246,15 @@ void Engine::loop() {
                 for (int i = 0; i < 10 && !quit_; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
+        }
+        bool calibrate;
+        {
+            std::lock_guard<std::mutex> g(m_);
+            calibrate = calib_wanted_;
+        }
+        if (calibrate) {
+            calibrate_now();
+            continue;
         }
         Job job;
         {
@@ -497,6 +522,7 @@ void Engine::listen() {
     }
 
     demod_.run(base_.data(), base_.size(), left_, right_);
+    if (t.meteor) meteor_.push(base_.data(), base_.size());
 
     decoders_.select(hear, mode_);
     decoders_.push(base_.data(), base_.size(), demod_.discriminator(), left_, messages_);
@@ -505,7 +531,8 @@ void Engine::listen() {
     else if (snap_.snr < 4) sound_.reset();
     const double took = static_cast<double>(block_.size()) / kRate;
     hushed_ = t.skip_dmr && gate_.hold(hear, decoders_.dmr_active(), snap_.snr > 7, took);
-    const float target = (hang_ > 0 || t.squelch == 0) && !hushed_ ? (together ? 0.75f : 1.f) : 0.f;
+    // A satellite's data is only a hiss to the ear.
+    const float target = (hang_ > 0 || t.squelch == 0) && !hushed_ && !t.meteor ? (together ? 0.75f : 1.f) : 0.f;
     for (size_t i = 0; i < left_.size(); ++i) {
         squelch_gain_ += 0.004f * (target - squelch_gain_);
         left_[i] *= squelch_gain_;
@@ -542,7 +569,9 @@ void Engine::listen() {
     watch_together_ = together;
     watch_open_ = watch_open;
     if (wav_.active()) wav_.write(left_, right_);
-    if (audio_on_) audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level, (snap_.open && snap_.snr > 8 && !hushed_) || (watch_open && !hushed_b_));
+    if (t.hunt == 1) hunt_tone(left_, right_, snap_.snr);
+    // The finder's beeps keep one loudness: their pitch and pace carry the news, not the levelling.
+    if (audio_on_) audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level && t.hunt != 1, (snap_.open && snap_.snr > 8 && !hushed_) || (watch_open && !hushed_b_) || t.hunt == 1);
 
     wide_help_.wait();
     log_worst_ = std::max(log_worst_, seconds() - began);
@@ -863,4 +892,126 @@ void Engine::seek_step() {
         snap_.seeking = false;
     }
     seek_centre_ += dir * 1.9e6;
+}
+
+// ---------------------------------------------------------------- frequency correction
+
+// Listens to one GSM channel for half a second and measures where its correction bursts land.
+bool Engine::measure_fcch(double freq, float ppm, float& offset, int& bursts) {
+    // Off to one side, so the receiver's own spike in the middle stays clear of it.
+    const double c = freq - 400e3;
+    if (!retune(c, ppm)) return false;
+    Mixer mix;
+    mix.set(-(freq - c) / kRate);
+    Decimator<cf> down;
+    down.init(lowpass(129, 120e3f / static_cast<float>(kRate)), static_cast<int>(kRate / gsm::kRate));
+    std::vector<cf> all, part;
+    all.reserve(static_cast<size_t>(gsm::kRate * 0.7));
+    int quiet = 0;
+    while (all.size() < static_cast<size_t>(gsm::kRate * 0.6) && !quit_) {
+        if (!next_block(block_)) {
+            if (!src_ || ++quiet > 6) return src_ != nullptr;
+            continue;
+        }
+        mix.run(block_.data(), block_.size());
+        down.run(block_.data(), block_.size(), part);
+        all.insert(all.end(), part.begin(), part.end());
+    }
+    const gsm::Measure m = gsm::combine(gsm::fcch_offsets(all));
+    bursts = m.bursts;
+    offset = m.ok ? m.offset : 0;
+    if (!m.ok) bursts = 0;
+    return true;
+}
+
+void Engine::calibrate_now() {
+    double hint;
+    float ppm;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        calib_wanted_ = false;
+        hint = calib_hint_;
+        ppm = want_.ppm;
+        snap_.calibrating = true;
+        ++snap_.frame;
+    }
+    Calibration r;
+    double from = 0;
+    float offset = 0;
+    int bursts = 0;
+    bool alive = true;
+    auto attempt = [&](double f) {
+        float o = 0;
+        int b = 0;
+        if (!measure_fcch(f, ppm, o, b)) return alive = false;
+        if (b > bursts) bursts = b, offset = o, from = f;
+        return true;
+    };
+    if (hint > 0) attempt(hint);
+    std::vector<std::pair<double, float>> found;
+    if (alive && !bursts) {
+        // Look along the band for the masts that come in strongest. Each view is placed so no
+        // channel falls on the spike in its middle.
+        for (double c = 936.1e6; c < 948e6 && alive && !quit_; c += 1.8e6) {
+            std::vector<float> p;
+            if (!average(c, ppm, 3, p)) {
+                alive = src_ != nullptr;
+                continue;
+            }
+            for (const auto& ch : gsm::strong_channels(p, c)) {
+                auto same = std::find_if(found.begin(), found.end(), [&](const auto& x) { return std::fabs(x.first - ch.first) < 1e3; });
+                if (same == found.end()) found.push_back(ch);
+                else same->second = std::max(same->second, ch.second);
+            }
+        }
+        std::sort(found.begin(), found.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
+        // Only a mast's main channel sends the bursts, so try the strongest few.
+        for (size_t i = 0; i < found.size() && i < 5 && alive && !bursts && !quit_; ++i)
+            if (std::fabs(found[i].first - hint) > 1e3) attempt(found[i].first);
+    }
+    if (!src_) {
+        std::lock_guard<std::mutex> g(m_);
+        snap_.calibrating = false;
+        return;
+    }
+    centre_ = 0;  // whatever comes next tunes back where it belongs
+    if (bursts) {
+        // The tone came in `offset` Hz off, which is the receiver's own error at that frequency.
+        const double tuned = from - 400e3;
+        r.ok = true;
+        r.ppm = std::clamp(static_cast<float>(ppm - offset / tuned * 1e6), -200.f, 200.f);
+        r.change = r.ppm - ppm;
+        r.freq = from;
+        r.bursts = bursts;
+    } else {
+        r.why = found.empty() && hint == 0 ? "No GSM phone mast heard between 935 and 948 MHz" : "No clear correction signal from the phone masts";
+    }
+    if (std::getenv("SDR_RATE_LOG"))
+        std::fprintf(stderr, "calibrate: %s %.1f ppm (change %+.2f) from %.1f MHz, %d bursts, %zu masts\n", r.ok ? "ok" : "failed", static_cast<double>(r.ppm), static_cast<double>(r.change), r.freq / 1e6, r.bursts, found.size());
+    std::lock_guard<std::mutex> g(m_);
+    calib_ = r;
+    calib_ready_ = true;
+    snap_.calibrating = calib_wanted_;
+    ++snap_.frame;
+}
+
+// The signal finder's voice: short beeps that climb in pitch and come faster as the signal
+// gets stronger, so the hunt can go on without looking at the screen.
+void Engine::hunt_tone(std::vector<float>& l, std::vector<float>& r, float snr) {
+    const double s = std::clamp(static_cast<double>(snr), 0.0, 40.0) / 40;
+    const double pitch = 380 + 1500 * s, period = 0.75 - 0.62 * s, on = 0.05, dt = 1.0 / 48000;
+    const bool heard = snr > 3;
+    for (size_t i = 0; i < l.size(); ++i) {
+        beep_clock_ += dt;
+        if (beep_clock_ >= period) beep_clock_ = 0;
+        float v = 0;
+        if (heard && beep_clock_ < on) {
+            // Soft edges, so each beep starts and stops without a click.
+            const double edge = std::min(beep_clock_, on - beep_clock_);
+            beep_phase_ = std::fmod(beep_phase_ + pitch * dt, 1.0);
+            v = static_cast<float>(0.3 * std::min(1.0, edge / 0.006) * std::sin(2 * M_PI * beep_phase_));
+        }
+        l[i] = v;
+        if (i < r.size()) r[i] = v;
+    }
 }

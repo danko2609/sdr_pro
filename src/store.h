@@ -1,5 +1,6 @@
 // Everything the app remembers, as small text files in $SPKG_DATA_DIR.
 #pragma once
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,25 @@ struct SavedScan {
     std::vector<SavedHit> hits;
 };
 
+// When a channel is busy: for each hour of the day, how often it was looked at and how often
+// something was on it.
+struct Activity {
+    double freq{0};
+    uint16_t looks[24]{};
+    uint16_t busy[24]{};
+    int total() const {
+        int n = 0;
+        for (uint16_t v : looks) n += v;
+        return n;
+    }
+};
+
+// Bookmarks the bookmark scan goes round, and the one it keeps checking.
+struct ScanList {
+    std::vector<double> skip;  // left out
+    double priority{0};        // 0 for none
+};
+
 struct Settings {
     double freq{100e6};
     Mode mode{Mode::WFM};
@@ -52,6 +72,8 @@ struct Settings {
     double watch{0};       // dual watch: the second frequency, 0 for off
     Mode watch_mode{Mode::NFM};
     bool skip_dmr{true};   // watching: leave out digital voice, which is only a buzz here
+    bool auto_ppm{true};   // measure the receiver's error on phone masts by itself
+    double gsm{0};         // the phone mast channel that worked last time, 0 for none
 };
 
 class Store {
@@ -62,6 +84,12 @@ public:
     bool save_bookmarks() const;
     bool save_log();
     bool save_scan() const;
+    bool save_activity();
+    bool save_scan_list() const;
+    // One look at a channel at the present hour of the day, and whether something was on it.
+    void note_activity(double freq, bool busy);
+    const Activity* activity_at(double freq) const;  // null when never looked at
+    bool skipped(double freq) const;
     // Adds a sighting. True when this frequency was never seen before.
     bool note(double freq, float bandwidth, float snr);
     int find_bookmark(double freq, double tolerance) const;
@@ -73,8 +101,10 @@ public:
     std::vector<Bookmark> bookmarks;
     std::vector<LogEntry> log;
     SavedScan scan;
+    std::vector<Activity> activity;
+    ScanList scan_list;
 
 private:
     std::string dir_;
-    bool log_dirty_{false};
+    bool log_dirty_{false}, activity_dirty_{false};
 };

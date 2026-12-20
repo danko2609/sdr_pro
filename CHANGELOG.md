@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- The app keeps itself on frequency. The receiver's crystal is a little off and drifts as it
+  warms up, which pushes narrow channels and DMR to one side. The app now measures that on a
+  GSM phone mast, whose correction bursts are exact to a fraction of a part per million: when
+  it opens, while Discover sweeps, and after a quiet minute. It never steps away while
+  something plays. Options has *Correct by itself* to turn it off, and *Correct from a phone
+  mast* to measure now.
+- Find a transmitter: I opens a finder with one big reading, how it compares with the best so
+  far, the last 12 seconds as a graph, and beeps that climb in pitch and come faster as you get
+  closer. T swaps the beeps for the signal's own sound, Enter starts the best over.
+- Scan your bookmarks: M in Bookmarks goes round them and stops wherever someone talks. P makes
+  one the priority channel: the scan looks at it every few channels and first after each
+  transmission ends, but never cuts away from someone talking. S leaves a bookmark out.
+- Weather pictures from the Meteor-M satellites: W in Bands opens a screen that waits on
+  137.9 and 137.1 MHz, builds the picture line by line while a satellite passes, and saves it
+  when the pass ends. It needs a 137 MHz antenna outdoors.
+- Busy hours: B on a bookmark, a found signal or a history entry shows when that channel is on
+  the air across the day. Sweeps, Discover's watch, the scan and listening fill it in as they go.
+
 ## 0.4.1
 
 - The cutouts are fixed. There were three causes, each measured on the Cardputer:

@@ -2,6 +2,8 @@
 
 #include "sound.h"
 
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -105,7 +107,9 @@ void meter(Canvas& c, int x, int y, int w, int h, float snr) {  // 0..40 dB
 const char* kSortNames[] = {"strongest first", "by frequency", "new first", "busiest first"};
 const char* kSquelchNames[] = {"Off", "1", "2", "3", "4", "5"};
 const char* kWidthNames[] = {"Narrow", "Normal", "Wide"};
-constexpr int kOptions = 11;
+constexpr int kOptions = 13;
+// Rows of Options that do something when Enter is pressed, rather than hold a value.
+bool action_row(int row) { return row == 11 || row == 12; }
 
 }  // namespace
 
@@ -125,6 +129,10 @@ Ui::Ui(Engine& e, Store& s) : eng_(e), store_(s), set_(s.settings) {
     for (int i = 0; i < static_cast<int>(bands().size()); ++i)
         if (&bands()[i] == &band_at(set_.freq)) band_row_ = i + 1;
     apply();
+    // The first thing the receiver does, before there is any sound to interrupt.
+    if (set_.auto_ppm) eng_.calibrate(set_.gsm);
+    cal_next_ = cal_quiet_ = millis();
+    cal_next_ += 10 * 60000L;
 }
 
 void Ui::save_scan() {
@@ -143,6 +151,7 @@ void Ui::finish() {
     save_scan();
     store_.save_settings();
     store_.save_log();
+    store_.save_activity();
 }
 
 void Ui::apply() {
@@ -154,12 +163,20 @@ void Ui::apply() {
     t.gain = v * v * 1.4f;
     t.mute = mute_;
     // Going round the found channels, empty ones would be a string of chopped-up hiss.
-    t.squelch = monitor_ ? std::max(set_.squelch, 2) : set_.squelch;
+    t.squelch = monitor_ || scanner_ ? std::max(set_.squelch, 2) : set_.squelch;
     t.ppm = set_.ppm;
     t.level = set_.level;
     t.watch = set_.watch;
     t.watch_mode = set_.watch_mode;
-    t.skip_dmr = set_.skip_dmr && (dual() || monitor_);
+    t.skip_dmr = set_.skip_dmr && (dual() || monitor_ || scanner_);
+    if (view_ == View::Sky) {
+        t.meteor = true;
+        t.squelch = 0;
+    }
+    if (view_ == View::Hunt) {
+        t.hunt = hunt_sound_;
+        t.squelch = 0;  // the finder has to hear the weakest trace
+    }
     eng_.set(t);
     settings_at_ = millis() + 1500;
     dirty_ = true;
@@ -177,8 +194,11 @@ void Ui::go(View v) {
         save_scan();
         eng_.stop_scan();  // one tuner: it either sweeps or plays, never both
     }
+    if (view_ == View::Sky && v != View::Sky) sky_leave();
+    const bool hunt = view_ == View::Hunt || v == View::Hunt;
     view_ = v;
     dirty_ = true;
+    if (hunt) apply();
 }
 
 void Ui::tune(double f, bool follow_band) {
@@ -191,6 +211,7 @@ void Ui::tune(double f, bool follow_band) {
         set_.step = std::min(band_at(f).step, 1e6);
         set_.width = 1;
     }
+    if (scanner_) scanner_stop();
     focused() = std::round(f);
     eng_.cancel_seek();
     stop_identify();
@@ -269,6 +290,7 @@ std::vector<Ui::PairGuess> Ui::pair_guesses(double hz) const {
 }
 
 void Ui::dual_toggle() {
+    if (scanner_) scanner_stop();
     if (dual()) {
         set_.watch = 0;
         watch_focus_ = 0;
@@ -410,6 +432,14 @@ bool Ui::update() {
             sort_hits();
         } else if (!snap_.wide.empty() && snap_.frame != before && !snap_.seeking) {
             add_waterfall_row();
+            if (view_ == View::Hunt && !snap_.calibrating) {
+                // Quick to rise and a little slower to fall, so a passing dip doesn't hide the trend.
+                const float v = std::max(0.f, snap_.snr);
+                hunt_level_ += (v - hunt_level_) * (v > hunt_level_ ? 0.6f : 0.35f);
+                hunt_peak_ = std::max(hunt_peak_, hunt_level_);
+                hunt_trace_.push_front(hunt_level_);
+                if (hunt_trace_.size() > 308) hunt_trace_.pop_back();
+            }
         }
     }
     // Finished pictures go into the pictures folder, once each.
@@ -452,6 +482,7 @@ bool Ui::update() {
         const bool talking = snap_.open && snap_.snr > 8 && !dmr;
         if (dmr) monitor_until_ = 0;  // nothing to hear: on to the next one
         if (talking) {
+            visit_busy_ = true;
             monitor_until_ = now + 2600;  // long enough to tell speech from music
             if (hit_id_ != hits_[std::min(monitor_at_, hits_.size() - 1)].id) dirty_ = true;
         }
@@ -466,6 +497,7 @@ bool Ui::update() {
                 return true;
             }
             const ScanHit& h = hits_[monitor_at_];
+            note_visit(std::round(h.freq));
             hit_id_ = h.id;
             set_.mode = h.wide ? Mode::WFM : band_at(h.freq).mode;
             set_.freq = std::round(h.freq);
@@ -477,6 +509,10 @@ bool Ui::update() {
         monitor_ = false;
         apply();
     }
+    check_tuning(now);
+    if (view_ == View::Sky) sky_tick(now);
+    if (scanner_) scanner_step(now);
+    note_activity(now);
     if (view_ == View::Messages) message_row_ = std::min(message_row_, std::max(0, static_cast<int>(messages_.size()) - 1));
     double f;
     if (eng_.seek_result(f)) {
@@ -528,6 +564,7 @@ bool Ui::update() {
     if (now > log_at_) {
         log_at_ = now + 20000;
         store_.save_log();
+        store_.save_activity();
     }
     if (toast_until_ && now > toast_until_) {
         toast_until_ = 0;
@@ -574,6 +611,10 @@ void Ui::key(const KeyPress& k) {
     if (k.repeat && k.key == Key::Esc && view_ != View::Explore) return;
     if (entry_ != Entry::None) return key_entry(k);
     if (identifying_) return key_identify(k);
+    if (busy_card_) {
+        busy_card_ = false;
+        return;
+    }
     const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
     if (view_ == View::About && (k.key == Key::Esc || k.key == Key::Backspace)) return go(View::Bands);
     if (view_ == View::Messages && reading_ && (k.key == Key::Esc || k.key == Key::Backspace)) {
@@ -593,6 +634,8 @@ void Ui::key(const KeyPress& k) {
         case View::Saved: key_saved(k); break;
         case View::Options: key_options(k); break;
         case View::Messages: key_messages(k); break;
+        case View::Hunt: key_hunt(k); break;
+        case View::Sky: key_sky(k); break;
         case View::Data:
             if (k.key == Key::Left || k.key == Key::Right || k.key == Key::Char) data_view_ = (data_view_ + 1) % 3;
             break;
@@ -636,6 +679,7 @@ void Ui::key_explore(const KeyPress& k) {
         case Key::Up:
         case Key::Down:
             watch_focus_ = 0;  // seeking moves the first frequency
+            if (scanner_) scanner_stop();
             if (!k.repeat && snap_.connected) eng_.seek(k.key == Key::Up ? 1 : -1), snap_.seeking = true;
             return;
         case Key::Enter:
@@ -662,6 +706,11 @@ void Ui::key_explore(const KeyPress& k) {
     }
     switch (ch) {
         case 'y': return go(View::Data);
+        case 'i':
+            if (dual()) return toast("The finder follows one frequency: tap U twice first", 2200);
+            hunt_peak_ = hunt_level_ = 0;
+            hunt_trace_.clear();
+            return go(View::Hunt);
         case 'u': {
             const long now = millis();
             if (std::getenv("SDR_KEY_DEBUG")) std::fprintf(stderr, "U gap %ld ms\n", now - u_tapped_);
@@ -812,6 +861,9 @@ void Ui::key_discover(const KeyPress& k) {
         start_discover(scan_band_, false);
     } else if (ch == 'w') {
         start_discover(nullptr, false);
+    } else if (ch == 'b' && !hits_.empty()) {
+        const int bm = store_.find_bookmark(hits_[at].freq, 2e3);
+        show_busy(hits_[at].freq, bm >= 0 ? store_.bookmarks[bm].name : quick_label(hits_[at].freq, hits_[at].bandwidth));
     } else if (ch == 'k' && !hits_.empty()) {
         save_bookmark(hits_[at].freq, band_at(hits_[at].freq).mode, quick_label(hits_[at].freq, hits_[at].bandwidth));
     } else if (ch == 'n' || k.key == Key::Tab) {
@@ -826,6 +878,16 @@ void Ui::key_bands(const KeyPress& k) {
     const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
     if (k.key == Key::Up || k.key == Key::Down) band_row_ = (band_row_ + (k.key == Key::Down ? 1 : n - 1)) % n;
     else if (k.key == Key::Enter || ch == 'd') start_discover(band_row_ ? &bands()[band_row_ - 1] : nullptr, false);
+    else if (ch == 'w') {
+        if (dual()) dual_toggle();
+        sky_back_ = set_.freq;
+        sky_back_mode_ = set_.mode;
+        sky_rows_.clear();
+        sky_lines_ = sky_good_ = 0;
+        sky_saved_ = false;
+        go(View::Sky);
+        sky_listen(0);
+    }
     else if ((ch == 'i' || k.key == Key::Right) && band_row_) {
         about_ = &bands()[band_row_ - 1];
         go(View::About);
@@ -876,6 +938,54 @@ void Ui::key_saved(const KeyPress& k) {
         set_.width = 1;
         tune(f, false);
         if (pair > 0) toast("Both: " + mhz(f) + " and " + mhz(pair), 2200);
+    } else if (ch == 'b') {
+        const double f = history_ ? recent_[saved_row_].freq : store_.bookmarks[saved_row_].freq;
+        show_busy(f, history_ ? quick_label(f, recent_[saved_row_].bandwidth) : store_.bookmarks[saved_row_].name);
+    } else if (ch == 'm' && !history_) {
+        if (scanner_) {
+            scanner_stop();
+            toast("Stopped scanning");
+        } else {
+            int n = 0;
+            for (const Bookmark& b : store_.bookmarks) n += !store_.skipped(b.freq);
+            if (!n) return toast("Every bookmark is left out. S puts one back.", 2400);
+            if (dual()) dual_toggle();
+            monitor_ = false;
+            eng_.cancel_seek();
+            scanner_ = true;
+            scanner_until_ = 0;
+            scanner_at_ = (static_cast<size_t>(saved_row_) + store_.bookmarks.size() - 1) % store_.bookmarks.size();  // start on the one picked
+            scanner_hops_ = 0;
+            on_priority_ = false;
+            visit_freq_ = 0;
+            apply();
+            toast("Scanning " + std::to_string(n) + " bookmarks", 1800);
+        }
+    } else if (ch == 's' && !history_) {
+        const double f = store_.bookmarks[saved_row_].freq;
+        auto& skip = store_.scan_list.skip;
+        if (store_.skipped(f)) {
+            skip.erase(std::remove_if(skip.begin(), skip.end(), [&](double x) { return std::fabs(x - f) < 1; }), skip.end());
+            toast("In the scan again", 1200);
+        } else {
+            skip.push_back(f);
+            if (std::fabs(store_.scan_list.priority - f) < 1) store_.scan_list.priority = 0;
+            toast("Left out of the scan", 1200);
+        }
+        store_.save_scan_list();
+    } else if (ch == 'p' && !history_) {
+        const double f = store_.bookmarks[saved_row_].freq;
+        double& prio = store_.scan_list.priority;
+        if (std::fabs(prio - f) < 1) {
+            prio = 0;
+            toast("No priority channel", 1200);
+        } else {
+            prio = f;
+            auto& skip = store_.scan_list.skip;
+            skip.erase(std::remove_if(skip.begin(), skip.end(), [&](double x) { return std::fabs(x - f) < 1; }), skip.end());
+            toast("Priority: the scan checks this one every second or so", 2400);
+        }
+        store_.save_scan_list();
     } else if (ch == 'k' && history_) {
         const LogEntry e = recent_[saved_row_];
         save_bookmark(e.freq, band_at(e.freq).mode, quick_label(e.freq, e.bandwidth));
@@ -913,7 +1023,16 @@ void Ui::option(int row, int dir) {
             break;
         case 8: set_.skip_dmr = !set_.skip_dmr; break;
         case 9: set_.ppm = std::clamp(set_.ppm + static_cast<float>(dir), -200.f, 200.f); break;
-        case 10:
+        case 10: set_.auto_ppm = !set_.auto_ppm; break;
+        case 11:
+            if (!snap_.connected) return toast("No receiver");
+            if (snap_.calibrating) return toast("Already measuring");
+            cal_asked_ = true;
+            eng_.calibrate(set_.gsm);
+            snap_.calibrating = true;
+            toast("Measuring on a phone mast", 2000);
+            break;
+        case 12:
             if (set_.mode != Mode::WFM || !snap_.stereo || snap_.snr < 15) {
                 toast("Tune to a strong FM radio station first", 2500);
             } else {
@@ -939,7 +1058,9 @@ std::string Ui::option_value(int row) const {
         case 6: return set_.peaks ? "On" : "Off";
         case 7: return set_.level ? "On" : "Off";
         case 8: return set_.skip_dmr ? "Left out" : "Played";
-        case 9: return fmt("%.1f ppm", set_.ppm);
+        case 9: return fmt("%.1f ppm", set_.ppm) + (cal_at_ ? ", phone mast" : "");
+        case 10: return set_.auto_ppm ? "On" : "Off";
+        case 11: return snap_.calibrating ? "measuring" : "press " I_ENTER;
         default: return "press " I_ENTER;
     }
 }
@@ -970,9 +1091,9 @@ void Ui::key_messages(const KeyPress& k) {
 void Ui::key_options(const KeyPress& k) {
     if (k.key == Key::Up) option_row_ = (option_row_ + kOptions - 1) % kOptions;
     else if (k.key == Key::Down) option_row_ = (option_row_ + 1) % kOptions;
-    else if (option_row_ == 10 && k.key == Key::Enter) option(10, 1);
-    else if (option_row_ != 10 && (k.key == Key::Right || k.key == Key::Enter)) option(option_row_, 1);
-    else if (option_row_ != 10 && k.key == Key::Left) option(option_row_, -1);
+    else if (action_row(option_row_) && k.key == Key::Enter) option(option_row_, 1);
+    else if (!action_row(option_row_) && (k.key == Key::Right || k.key == Key::Enter)) option(option_row_, 1);
+    else if (!action_row(option_row_) && k.key == Key::Left) option(option_row_, -1);
     else if (k.key == Key::Char && (k.ch == 'o' || k.ch == 'O')) go(View::Explore);
 }
 
@@ -1112,9 +1233,17 @@ void Ui::draw(Canvas& c) {
         case View::Data: draw_data(c); break;
         case View::About: draw_about(c); break;
         case View::Help: draw_help(c); break;
+        case View::Hunt: draw_hunt(c); break;
+        case View::Sky: draw_sky(c); break;
     }
-    if (!snap_.connected && (view_ == View::Explore || view_ == View::Discover)) draw_missing(c);
+    if (snap_.calibrating && snap_.connected && (view_ == View::Explore || view_ == View::Hunt)) {
+        c.round_rect(60, 52, 200, 32, 5, kPanel);
+        c.text_centre(font_body, 160, 53, "Checking the tuning", kText);
+        c.text_centre(font_small, 160, 69, "on a phone mast, about two seconds", kDim);
+    }
+    if (!snap_.connected && (view_ == View::Explore || view_ == View::Discover || view_ == View::Hunt || view_ == View::Sky)) draw_missing(c);
     if (identifying_ && snap_.connected) draw_identify(c);
+    if (busy_card_) draw_busy(c);
     if (entry_ != Entry::None) draw_entry(c);
     if (toast_until_) {
         const std::string t = Canvas::fit(font_body, toast_, 290);
@@ -1220,6 +1349,7 @@ void Ui::draw_explore(Canvas& c) {
     if (snap_.tag != Tag::None && snap_.open)
         chips.push_back({tag_name(snap_.tag), kLine, snap_.tag == Tag::Voice ? kMint : snap_.tag == Tag::Music ? kSky : kDim});
     if (snap_.watching) chips.push_back({snap_.together ? "DUAL" : "SWAP", kLine, snap_.watch_open ? kMint : kDim});
+    if (scanner_) chips.push_back({on_priority_ ? "PRIORITY" : "SCAN", kLine, snap_.open && snap_.snr > 8 ? kMint : kSky});
     int wide = 0;
     for (const Chip& ch : chips) wide += Canvas::width(font_small, ch.text) + 8 + 4;
     int r = std::max(150, Canvas::W - 4 - wide);
@@ -1353,7 +1483,8 @@ void Ui::draw_explore(Canvas& c) {
         c.round_rect(85, 128, w, 20, 4, kRose);
         c.text_centre(font_small, 160, 132, "Hold Esc to close", quit_hold_ > 0.5f ? kInk : kText);
     }
-    hints(c, I_LEFT I_RIGHT " Tune|" I_UP I_DOWN " Seek|" I_ENTER " Identify|U Dual|D Discover|H Help");
+    if (scanner_) hints(c, I_LEFT I_RIGHT " Stop and tune|L Bookmarks|K Save|R Record|H Help");
+    else hints(c, I_LEFT I_RIGHT " Tune|" I_UP I_DOWN " Seek|" I_ENTER " Identify|U Dual|D Discover|H Help");
 }
 
 // A line under the waterfall saying what this frequency is for, and what to expect.
@@ -1489,7 +1620,7 @@ void Ui::draw_discover(Canvas& c) {
             c.text_centre(font_small, 160, 55, age > 86400 ? "Found " + std::to_string(age / 86400) + " days ago. Press R for a fresh sweep." : "Found " + std::to_string(age / 3600) + " hours ago. Press R for a fresh sweep.", kDim);
     }
     if (monitor_) hints(c, "M Stop watching|" I_ENTER " Listen|K Save|Esc Back");
-    else hints(c, I_UP I_DOWN " Pick|" I_ENTER " Listen|M Watch|K Save|R Resweep|S Sort|W Whole range");
+    else hints(c, I_UP I_DOWN " Pick|" I_ENTER " Listen|M Watch|K Save|B Busy hours|R Resweep|S Sort|W Whole range");
 }
 
 void Ui::draw_bands(Canvas& c) {
@@ -1507,7 +1638,7 @@ void Ui::draw_bands(Canvas& c) {
     }
     c.rect(0, 125, Canvas::W, 1, kLine);
     c.paragraph(font_small, 8, 128, 306, 13, 2, at(band_row_).note, kText);
-    hints(c, I_UP I_DOWN " Choose|I About|" I_ENTER " Sweep|T Tune|Esc Back");
+    hints(c, I_UP I_DOWN " Choose|I About|" I_ENTER " Sweep|T Tune|W Weather pictures|Esc Back");
 }
 
 void Ui::draw_saved(Canvas& c) {
@@ -1533,16 +1664,21 @@ void Ui::draw_saved(Canvas& c) {
             c.text_right(font_small, 312, y + 3, when, kDim);
         } else {
             const Bookmark& bm = store_.bookmarks[i];
-            const std::string tail = bm.pair > 0 ? "+" + mhz(bm.pair) + " " + mode_name(bm.mode) : std::string(mode_name(bm.mode));
-            c.text(font_body, 88, y + 1, Canvas::fit(font_body, bm.name, 180 - (bm.pair > 0 ? 44 : 0)), kText);
-            c.text_right(font_small, 312, y + 3, tail, bm.pair > 0 ? kSky : kDim);
+            const bool prio = std::fabs(store_.scan_list.priority - bm.freq) < 1, skip = store_.skipped(bm.freq);
+            std::string tail = bm.pair > 0 ? "+" + mhz(bm.pair) + " " + mode_name(bm.mode) : std::string(mode_name(bm.mode));
+            if (prio) tail = "priority " + tail;
+            else if (skip) tail = "left out " + tail;
+            c.text(font_body, 88, y + 1, Canvas::fit(font_body, bm.name, 180 - (bm.pair > 0 ? 44 : 0) - (prio || skip ? 44 : 0)), skip ? kDim : kText);
+            c.text_right(font_small, 312, y + 3, tail, prio ? kAmber : bm.pair > 0 ? kSky : kDim);
+            if (scanner_ && std::fabs(visit_freq_ - bm.freq) < 1) c.rect(0, y + 2, 2, row_h - 5, snap_.open && snap_.snr > 8 ? kMint : kAmber);
         }
     }
-    hints(c, history_ ? I_ENTER " Listen|K Save|" I_LEFT I_RIGHT " Bookmarks|Esc Back" : I_ENTER " Listen|R Rename|D Delete|" I_LEFT I_RIGHT " History|Esc Back");
+    if (history_) hints(c, I_ENTER " Listen|K Save|B Busy hours|" I_LEFT I_RIGHT " Bookmarks|Esc Back");
+    else hints(c, std::string(scanner_ ? "M Stop" : "M Scan") + "|P Priority|S Skip|B Busy hours|R Rename|D Delete|Esc Back");
 }
 
 void Ui::draw_options(Canvas& c) {
-    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "DMR while watching", "Frequency correction", "Correct from this station"};
+    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "DMR while watching", "Frequency correction", "Correct by itself", "Correct from a phone mast", "Correct from this station"};
     static const char* notes[kOptions] = {
         "WFM for radio stations, NFM for two-way radio, AM for aircraft, USB, LSB and CW for amateurs.",
         "Narrow cuts neighbours and noise, wide sounds fuller.",
@@ -1553,7 +1689,9 @@ void Ui::draw_options(Canvas& c) {
         "Keeps a trace of the highest level, to catch short signals.",
         "Brings loud stations down and quiet ones up, so nothing hits your ear. A limiter stays on either way.",
         "DMR is digital voice that can't be turned into speech here. Left out, dual watch and Discover's watch stay silent on it.",
-        "Error of the crystal inside the receiver.",
+        "Error of the crystal inside the receiver. It drifts as the receiver warms up.",
+        "Checks on a phone mast when the app opens, while Discover sweeps, and after a quiet minute. Never while something plays.",
+        "Measures the error now on the strongest GSM phone mast between 935 and 948 MHz. Takes about two seconds.",
         "Measures the error on a strong FM radio station and corrects it.",
     };
     title(c, "Options", snap_.connected ? snap_.device + (snap_.lost ? ", " + std::to_string(snap_.lost) + " gaps" : "") : "no receiver");
@@ -1564,7 +1702,7 @@ void Ui::draw_options(Canvas& c) {
         if (i == option_row_) c.round_rect(2, y, 316, row_h - 1, 3, kLine);
         c.text(font_body, 8, y, names[i], kText);
         const std::string v = option_value(i);
-        c.text_right(font_body, 312, y, i == option_row_ && i != 10 ? I_LEFT " " + v + " " I_RIGHT : v, kAmber);
+        c.text_right(font_body, 312, y, i == option_row_ && !action_row(i) ? I_LEFT " " + v + " " I_RIGHT : v, kAmber);
     }
     c.rect(0, 125, Canvas::W, 1, kLine);
     c.paragraph(font_small, 8, 128, 306, 13, 2, notes[option_row_], kDim);
@@ -1577,7 +1715,7 @@ void Ui::draw_help(Canvas& c) {
          {"D", "Discover: sweep a band, list signals"}, {"N", "Bands and what lives there"}, {"L", "Bookmarks and history"}, {"K", "Save a bookmark"}, {"O", "Options"}},
         {{"M", "Mode: WFM NFM AM USB LSB CW"}, {"A", "Filter width"}, {"S", "Tuning step"}, {"W E", "Zoom out, zoom in"}, {"V B", "Volume down, up"}, {"Space", "Mute"},
          {"Q", "Squelch: silence the noise"}, {"P", "Peak hold"}, {"R", "Record to a WAV file"}},
-        {{"J", "Messages decoded from data"}, {"Y", "See the data itself"}, {"U U", "Dual watch on and off"}, {"U", "Move between the two"}, {"G", "Try the next likely partner"}, {"I", "About a band, or a channel"},
+        {{"J", "Messages decoded from data"}, {"Y", "See the data itself"}, {"U U", "Dual watch on and off"}, {"U", "Move between the two"}, {"G", "Try the next likely partner"}, {"I", "Find where a signal comes from"},
          {"M", "In Discover: watch for traffic"}, {"Esc", "Hold it to close the app"}, {"T", "Waterfall colours"}},
         {{"433.92", "Weather sensors and remotes"}, {"144.800", "Amateur positions (APRS)"}, {"162.025", "Ships (AIS)"}, {"403", "Weather balloons"}, {"466", "Pagers with text"},
          {"118-137", "Aircraft, in AM"}, {"156.800", "Marine channel 16"}, {"145.800", "Space station pictures"}, {"131.725", "Aircraft text (ACARS)"}},
@@ -1787,4 +1925,389 @@ void Ui::draw_missing(Canvas& c) {
     if (!snap_.status.empty()) c.text_centre(font_small, 160, 104, "Plug it in again, then close and reopen SDR Pro", kDim);
     const int at = static_cast<int>(millis() / 250 % 5);
     for (int i = 0; i < 5; ++i) c.rect(140 + i * 9, 126 - (i == at ? 4 : 0), 5, 5, i == at ? kAmber : kLine);
+}
+
+// ---------------------------------------------------------------- frequency correction
+
+// Takes in what a measurement on a phone mast found, and asks for the next one now and then,
+// only at moments when nothing is lost by the receiver stepping away for two seconds.
+void Ui::check_tuning(long now) {
+    Calibration cal;
+    if (eng_.calibration(cal)) {
+        if (cal.ok) {
+            const float was = set_.ppm;
+            set_.ppm = std::round(cal.ppm * 10) / 10;
+            set_.gsm = cal.freq;
+            cal_at_ = now;
+            ++cal_count_;
+            apply();
+            if (cal_asked_ || std::fabs(set_.ppm - was) >= 0.5f) toast("Tuning corrected: " + fmt("%.1f ppm", set_.ppm) + ", from " + mhz(cal.freq), 2600);
+            // The receiver drifts most while it warms up, so it looks again sooner at first.
+            cal_next_ = now + (cal_count_ < 3 ? 10 : 30) * 60000L;
+        } else {
+            if (cal_asked_) toast(cal.why + ". Try a strong FM station instead.", 3500);
+            set_.gsm = 0;
+            cal_next_ = now + 60 * 60000L;
+        }
+        cal_asked_ = false;
+        settings_at_ = now + 1500;
+        dirty_ = true;
+    }
+    // Quiet: the squelch has kept everything out for a minute, and nothing else is going on.
+    const bool quiet = set_.squelch > 0 && !snap_.open && !dual() && !monitor_ && rec_path_.empty() && !identifying_ && !snap_.seeking &&
+                       view_ != View::Hunt && view_ != View::Sky && !(view_ == View::Discover && snap_.scanning);
+    if (!quiet) cal_quiet_ = now;
+    if (!set_.auto_ppm || !snap_.connected || snap_.calibrating || now < cal_next_) return;
+    const bool sweeping = view_ == View::Discover && snap_.scanning;
+    if (sweeping || (quiet && now - cal_quiet_ > 60000)) {
+        eng_.calibrate(set_.gsm);
+        snap_.calibrating = true;
+        cal_next_ = now + 5 * 60000L;  // in case no answer comes
+    }
+}
+
+// ---------------------------------------------------------------- signal finder
+
+void Ui::key_hunt(const KeyPress& k) {
+    const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
+    if (k.key == Key::Left || k.key == Key::Right) {
+        step_by(k.key == Key::Right ? 1 : -1);
+        hunt_peak_ = hunt_level_ = 0;
+        hunt_trace_.clear();
+    } else if (k.key == Key::Enter || ch == 'p') {
+        hunt_peak_ = hunt_level_;
+        toast("Best so far starts again from here", 1200);
+    } else if (ch == 't') {
+        hunt_sound_ = 3 - hunt_sound_;
+        apply();
+        toast(hunt_sound_ == 1 ? "Beeps: higher and faster when stronger" : "The signal's own sound", 1600);
+    } else if (ch == 'v' || ch == 'b') {
+        set_.volume = std::clamp(set_.volume + (ch == 'b' ? 1 : -1), 0, 10);
+        mute_ = false;
+        apply();
+        toast("Volume " + std::to_string(set_.volume), 900);
+    } else if (ch == ' ') {
+        mute_ = !mute_;
+        apply();
+    } else if (ch == 'i') {
+        go(View::Explore);
+    }
+}
+
+// One big reading, how it compares with the best so far, and the last twelve seconds of it,
+// so turning on the spot or walking a few steps shows which way it grows.
+void Ui::draw_hunt(Canvas& c) {
+    title(c, "Find the transmitter", mhz(set_.freq) + " MHz " + mode_name(set_.mode));
+    const float now = hunt_level_, best = hunt_peak_;
+    constexpr float kTop = 45;  // dB at the right end of the bar and the top of the graph
+
+    const bool heard = now >= 3;
+    int x = c.text(font_freq, 8, 20, fmt("%.0f", now), heard ? kAmber : kDim);
+    c.text(font_body, x + 4, 29, "dB", kDim);
+    // How this moment compares with the best so far.
+    std::string vs;
+    Rgb vs_ink = kDim;
+    if (!heard) vs = "nothing heard";
+    else if (best - now < 1.5f) vs = "the strongest yet", vs_ink = kMint;
+    else vs = fmt("%.0f dB under the best", best - now), vs_ink = best - now > 6 ? kRose : kAmber;
+    c.text_right(font_body, Canvas::W - 8, 24, vs, vs_ink);
+    c.text_right(font_small, Canvas::W - 8, 39, "best " + fmt("%.0f dB", best), kDim);
+
+    // The bar, with the best so far marked on it.
+    const int bx = 8, bw = Canvas::W - 16, by = 54, bh = 14;
+    c.round_rect(bx, by, bw, bh, 3, kPanel);
+    const int fill = static_cast<int>(std::clamp(now / kTop, 0.f, 1.f) * static_cast<float>(bw));
+    if (fill > 0) c.round_rect(bx, by, fill, bh, 3, snap_.clipping ? kRose : now > 20 ? kMint : kAmber);
+    const int px = bx + static_cast<int>(std::clamp(best / kTop, 0.f, 1.f) * static_cast<float>(bw - 2));
+    if (best > 0) c.rect(px, by - 2, 2, bh + 4, kText);
+
+    // The last twelve seconds, newest on the right.
+    const int gy = 74, gh = 54;
+    c.rect(0, gy, Canvas::W, gh, kInk);
+    auto y_of = [&](float db) { return gy + gh - 1 - static_cast<int>(std::clamp(db / kTop, 0.f, 1.f) * (gh - 1)); };
+    for (int db = 10; db < kTop; db += 10) c.rect(0, y_of(static_cast<float>(db)), Canvas::W, 1, kPanel);
+    if (best > 0)
+        for (int i = 0; i < Canvas::W; i += 6) c.rect(i, y_of(best), 3, 1, kDim);
+    const int n = static_cast<int>(hunt_trace_.size());
+    for (int i = 0; i < n && i < Canvas::W - 12; ++i) {
+        const int xx = Canvas::W - 7 - i, yy = y_of(hunt_trace_[i]);
+        c.rect(xx, yy, 1, gy + gh - yy, kAmber, 70);
+        c.rect(xx, yy, 1, 2, kAmber);
+    }
+    c.text(font_small, 6, gy + 1, "last 12 s", kDim);
+
+    // What to do next, depending on how it is going.
+    std::string tip;
+    Rgb tip_ink = kDim;
+    if (snap_.clipping) tip = "Very close: the receiver is overloaded. Take the antenna off and go on.", tip_ink = kRose;
+    else if (!heard) tip = "Nothing heard here yet. Walk on and watch the graph.";
+    else if (now > 30) tip = "Strong. If it stops rising, take the antenna off to pin it down.";
+    else tip = "Hold it to your chest and turn slowly: it is weakest when your back faces the transmitter.";
+    c.paragraph(font_small, 6, 131, 308, 12, 2, tip, tip_ink);
+    hints(c, I_LEFT I_RIGHT " Tune|" I_ENTER " New best|T " + std::string(hunt_sound_ == 1 ? "Sound" : "Beeps") + "|V B Volume|Esc Back");
+}
+
+// ---------------------------------------------------------------- bookmark scan and busy hours
+
+void Ui::scanner_stop() {
+    if (visit_freq_ > 0) note_visit(0);
+    scanner_ = false;
+    on_priority_ = false;
+    apply();
+}
+
+// The watch or the scan is moving on: what the channel it sat on did counts towards its busy hours.
+void Ui::note_visit(double next) {
+    if (visit_freq_ > 0) store_.note_activity(visit_freq_, visit_busy_);
+    visit_freq_ = next;
+    visit_busy_ = false;
+}
+
+// Round the bookmarks, stopping wherever someone talks. The priority channel gets a look every
+// few hops and first thing after each transmission ends, but never while something is heard:
+// leaving a voice mid-sentence would be a cutout.
+void Ui::scanner_step(long now) {
+    if (view_ == View::Discover || view_ == View::Hunt || view_ == View::Sky || dual()) return scanner_stop();
+    std::vector<size_t> list;
+    for (size_t i = 0; i < store_.bookmarks.size(); ++i)
+        if (!store_.skipped(store_.bookmarks[i].freq)) list.push_back(i);
+    if (list.empty()) {
+        scanner_stop();
+        return toast("No bookmarks left to scan", 2000);
+    }
+    const bool dmr = set_.skip_dmr && snap_.dmr > 0 && std::fabs(snap_.dmr - set_.freq) < 1;
+    const bool talking = snap_.open && snap_.snr > 8 && !dmr && std::fabs(visit_freq_ - set_.freq) < 1;
+    if (talking) {
+        visit_busy_ = true;
+        scanner_until_ = now + 2600;  // stay through the pauses between replies
+    }
+    if (now < scanner_until_) return;
+
+    const double prio = store_.scan_list.priority;
+    const int prio_at = prio > 0 ? store_.find_bookmark(prio, 1) : -1;
+    size_t pick;
+    const bool check = prio_at >= 0 && !on_priority_ && list.size() > 1 && (visit_busy_ || ++scanner_hops_ % 4 == 0);
+    if (check) {
+        pick = static_cast<size_t>(prio_at);
+        on_priority_ = true;
+    } else {
+        on_priority_ = false;
+        size_t at = 0;
+        for (size_t i = 0; i < list.size(); ++i)
+            if (list[i] > scanner_at_) {
+                at = i;
+                break;
+            }
+        // The next one after where the scan was, skipping the priority channel, which has its own turn.
+        if (list[at] == static_cast<size_t>(prio_at) && list.size() > 1) at = (at + 1) % list.size();
+        pick = list[at];
+        scanner_at_ = pick;
+    }
+    const Bookmark& b = store_.bookmarks[pick];
+    note_visit(b.freq);
+    set_.freq = b.freq;
+    set_.mode = b.mode;
+    apply();
+    scanner_until_ = now + 320;  // long enough for the tuner to settle and the squelch to open
+    dirty_ = true;
+}
+
+// Fills in the busy hours as the app goes: each finished sweep, and each minute spent listening
+// to a bookmark or a channel already being followed.
+void Ui::note_activity(long now) {
+    if (view_ == View::Discover && snap_.scanning && seen_pass_ != snap_.scan_pass) {
+        const int done = snap_.scan_pass - 1;
+        if (seen_pass_ >= 0 && done >= 0) {
+            for (const ScanHit& h : hits_)
+                if (!h.wide && (h.best >= 10 || h.seen >= 2)) store_.note_activity(h.freq, h.last_pass == done);
+            for (const Bookmark& b : store_.bookmarks) {
+                if (b.freq < snap_.scan_lo || b.freq > snap_.scan_hi) continue;
+                const bool near = std::any_of(hits_.begin(), hits_.end(), [&](const ScanHit& h) { return std::fabs(h.freq - b.freq) < 3e3; });
+                if (!near) store_.note_activity(b.freq, false);
+            }
+        }
+        seen_pass_ = snap_.scan_pass;
+    } else if (view_ != View::Discover) {
+        seen_pass_ = -1;
+    }
+    const bool plain = view_ != View::Discover && view_ != View::Hunt && view_ != View::Sky && !scanner_ && !monitor_ && !dual() && snap_.connected && !snap_.seeking && !snap_.calibrating;
+    if (!plain || set_.freq != minute_freq_) {
+        minute_freq_ = plain ? set_.freq : 0;
+        minute_at_ = now;
+        minute_heard_ = false;
+        return;
+    }
+    minute_heard_ |= snap_.snr > 8 && (set_.squelch == 0 || snap_.open);
+    if (now - minute_at_ < 60000) return;
+    if (store_.find_bookmark(set_.freq, 2e3) >= 0 || store_.activity_at(set_.freq)) store_.note_activity(set_.freq, minute_heard_);
+    minute_at_ = now;
+    minute_heard_ = false;
+}
+
+void Ui::show_busy(double freq, const std::string& name) {
+    busy_card_ = true;
+    busy_freq_ = freq;
+    busy_name_ = name;
+}
+
+// A day in 24 columns: how much of the time something was on the channel at each hour.
+void Ui::draw_busy(Canvas& c) {
+    c.round_rect(4, 4, 312, 150, 6, kPanel);
+    c.text(font_title, 12, 6, "Busy hours", kText);
+    c.text_right(font_mono, 308, 9, mhz(busy_freq_), kAmber);
+    c.text(font_small, 12, 25, Canvas::fit(font_small, busy_name_, 296), kDim);
+    const Activity* a = store_.activity_at(busy_freq_);
+    constexpr int x0 = 16, col = 12, base = 112, tall = 70;
+    const std::time_t t = std::time(nullptr);
+    const int hour = std::localtime(&t)->tm_hour;
+    int best = -1;
+    float best_share = 0;
+    int looks = 0, quiet_hours = 0, known = 0;
+    for (int h = 0; h < 24; ++h) {
+        const int x = x0 + h * col;
+        c.rect(x, base - tall, col - 2, tall, kInk);
+        const int n = a ? a->looks[h] : 0;
+        looks += n;
+        if (!n) {
+            c.rect(x + col / 2 - 2, base - 2, 2, 2, kLine);
+            continue;
+        }
+        const float share = static_cast<float>(a->busy[h]) / static_cast<float>(n);
+        const int hh = std::max(2, static_cast<int>(share * tall));
+        c.rect(x, base - hh, col - 2, hh, share > 0.5f ? kMint : kAmber, n >= 3 ? 255 : 130);
+        if (n >= 2) {
+            ++known;
+            if (share < 0.05f) ++quiet_hours;
+            if (share > best_share) best_share = share, best = h;
+        }
+    }
+    for (int i = 0; i < 3; ++i) c.rect(x0 + hour * col + col / 2 - 1 - i, base - tall - 6 + i, 2 * i + 1, 1, kText);
+    for (int h = 0; h < 24; h += 6) c.text(font_small, x0 + h * col, base + 1, fmt("%02.0f", h), kDim);
+    c.text_right(font_small, x0 + 24 * col - 2, base + 1, "hour", kDim);
+    std::string say;
+    if (!looks) say = "Not looked at yet. Discover's sweeps and watch, the bookmark scan and listening fill this in as they go.";
+    else if (best < 0 || best_share < 0.02f) say = "Quiet at every hour looked at so far, from " + std::to_string(looks) + " looks.";
+    else say = "Busiest around " + fmt("%02.0f:00", best) + ", on the air " + fmt("%.0f%%", best_share * 100) + " of the time then. " + std::to_string(looks) + " looks so far" + (known < 24 ? "; grey hours not yet seen." : ".");
+    c.paragraph(font_small, 12, 126, 296, 12, 2, say, kText);
+}
+
+// ---------------------------------------------------------------- weather pictures
+
+namespace {
+// Where Meteor-M 2-3 and 2-4 send, and how fast: 72k is usual, 80k interleaved now and then.
+struct SkyTry {
+    double freq;
+    bool fast;
+};
+const SkyTry kSkyTries[] = {{137.9e6, false}, {137.1e6, false}, {137.9e6, true}, {137.1e6, true}};
+constexpr int kSkyTryCount = 4;
+}  // namespace
+
+void Ui::sky_listen(int attempt) {
+    sky_try_ = attempt % kSkyTryCount;
+    set_.freq = kSkyTries[sky_try_].freq;
+    set_.mode = Mode::NFM;
+    eng_.meteor().start(kSkyTries[sky_try_].fast);
+    sky_switch_ = millis() + 20000;
+    apply();
+}
+
+// Until a satellite comes through, go round its frequencies and speeds. Once it does, stay, and
+// when it has been gone a minute, keep the picture and wait for the next one.
+void Ui::sky_tick(long now) {
+    const Meteor::Status st = eng_.meteor().status();
+    if (st.good != sky_good_) sky_good_ = st.good, sky_last_ = now, dirty_ = true;
+    if (st.lines != sky_lines_ && now > sky_preview_at_) {
+        sky_preview_at_ = now + 1500;
+        sky_lines_ = st.lines;
+        std::vector<uint8_t> rgb;
+        const int lines = eng_.meteor().picture(rgb);
+        // About five pixels to one each way, averaged, so the picture keeps its shape.
+        constexpr int W = Canvas::W;
+        const double k = static_cast<double>(Meteor::kWidth) / W;
+        const int rows = static_cast<int>(lines / k);
+        sky_rows_.assign(static_cast<size_t>(rows) * W, 0);
+        for (int y = 0; y < rows; ++y)
+            for (int x = 0; x < W; ++x) {
+                int sum[3]{}, n = 0;
+                for (int yy = static_cast<int>(y * k); yy < static_cast<int>((y + 1) * k) && yy < lines; ++yy)
+                    for (int xx = static_cast<int>(x * k); xx < static_cast<int>((x + 1) * k); ++xx, ++n)
+                        for (int c = 0; c < 3; ++c) sum[c] += rgb[(static_cast<size_t>(yy) * Meteor::kWidth + static_cast<size_t>(xx)) * 3 + static_cast<size_t>(c)];
+                n = std::max(n, 1);
+                sky_rows_[static_cast<size_t>(y) * W + static_cast<size_t>(x)] = Canvas::pack(static_cast<Rgb>(sum[0] / n) << 16 | static_cast<Rgb>(sum[1] / n) << 8 | static_cast<Rgb>(sum[2] / n));
+            }
+        dirty_ = true;
+    }
+    if (sky_good_ == 0) {
+        if (now > sky_switch_) sky_listen(sky_try_ + 1);
+    } else if (now - sky_last_ > 60000) {
+        if (sky_save()) toast("The pass is over. The picture is saved.", 3000);
+        sky_rows_.clear();
+        sky_lines_ = sky_good_ = 0;
+        sky_saved_ = false;
+        sky_listen(0);
+    }
+    if (now > animate_at_ + 500) dirty_ = true;
+}
+
+bool Ui::sky_save() {
+    if (sky_saved_) return true;
+    std::vector<uint8_t> rgb;
+    const int lines = eng_.meteor().picture(rgb);
+    if (lines < 8) return false;
+    const std::string dir = store_.dir() + "/pictures";
+    mkdir(dir.c_str(), 0700);
+    char name[64];
+    const std::time_t t = std::time(nullptr);
+    std::strftime(name, sizeof name, "/meteor-%Y%m%d-%H%M.png", std::localtime(&t));
+    sky_saved_ = write_png(dir + name, Meteor::kWidth, lines, rgb);
+    return sky_saved_;
+}
+
+void Ui::sky_leave() {
+    sky_save();
+    eng_.meteor().stop();
+    if (sky_back_ > 0) set_.freq = sky_back_, set_.mode = sky_back_mode_;
+}
+
+void Ui::key_sky(const KeyPress& k) {
+    const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
+    if (ch == 's') {
+        sky_saved_ = false;
+        toast(sky_save() ? "Saved in pictures, in the app's data folder" : "Nothing to save yet", 2200);
+    } else if (k.key == Key::Left || k.key == Key::Right) {
+        if (sky_good_) return toast("A satellite is coming in: staying on it", 1600);
+        sky_listen(sky_try_ + (k.key == Key::Right ? 1 : kSkyTryCount - 1));
+    }
+}
+
+void Ui::draw_sky(Canvas& c) {
+    const Meteor::Status st = eng_.meteor().status();
+    const SkyTry& now = kSkyTries[sky_try_];
+    title(c, "Weather pictures", mhz(now.freq) + " MHz, " + (now.fast ? "80k" : "72k"));
+    std::string line;
+    Rgb ink = kDim;
+    if (st.frames) line = "Receiving Meteor-M: " + std::to_string(st.lines) + " lines" + (st.time.empty() ? "" : ", " + st.time.substr(0, 8) + " on board"), ink = kMint;
+    else if (sky_good_) line = "Signal lost, waiting for it to come back (" + std::to_string(st.lines) + " lines)", ink = kAmber;
+    else line = "Waiting for a satellite";
+    c.text(font_body, 6, 22, Canvas::fit(font_body, line, 230), ink);
+    meter(c, 244, 28, 70, 4, snap_.snr);
+    constexpr int top = 38, h = kHintY - top - 1;
+    c.rect(0, top, Canvas::W, h, kInk);
+    const int rows = static_cast<int>(sky_rows_.size() / Canvas::W);
+    if (rows > 0) {
+        // Newest at the bottom, as the satellite sweeps.
+        const int first = std::max(0, rows - h);
+        for (int y = 0; y < std::min(rows, h); ++y)
+            std::copy_n(&sky_rows_[static_cast<size_t>(first + y) * Canvas::W], Canvas::W, &c.px[static_cast<size_t>(top + y) * Canvas::W]);
+    } else {
+        c.paragraph(font_small, 10, top + 6, 300, 13, 7,
+                    "Meteor-M 2-3 and 2-4 pass over a few times a day, about 15 minutes each. Leave this open and the picture "
+                    "builds up line by line as one passes; it is saved when the pass ends. A 137 MHz antenna outdoors, such as "
+                    "a V-dipole, makes the difference. It goes round 137.9 and 137.1 MHz by itself.",
+                    kDim);
+        if (snap_.connected)
+            c.text(font_small, 10, top + 100, snap_.snr > 4 ? "Something on the air here, " + fmt("%.0f dB", snap_.snr) + ". Checking it." : "Nothing on this frequency now.", snap_.snr > 4 ? kAmber : kDim);
+    }
+    hints(c, I_LEFT I_RIGHT " Other frequency|S Save picture|Esc Back");
 }
