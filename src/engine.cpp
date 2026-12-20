@@ -512,6 +512,13 @@ void Engine::listen() {
         right_[i] *= squelch_gain_;
     }
 
+    // DMR speech takes the place of the buzz the demodulator makes of it.
+    if (decoders_.voice_here() && (decoders_.dmr_active() || decoders_.voice_playing())) {
+        decoders_.take_voice(left_.data(), left_.size());
+        right_ = left_;
+        hushed_ = false;
+    }
+
     const bool watch_open = together && hang_b_ > 0;
     watch_help_.wait();
     if (together) {

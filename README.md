@@ -23,6 +23,8 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 - **Reads what is open**: weather sensors and remotes on 433 MHz, amateur positions and weather (APRS), ship
   reports (AIS), pager text (POCSAG), weather balloons (RS41), DMR channel details and Morse identifiers. They
   collect in Messages, on the J key.
+- **DMR speech**: unencrypted DMR calls are played as speech, with the caller's callsign, name and town from the
+  public RadioID.net list. Encrypted calls stay silent. Each call is noted in Messages.
 - **Tells speech from music**: a VOICE or MUSIC tag on what you are listening to, and on signals in the list.
 - **Remembers** what a sweep found between sessions. It sweeps only while Discover is open, never while you listen.
 - **Bands**: what lives where in Europe, in plain words.
@@ -68,6 +70,8 @@ through the Linux driver (`/dev/swradio0`), so nothing has to be installed on th
   electronics fill the view. Moving the antenna away from the Cardputer helps.
 - Only openly coded signals are decoded. Anything encrypted, such as TETRA, phone networks or encrypted DMR,
   is labelled as such and left alone: without the key it cannot be read, by this app or any other.
+- Callsigns come from a copy of the RadioID.net list made when the app is built. To use a newer one, put
+  RadioID.net's `user.csv` or a Pi-Star `DMRIds.dat` in the app's data folder.
 - Rules on what you may listen to and pass on differ by country.
 
 ## Building
@@ -78,6 +82,10 @@ through the Linux driver (`/dev/swradio0`), so nothing has to be installed on th
 spkg build --docker # the .spkg package for the Cardputer
 ```
 
-It is plain C++17 with no libraries, in one static program. The design is described in [docs/DESIGN.md](docs/DESIGN.md).
+It is plain C++17 (and mbelib, in C) with no other libraries, in one static program. The design is described in [docs/DESIGN.md](docs/DESIGN.md).
 
 Fonts: Montserrat and DejaVu Sans Mono, with licences in [assets/fonts](assets/fonts).
+
+DMR speech is decoded with [mbelib](https://github.com/szechyjs/mbelib) (ISC licence, in [src/mbelib](src/mbelib)).
+AMBE+2, the codec DMR uses, was patented by DVSI. The European patents have lapsed; in the United States one runs
+until 2028. Check the rules where you are.

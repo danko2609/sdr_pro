@@ -20,6 +20,12 @@
 #include "audio.h"
 #include "engine.h"
 #include "store.h"
+#include "radio_ids.h"
+
+extern "C" {
+#include "mbelib/mbelib.h"
+}
+#include "mbelib/ecc_const.h"
 
 static int failures = 0;
 #define CHECK(c, ...)                                  \
@@ -569,11 +575,180 @@ static void test_dmr() {
     CHECK(!quiet, "ordinary speech there is let through after a second");
 }
 
+
+// An AMBE+2 frame as a radio sends it: 49 bits of speech parameters, Golay codes on the first
+// two vectors, the second one whitened, then the dibit interleave.
+static void ambe_encode(const uint8_t* d49, uint8_t* bits72) {
+    char fr[4][24]{};
+    auto golay = [](const char* data12_hi_first) {  // returns the 23-bit codeword, bit i at [i]
+        long block = 0;
+        for (int i = 0; i < 12; ++i) block = block << 1 | data12_hi_first[i];
+        int parity = 0;
+        for (int i = 0; i < 12; ++i)
+            if (block >> (11 - i) & 1) parity ^= golayGenerator[i];
+        return block << 11 | parity;
+    };
+    char c0[12], c1[12];
+    for (int i = 0; i < 12; ++i) c0[i] = static_cast<char>(d49[i]), c1[i] = static_cast<char>(d49[12 + i]);
+    const long w0 = golay(c0), w1 = golay(c1);
+    int ones = 0;
+    for (int j = 0; j < 23; ++j) fr[0][j + 1] = static_cast<char>(w0 >> j & 1), ones += fr[0][j + 1];
+    fr[0][0] = static_cast<char>(ones & 1);
+    for (int j = 0; j < 23; ++j) fr[1][j] = static_cast<char>(w1 >> j & 1);
+    for (int j = 10; j >= 0; --j) fr[2][j] = static_cast<char>(d49[24 + 10 - j]);
+    for (int j = 13; j >= 0; --j) fr[3][j] = static_cast<char>(d49[35 + 13 - j]);
+    unsigned pr[24];
+    unsigned seed = 0;
+    for (int i = 23; i >= 12; --i) seed = seed << 1 | static_cast<unsigned>(fr[0][i]);
+    pr[0] = 16 * seed;
+    for (int i = 1; i < 24; ++i) pr[i] = (173 * pr[i - 1] + 13849) % 65536;
+    for (int i = 1; i < 24; ++i) pr[i] /= 32768;
+    for (int j = 22, k = 1; j >= 0; --j, ++k) fr[1][j] = static_cast<char>(fr[1][j] ^ pr[k]);
+    // Find, for each dibit, the bits DmrVoice::deinterleave will read back.
+    for (int s = 0; s < 36; ++s) {
+        uint8_t probe[36]{};
+        probe[s] = 2;
+        char a[4][24];
+        DmrVoice::deinterleave(probe, a);
+        int hi = 0, lo = 0;
+        for (int v = 0; v < 4; ++v)
+            for (int k = 0; k < 24; ++k)
+                if (a[v][k]) hi = fr[v][k];
+        probe[s] = 1;
+        DmrVoice::deinterleave(probe, a);
+        for (int v = 0; v < 4; ++v)
+            for (int k = 0; k < 24; ++k)
+                if (a[v][k]) lo = fr[v][k];
+        bits72[2 * s] = static_cast<uint8_t>(hi);
+        bits72[2 * s + 1] = static_cast<uint8_t>(lo);
+    }
+}
+
+static void test_dmr_voice() {
+    std::mt19937 rng(5);
+    // Speech parameters that make a voiced sound: a steady pitch and a gentle spectrum.
+    std::vector<std::array<uint8_t, 49>> params;
+    std::vector<uint8_t> voice_bits;  // 216 bits per voice burst
+    const int superframes = 6, bursts = superframes * 6;
+    for (int b = 0; b < bursts * 3; ++b) {
+        std::array<uint8_t, 49> d{};
+        for (int i = 0; i < 49; ++i) d[static_cast<size_t>(i)] = static_cast<uint8_t>(rng() & 1);
+        // b0, the pitch, is bits 0-5 and 37-38 in mbelib's order: keep it ordinary speech.
+        const int b0 = 40 + b % 20;
+        for (int i = 0; i < 6; ++i) d[static_cast<size_t>(i)] = static_cast<uint8_t>(b0 >> (6 - i) & 1);
+        d[37] = static_cast<uint8_t>(b0 >> 1 & 1);
+        d[38] = static_cast<uint8_t>(b0 & 1);
+        params.push_back(d);
+        uint8_t f[72];
+        ambe_encode(d.data(), f);
+        voice_bits.insert(voice_bits.end(), f, f + 72);
+    }
+    // A repeater: speech in slot one, idle data in slot two, a little noise on top.
+    std::vector<uint8_t> bits;
+    auto random_bits = [&](int n) {
+        for (int i = 0; i < n; ++i) bits.push_back(rng() & 1);
+    };
+    for (int t = 0; t < 8; ++t) {  // idle before the call
+        random_bits(108);
+        bits_of(bits, 0xDFF57D75DF5D, 48);
+        random_bits(108 + 24);
+    }
+    for (int t = 0; t < bursts * 2; ++t) {
+        if (t % 2 == 0) {
+            const int k = t / 2;
+            const uint8_t* v = &voice_bits[static_cast<size_t>(k) * 216];
+            bits.insert(bits.end(), v, v + 108);
+            if (k % 6 == 0) bits_of(bits, 0x755FD7DF75F7, 48);
+            else random_bits(48);  // embedded signalling
+            bits.insert(bits.end(), v + 108, v + 216);
+        } else {
+            random_bits(108);
+            bits_of(bits, 0xDFF57D75DF5D, 48);
+            random_bits(108);
+        }
+        random_bits(24);  // CACH
+    }
+    for (int t = 0; t < 8; ++t) {
+        random_bits(108);
+        bits_of(bits, 0xDFF57D75DF5D, 48);
+        random_bits(108 + 24);
+    }
+    std::normal_distribution<float> noise(0, 120);
+    std::vector<float> hz;
+    for (size_t i = 0; i + 1 < bits.size(); i += 2) {
+        const float level = (bits[i] ? -1.f : 1.f) * (bits[i + 1] ? 1944.f : 648.f);
+        for (int k = 0; k < 10; ++k) hz.push_back(level + noise(rng));
+    }
+    DmrDecoder d;
+    d.set_voice(true);
+    std::vector<DmrDecoder::VoiceBurst> got;
+    for (size_t at = 0; at < hz.size(); at += 1531) {
+        d.push({hz.begin() + static_cast<long>(at), hz.begin() + static_cast<long>(std::min(hz.size(), at + 1531))});
+        d.take_voice(got);
+    }
+    int same = 0;
+    for (size_t k = 0; k < got.size() && k < static_cast<size_t>(bursts); ++k) {
+        bool ok = true;
+        for (int i = 0; i < 108; ++i) {
+            const uint8_t* v = &voice_bits[k * 216 + static_cast<size_t>(i) * 2];
+            ok &= got[k].dibits[i] == (v[0] << 1 | v[1]);
+        }
+        same += ok;
+    }
+    CHECK(static_cast<int>(got.size()) == bursts && same == bursts, "DMR voice bursts are found and read exactly (%d of %d, %zu found)", same, bursts, got.size());
+    CHECK(!got.empty() && got[0].fresh && !got.back().fresh, "the start of the call is marked");
+
+    // Each frame comes back as the 49 bits it started from.
+    int exact = 0;
+    for (size_t k = 0; k < got.size(); ++k)
+        for (int f = 0; f < 3; ++f) {
+            uint8_t dib[36];
+            for (int i = 0; i < 36; ++i) dib[i] = got[k].dibits[f * 36 + i];
+            char fr[4][24], ambe[49];
+            DmrVoice::deinterleave(dib, fr);
+            mbe_eccAmbe3600x2450C0(fr);
+            mbe_demodulateAmbe3600x2450Data(fr);
+            mbe_eccAmbe3600x2450Data(fr, ambe);
+            bool ok = true;
+            for (int i = 0; i < 49; ++i) ok &= ambe[i] == params[k * 3 + static_cast<size_t>(f)][static_cast<size_t>(i)];
+            exact += ok;
+        }
+    CHECK(exact == bursts * 3, "every speech frame decodes to its own parameters (%d of %d)", exact, bursts * 3);
+
+    // And they become sound at 48 kHz, at a steady comfortable level.
+    DmrVoice v;
+    std::vector<float> out(48000 * 3, 0.f);
+    size_t made = 0;
+    for (const auto& b : got) {
+        v.burst(b.dibits);
+        v.take(&out[made], 2880);
+        made += 2880;
+    }
+    while (v.playing() && made + 480 <= out.size()) v.take(&out[made], 480), made += 480;
+    float top = 0, energy = 0;
+    for (size_t i = 0; i < made; ++i) top = std::max(top, std::fabs(out[i])), energy += out[i] * out[i];
+    const float rms = std::sqrt(energy / static_cast<float>(std::max<size_t>(1, made)));
+    CHECK(top < 0.95f && rms > 0.02f, "the speech plays (peak %.2f, rms %.3f)", static_cast<double>(top), static_cast<double>(rms));
+    CHECK(!v.playing(), "and stops when the call ends");
+}
+
+static void test_radio_ids() {
+    radio_ids::load_text("2180002\tE73JN\tNenad\tSarajevo\n2180001\tE74OF\tPedja\tSarajevo\n2300002\tODS0002 ZDENEK\n");
+    const RadioId a = radio_ids::lookup(2180001), b = radio_ids::lookup(2180003);
+    CHECK(a.call == "E74OF" && a.name == "Pedja" && a.city == "Sarajevo" && !b.found(), "a radio number becomes a callsign");
+    CHECK(DmrDecoder::who(2180002, true) == "E73JN Nenad, Sarajevo (radio 2180002)" && DmrDecoder::who(42, false) == "radio 42", "and is shown by name (%s)", DmrDecoder::who(2180002, true).c_str());
+    radio_ids::load_text("RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY\n7340054,YY4CGE,Eleazar,,\"La Victoria Aragua\",,Venezuela\n");
+    const RadioId c = radio_ids::lookup(7340054);
+    CHECK(c.call == "YY4CGE" && c.city == "La Victoria Aragua", "RadioID.net's own list is read too (%s)", c.city.c_str());
+}
+
 int main(int, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
     test_playback(argv[0]);
     test_dmr();
+    test_dmr_voice();
+    test_radio_ids();
     test_fft();
     test_bandplan();
     test_store();

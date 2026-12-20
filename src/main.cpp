@@ -9,6 +9,7 @@
 #include <sstream>
 #include <thread>
 
+#include "radio_ids.h"
 #include "engine.h"
 #include "keep_awake.h"
 #include "platform.h"
@@ -48,6 +49,7 @@ int main(int argc, char** argv) {
     const char* dir = std::getenv("SPKG_DATA_DIR");
     Store store(dir && *dir ? dir : "data");
     store.load();
+    radio_ids::load_async(store.dir());
 
     // What happened last time, for when something goes wrong on the device.
     std::FILE* log = std::fopen((store.dir() + "/app.log").c_str(), "w");
