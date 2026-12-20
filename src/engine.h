@@ -24,6 +24,8 @@ struct Tuning {
     bool mute{false};
     int squelch{0};  // index into kSquelchDb
     float ppm{0};    // crystal error of the receiver
+    double watch{0};      // dual watch: a second frequency to listen to, 0 for off
+    Mode watch_mode{Mode::NFM};
 };
 constexpr int kSquelchSteps = 6;
 extern const float kSquelchDb[kSquelchSteps];
@@ -54,8 +56,20 @@ struct Snapshot {
     bool stereo{false};
     RdsInfo rds;
     float ctcss{0};
+    int dcs{-1};  // digital squelch code on this channel, -1 for none
     Tag tag{Tag::None};        // what the sound is
-    std::string decoded;       // what the decoders have to say
+    // Dual watch. Both at once when the two fit in one window, otherwise the receiver
+    // alternates and `on_watch` says which one it is sitting on.
+    bool watching{false};
+    bool together{false};  // both are being received at the same time
+    bool on_watch{false};  // alternating, and currently on the second frequency
+    bool watch_open{false};
+    float watch_snr{0};
+    std::string decoded;            // what the decoders have to say
+    std::vector<std::string> detail;  // everything a digital channel says about itself
+    std::vector<float> wave;          // the demodulated data signal, for the data view
+    float wave_rate{0};               // samples a second in `wave`
+    float symbol_rate{0};             // symbols a second, when one was measured
     std::vector<Message> messages;  // new ones since the last snapshot
     bool waiting{false};       // a decoder is listening for short bursts
     float freq_error{0};
@@ -114,6 +128,12 @@ public:
 private:
     enum class Job { Listen, Scan, Seek };
     void background_step();
+    void rate_log(size_t iq, size_t audio);
+    void keeping_up(size_t samples);
+    double keep_at_{0}, keep_samples_{0};
+    float keep_{1};
+    int thin_{0};  // how much work is being skipped to keep the sound smooth
+    double log_iq_{0}, log_audio_{0}, log_at_{0}, log_worst_{0};
     void loop();
     void lose_source(const char* why);
     bool retune(double centre, float ppm);
@@ -157,20 +177,20 @@ private:
     Mode mode_{Mode::WFM};
     int width_{1};
     std::vector<uint8_t> raw_;
-    std::vector<cf> block_, shifted_, base_, scratch_;
+    std::vector<cf> block_, shifted_, base_, scratch_, shifted_b_, base_b_;
     float i2_{1}, q2_{1}, iq_{0};
     bool clipping_{false};
-    Mixer mixer_;
+    Mixer mixer_, mixer_b_;
     SoundTag sound_;
     Decoders decoders_;
     std::vector<Message> messages_;
     std::vector<float> fm_;
-    Decimator<cf> stage1_;
-    Demodulator demod_;
+    Decimator<cf> stage1_, stage1_b_;
+    Demodulator demod_, demod_b_;
     AudioOut audio_;
     WavWriter wav_;
     std::string wav_path_;
-    std::vector<float> left_, right_;
+    std::vector<float> left_, right_, left_b_, right_b_, mix_l_, mix_r_;
     Fft fft_wide_{kWide}, fft_narrow_{kNarrow}, fft_scan_{4096};
     std::vector<float> win_wide_, win_narrow_, win_scan_;
     std::vector<float> acc_wide_, acc_narrow_, slow_;
@@ -183,6 +203,11 @@ private:
     int serial_seen_{-1};
     int step_{0}, pass_{0}, next_id_{1};
     std::vector<float> step_floor_;
+    double watch_at_{0};      // when the alternating watch last changed over
+    bool watch_side_{false};  // alternating: true while sitting on the second frequency
+    Mode watch_mode_b_{Mode::Count};
+    float watch_gain_{0}, watch_snr_{0};
+    bool watch_{false}, watch_together_{false}, watch_open_{false};
     double seek_centre_{0};
     int seek_steps_{0};
 };

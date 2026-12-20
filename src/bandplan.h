@@ -15,6 +15,7 @@ struct Band {
     double raster;   // signals sit on multiples of this, 0 when they don't
     bool wide;       // signals wider than one view (TV, mobile networks)
     const char* note;
+    const char* teach;  // the longer explanation, for the band's own page
 };
 
 struct KnownFreq {

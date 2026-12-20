@@ -479,6 +479,97 @@ bool BalloonDecoder::parse(const uint8_t* f, Report& out) {
 
 // ---------------------------------------------------------------- DMR
 
+namespace {
+
+// DMR packs 96 bits of link control into 196 bits, interleaved and protected by Hamming codes
+// across rows and columns (ETSI TS 102 361-1, annex B). Undoing that gives the call details the
+// radio broadcasts in the clear.
+bool bptc_196_96(const uint8_t* bits, uint8_t* out96) {
+    uint8_t d[196];
+    for (int i = 1; i < 196; ++i) d[i] = bits[(i * 181) % 196];
+    d[0] = bits[0];
+    auto row = [&](int r, int c) -> uint8_t& { return d[1 + r * 15 + c]; };
+    // Rows: Hamming(15,11,3). Columns: Hamming(13,9,3). One wrong bit in either is repaired.
+    for (int r = 0; r < 13; ++r) {
+        const uint8_t* b = &row(r, 0);
+        const int s0 = b[0] ^ b[1] ^ b[2] ^ b[3] ^ b[5] ^ b[7] ^ b[8] ^ b[11];
+        const int s1 = b[1] ^ b[2] ^ b[3] ^ b[4] ^ b[6] ^ b[8] ^ b[9] ^ b[12];
+        const int s2 = b[2] ^ b[3] ^ b[4] ^ b[5] ^ b[7] ^ b[9] ^ b[10] ^ b[13];
+        const int s3 = b[0] ^ b[1] ^ b[2] ^ b[4] ^ b[6] ^ b[7] ^ b[10] ^ b[14];
+        const int syn = s0 << 3 | s1 << 2 | s2 << 1 | s3;
+        if (!syn) continue;
+        static const int where[16] = {-1, 14, 13, 10, 12, 7, 9, 3, 11, 0, 6, 2, 8, 1, 5, 4};
+        const int at = where[syn];
+        if (at < 0) return false;
+        row(r, at) ^= 1;
+    }
+    for (int c = 0; c < 15; ++c) {
+        int s0 = 0, s1 = 0, s2 = 0;
+        static const int t0[] = {0, 1, 2, 3, 5, 7, 8}, t1[] = {1, 2, 3, 4, 6, 8, 9}, t2[] = {2, 3, 4, 5, 7, 9, 10};
+        for (int i : t0) s0 ^= row(i, c);
+        s0 ^= row(11, c);
+        for (int i : t1) s1 ^= row(i, c);
+        s1 ^= row(12, c);
+        for (int i : t2) s2 ^= row(i, c);
+        if (s0 | s1 | s2) return false;  // a column still wrong: throw the burst away
+    }
+    int at = 0;
+    for (int r = 0; r < 9; ++r)
+        for (int c = 0; c < 11; ++c) {
+            const int k = r * 11 + c;
+            if (k >= 3) out96[at++] = row(r, c);  // the first three bits are reserved
+            if (at == 96) return true;
+        }
+    return at == 96;
+}
+
+uint32_t take_bits(const uint8_t* b, int at, int n) {
+    uint32_t v = 0;
+    for (int i = 0; i < n; ++i) v = v << 1 | b[at + i];
+    return v;
+}
+
+}  // namespace
+
+// One burst's two halves of payload, already turned into dibits.
+void DmrDecoder::burst(const uint8_t* dibits, int type) {
+    uint8_t bits[196];
+    for (int i = 0; i < 98; ++i) {
+        bits[2 * i] = static_cast<uint8_t>(dibits[i] >> 1 & 1);
+        bits[2 * i + 1] = static_cast<uint8_t>(dibits[i] & 1);
+    }
+    uint8_t lc[96];
+    if (!bptc_196_96(bits, lc)) return;
+    DmrCall c;
+    if (type == 1 || type == 2) {  // voice header, or the end of a call: both carry the full LC
+        const uint32_t flco = take_bits(lc, 2, 6);
+        if (flco != 0 && flco != 3) return;  // only group and private voice calls
+        c.group = flco == 0;
+        c.feature = static_cast<int>(take_bits(lc, 8, 8));
+        const uint32_t options = take_bits(lc, 16, 8);
+        c.emergency = (options & 0x80) != 0;
+        c.encrypted = (options & 0x40) != 0;
+        c.target = take_bits(lc, 24, 24);
+        c.source = take_bits(lc, 48, 24);
+        c.valid = true;
+    } else if (type == 0) {  // privacy header: says which cipher and which key, never the key
+        c = call_;
+        c.encrypted = true;
+        c.algorithm = static_cast<int>(take_bits(lc, 0, 8));
+        c.key = static_cast<int>(take_bits(lc, 8, 8));
+        c.valid = true;
+    } else {
+        return;
+    }
+    // Only believe it once the same details arrive twice: there is no checksum here that
+    // tells a good decode from a bad one.
+    if (pending_.valid && pending_.target == c.target && pending_.source == c.source && pending_.encrypted == c.encrypted) {
+        call_ = c;
+        call_at_ = n_;
+    }
+    pending_ = c;
+}
+
 void DmrDecoder::push(const std::vector<float>& hz) {
     // Base station patterns, as the four frequency levels (only the outer ones are used).
     static const auto pattern = [] {
@@ -488,7 +579,7 @@ void DmrDecoder::push(const std::vector<float>& hz) {
         return v;
     }();
     buf_.insert(buf_.end(), hz.begin(), hz.end());
-    constexpr size_t pre = 6 * 10, span = 24 * 10, post = 6 * 10;
+    constexpr size_t pre = 56 * 10, span = 24 * 10, post = 82 * 10;
     size_t at = pre;
     for (; at + span + post < buf_.size(); ++at) {
         float m = 0, c = 0, e = 1e-6f;
@@ -523,6 +614,13 @@ void DmrDecoder::push(const std::vector<float>& hz) {
             ++colours_[v >> 6 & 15];
             type_ = static_cast<int>(v >> 2 & 15);
             data_at_ = type_ == 9 ? data_at_ : when;
+            // The two halves of payload either side of the sync and its slot type.
+            if (best >= 54 * 10 && best + 78 * 10 + 10 < buf_.size()) {
+                uint8_t d[98];
+                for (int i = 0; i < 49; ++i) d[i] = static_cast<uint8_t>(dibit(best - (54 - i) * 10));
+                for (int i = 0; i < 49; ++i) d[49 + i] = static_cast<uint8_t>(dibit(best + (29 + i) * 10));
+                burst(d, type_);
+            }
         } else {
             voice_at_ = when;
         }
@@ -539,10 +637,94 @@ std::string DmrDecoder::status() const {
     std::string s = "DMR";
     const int* c = std::max_element(colours_, colours_ + 16);
     if (*c >= 2) s += " colour " + std::to_string(c - colours_);
-    if (now - voice_at_ < 48000) s += ", voice call";
-    else if (now - data_at_ < 24000) s += ", busy";
-    else s += ", idle";
+    if (call_.valid && now - call_at_ < 48000 * 8) {
+        s += call_.group ? ", group " : ", call to ";
+        s += std::to_string(call_.target);
+        if (call_.source) s += " from " + std::to_string(call_.source);
+        if (call_.encrypted) s += ", encrypted";
+        if (call_.emergency) s += ", emergency";
+    } else if (now - voice_at_ < 48000) {
+        s += ", voice call";
+    } else if (now - data_at_ < 24000) {
+        s += ", busy";
+    } else {
+        s += ", idle";
+    }
     return s;
+}
+
+// Everything the channel says about itself, for the identify card.
+std::vector<std::string> DmrDecoder::detail() const {
+    std::vector<std::string> out;
+    const long now = n_ + static_cast<long>(buf_.size());
+    if (syncs_ < 3 || now - sync_at_ > 48000 * 3) return out;
+    const int* c = std::max_element(colours_, colours_ + 16);
+    if (*c >= 2) out.push_back("Colour code " + std::to_string(c - colours_) + ", two time slots of 30 ms");
+    if (!call_.valid || now - call_at_ > 48000 * 20) {
+        out.push_back("No call heard yet: the details come with the next transmission");
+        return out;
+    }
+    out.push_back(call_.group ? "Talkgroup " + std::to_string(call_.target) : "Private call to radio " + std::to_string(call_.target));
+    if (call_.source) out.push_back("From radio " + std::to_string(call_.source));
+    if (call_.feature) out.push_back("System maker code " + std::to_string(call_.feature));
+    if (call_.emergency) out.push_back("Marked as an emergency call");
+    if (call_.encrypted) {
+        std::string s = "Encrypted";
+        if (call_.algorithm >= 0) {
+            const char* name = call_.algorithm == 0x21 ? "ARC4 40-bit" : call_.algorithm == 0x25 ? "AES-256" : call_.algorithm == 0x24 ? "AES-128" : nullptr;
+            s += name ? std::string(" with ") + name : ", cipher code " + std::to_string(call_.algorithm);
+            if (call_.key >= 0) s += ", key number " + std::to_string(call_.key);
+        }
+        out.push_back(s);
+        out.push_back("The key is never sent, so the speech cannot be read by anyone without it");
+    } else {
+        out.push_back("Not encrypted, but the speech itself uses a patented codec this app cannot play");
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- DCS
+
+namespace {
+// Golay(23,12): eleven parity bits over twelve data bits. A word with no error has a zero
+// syndrome, which is how the right rotation of the repeating code is found.
+uint32_t golay_syndrome(uint32_t word) {
+    uint32_t v = word;
+    for (int i = 22; i >= 11; --i)
+        if (v >> i & 1) v ^= 0xC75u << (i - 11);
+    return v & 0x7FF;
+}
+}  // namespace
+
+void DcsDecoder::push(const std::vector<float>& hz) {
+    for (float x : hz) {
+        dc_ += 0.00002f * (x - dc_);            // the speech and the carrier offset
+        lp_ += 0.012f * ((x - dc_) - lp_);      // leaves the slow squelch tone below 250 Hz
+        clock_ += 134.4f / 48000;
+        if (clock_ < 1) continue;
+        clock_ -= 1;
+        const bool bit = lp_ > 0;
+        shift_ = (shift_ << 1 | static_cast<uint32_t>(bit)) & 0x7FFFFF;
+        if (++bits_ < 23) continue;
+        if (golay_syndrome(shift_)) {
+            if (fresh_ > 0) --fresh_;
+            continue;
+        }
+        // The word carries nine code bits, read as three octal digits, and three fixed bits.
+        const uint32_t data = shift_ >> 11 & 0xFFF;
+        if ((data & 7) != 4) continue;  // the fixed 100 at the end: a wrong rotation otherwise
+        const int code = static_cast<int>(data >> 3 & 0x1FF);
+        const int octal = (code & 7) * 100 + (code >> 3 & 7) * 10 + (code >> 6 & 7);
+        if (octal == last_) {
+            if (++agree_ >= 2) {
+                code_ = octal;
+                fresh_ = 48000 / 10;  // stays valid for a few seconds of blocks
+            }
+        } else {
+            agree_ = 0;
+            last_ = octal;
+        }
+    }
 }
 
 // ---------------------------------------------------------------- Morse
@@ -641,6 +823,7 @@ void Decoders::select(double f, Mode m) {
     pager_on_ = fm && ((f >= 138e6 && f <= 174e6) || (f >= 440e6 && f <= 470e6));
     ais_on_ = fm && f >= 161.9e6 && f <= 162.1e6;
     morse_on_ = m == Mode::CW || (m == Mode::AM && f >= 108e6 && f <= 118e6);
+    dcs_on_ = fm;  // any two-way radio channel may carry a squelch code
     aprs_ = {};
     pager_ = {};
     ais_ = {};
@@ -648,6 +831,7 @@ void Decoders::select(double f, Mode m) {
     balloon_ = {};
     dmr_.reset();
     morse_.reset();
+    dcs_.reset();
 }
 
 void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const std::vector<float>& audio, std::vector<Message>& out) {
@@ -662,6 +846,7 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
     if (pager_on_) pager_.push(fm, r), flush("Pager");
     if (ais_on_) ais_.push(fm, r), flush("Ship");
     if (dmr_on_) dmr_.push(fm);
+    if (dcs_on_) dcs_.push(fm);
     if (morse_on_) {
         morse_.push(audio);
         std::string id;

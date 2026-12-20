@@ -119,20 +119,53 @@ private:
 };
 
 // Finds DMR bursts: colour code and what the channel is doing.
+// What a DMR channel says about itself in the clear. None of this is the voice, which is
+// encoded with a patented codec, and none of it is the content of an encrypted call.
+struct DmrCall {
+    bool valid{false};
+    bool group{true};       // a talkgroup call rather than one person to another
+    bool encrypted{false};  // the privacy flag the radio broadcasts openly
+    bool emergency{false};
+    uint32_t target{0};  // talkgroup or radio being called
+    uint32_t source{0};  // the radio talking
+    int feature{0};      // maker of the radio system (FID)
+    int algorithm{-1};   // from a privacy header: which cipher
+    int key{-1};         // which key number, never the key itself
+};
+
 class DmrDecoder {
 public:
     void push(const std::vector<float>& hz);
     void reset() { *this = DmrDecoder{}; }
     std::string status() const;  // empty when there is no DMR
+    const DmrCall& call() const { return call_; }
+    std::vector<std::string> detail() const;  // every field, for the identify card
 
 private:
+    void burst(const uint8_t* dibits, int type);
     std::vector<float> buf_;
-    long n_{0}, sync_at_{-1000000}, voice_at_{-1000000}, data_at_{-1000000};
+    long n_{0}, sync_at_{-1000000}, voice_at_{-1000000}, data_at_{-1000000}, call_at_{-1000000};
     int syncs_{0}, type_{-1};
     int colours_[16]{};
+    DmrCall call_, pending_;
 };
 
 // Morse from 48 kHz audio: beacon identifiers and amateur CW.
+// Digital coded squelch: a 23-bit word repeated below the speech at 134.4 bits a second, so a
+// radio only opens for its own group. It is sent in the clear and says nothing private.
+class DcsDecoder {
+public:
+    void push(const std::vector<float>& hz);
+    void reset() { *this = DcsDecoder{}; }
+    int code() const { return fresh_ > 0 ? code_ : -1; }  // the three-digit octal code
+
+private:
+    float lp_{0}, dc_{0}, clock_{0};
+    bool level_{false};
+    uint32_t shift_{0};
+    int bits_{0}, code_{-1}, fresh_{0}, agree_{0}, last_{-1};
+};
+
 class MorseDecoder {
 public:
     void push(const std::vector<float>& audio);
@@ -162,11 +195,13 @@ public:
     bool waiting() const { return aprs_on_ || sensor_on_ || balloon_on_ || ais_on_; }  // listening for short bursts
     std::string status() const;
     bool dmr() const { return dmr_on_ && !dmr_.status().empty(); }
+    std::vector<std::string> detail() const { return dmr_on_ ? dmr_.detail() : std::vector<std::string>{}; }
+    int dcs() const { return dcs_on_ ? dcs_.code() : -1; }  // digital squelch code, -1 for none
 
 private:
     double freq_{0};
     Mode mode_{Mode::WFM};
-    bool aprs_on_{false}, sensor_on_{false}, balloon_on_{false}, dmr_on_{false}, morse_on_{false}, pager_on_{false}, ais_on_{false};
+    bool aprs_on_{false}, sensor_on_{false}, balloon_on_{false}, dmr_on_{false}, morse_on_{false}, pager_on_{false}, ais_on_{false}, dcs_on_{false};
     AprsDecoder aprs_;
     PagerDecoder pager_;
     AisDecoder ais_;
@@ -174,4 +209,5 @@ private:
     BalloonDecoder balloon_;
     DmrDecoder dmr_;
     MorseDecoder morse_;
+    DcsDecoder dcs_;
 };

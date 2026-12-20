@@ -148,7 +148,7 @@ void SoundTag::judge() {
     if (std::getenv("SDR_SOUND_DEBUG"))
         std::printf("       sound: pauses %.2f swing %.2f pitched %.2f glide %.2f syll %.2f steady %.1f hiss %.2f score %+.2f\n", m_.pauses, m_.swing, m_.pitched, m_.glide,
                     m_.syllables, m_.steady, m_.hiss, score_);
-    if (total_ < 125) return;
+    if (total_ < 60) return;  // about a second and a quarter before the first verdict
     if (score_ > (now_ == Tag::Voice ? -0.3f : 0.4f)) now_ = Tag::Voice;
     else if (score_ < (now_ == Tag::Music ? 0.3f : -0.4f)) now_ = Tag::Music;
 }

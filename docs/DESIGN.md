@@ -25,6 +25,11 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
   only after a second sweep sees them. Eight or more bare lines in one view are treated as local interference.
 - `identify` scores a capture against the band plan, width, modulation, symbol rate and tones.
 - `bandplan` holds the European bands.
+- `audio` hands finished sound to a ring buffer and pours it into the player from its own
+  thread, so a hiccup in the radio thread is covered instead of becoming a hole in the sound.
+  The radio thread measures how much of real time it is managing to process and drops picture
+  work before it falls behind, because sound that arrives slower than it is played drags in
+  pitch.
 - `sound` listens to the demodulated audio and decides between speech, music, data and a plain tone, from pauses,
   loudness swing, pitch movement and the rhythm of the syllables. Each clue is capped, so one odd measurement
   cannot decide it alone.

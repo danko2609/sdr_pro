@@ -146,17 +146,31 @@ std::vector<KeyPress> Keyboard::read(int timeout) {
             else if (e.value) {
                 const KeyPress k = map(e.code);
                 if (k.key == Key::None) continue;
+                // The keyboard is a scanned matrix and can bounce: the same key going down
+                // again within a moment of coming up is the same press, not a new one.
+                const long t = millis();
+                if (e.code == last_code_ && t - last_up_ < 60) {
+                    held_ = e.code;
+                    held_key_ = k;
+                    continue;
+                }
+                last_code_ = e.code;
                 out.push_back(k);
                 held_ = e.code;
                 held_key_ = k;
                 down_at_ = millis();
                 next_repeat_ = millis() + 400;
-            } else if (e.code == held_) {
-                KeyPress k = held_key_;
-                k.release = true;
-                k.held = millis() - down_at_;
-                out.push_back(k);
-                held_ = 0;
+            } else {
+                last_up_ = millis();
+                if (e.code == held_) {
+                    KeyPress k = held_key_;
+                    k.release = true;
+                    k.held = last_up_ - down_at_;
+                    out.push_back(k);
+                    held_ = 0;
+                } else {
+                    held_ = 0;  // a key let go out of order must not leave the old one repeating
+                }
             }
         }
     }

@@ -46,6 +46,8 @@ void Store::load() {
         else if (k == "peaks") settings.peaks = i != 0;
         else if (k == "guide") settings.guide = i != 0;
         else if (k == "keep_scan") settings.keep_scan = i != 0;
+        else if (k == "watch" && (d == 0 || (d >= 50e6 && d <= 948e6))) settings.watch = d;
+        else if (k == "watch_mode") mode_from_name(v, settings.watch_mode);
     }
     std::ifstream b(dir_ + "/bookmarks.tsv");
     while (std::getline(b, line)) {
@@ -80,9 +82,11 @@ void Store::load() {
 }
 
 bool Store::save_settings() const {
-    char b[400];
-    std::snprintf(b, sizeof b, "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nvolume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nguide=%d\nkeep_scan=%d\n", settings.freq, mode_name(settings.mode),
-                  settings.width, settings.step, settings.volume, settings.squelch, settings.palette, settings.zoom, settings.ppm, settings.peaks, settings.guide, settings.keep_scan);
+    char b[500];
+    std::snprintf(b, sizeof b,
+                  "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nvolume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nguide=%d\nkeep_scan=%d\nwatch=%.0f\nwatch_mode=%s\n", settings.freq,
+                  mode_name(settings.mode), settings.width, settings.step, settings.volume, settings.squelch, settings.palette, settings.zoom, settings.ppm, settings.peaks, settings.guide,
+                  settings.keep_scan, settings.watch, mode_name(settings.watch_mode));
     return replace_file(dir_ + "/settings.ini", b);
 }
 
