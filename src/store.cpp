@@ -44,8 +44,8 @@ void Store::load() {
         else if (k == "zoom") settings.zoom = std::clamp(i, 0, 5);
         else if (k == "ppm") settings.ppm = static_cast<float>(std::clamp(d, -200.0, 200.0));
         else if (k == "peaks") settings.peaks = i != 0;
-        else if (k == "keep_scan") settings.keep_scan = i != 0;
         else if (k == "level") settings.level = i != 0;
+        else if (k == "skip_dmr") settings.skip_dmr = i != 0;
         else if (k == "watch" && (d == 0 || (d >= 50e6 && d <= 948e6))) settings.watch = d;
         else if (k == "watch_mode") mode_from_name(v, settings.watch_mode);
     }
@@ -93,9 +93,9 @@ void Store::load() {
 bool Store::save_settings() const {
     char b[500];
     std::snprintf(b, sizeof b,
-                  "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nvolume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nkeep_scan=%d\nwatch=%.0f\nwatch_mode=%s\nlevel=%d\n", settings.freq,
+                  "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nvolume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nwatch=%.0f\nwatch_mode=%s\nlevel=%d\nskip_dmr=%d\n", settings.freq,
                   mode_name(settings.mode), settings.width, settings.step, settings.volume, settings.squelch, settings.palette, settings.zoom, settings.ppm, settings.peaks,
-                  settings.keep_scan, settings.watch, mode_name(settings.watch_mode), settings.level);
+                  settings.watch, mode_name(settings.watch_mode), settings.level, settings.skip_dmr);
     return replace_file(dir_ + "/settings.ini", b);
 }
 

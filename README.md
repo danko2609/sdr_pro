@@ -24,7 +24,7 @@ Screenshots are from a Cardputer Zero with its antenna connected.
   reports (AIS), pager text (POCSAG), weather balloons (RS41), DMR channel details and Morse identifiers. They
   collect in Messages, on the J key.
 - **Tells speech from music**: a VOICE or MUSIC tag on what you are listening to, and on signals in the list.
-- **Keeps sweeping** in the background while you listen, and remembers what it found between sessions.
+- **Remembers** what a sweep found between sessions. It sweeps only while Discover is open, never while you listen.
 - **Bands**: what lives where in Europe, in plain words.
 - **Listen**: FM stereo with station names (RDS), narrow FM with CTCSS tones, AM, USB, LSB and CW. Record to WAV.
 - **Bookmarks and history** of everything it found.
@@ -50,6 +50,9 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 Dual watch: tap U twice to turn it on, once to move between the two frequencies. On a
 repeater or duplex channel the other half is filled in for you. Each frequency gets its own
 pane, and K offers to save both under one bookmark.
+
+DMR is digital voice that the app can't turn into speech, so dual watch and Discover's watch stay silent on it. Options has
+a switch, *DMR while watching*, to hear it anyway.
 
 Esc goes back. Holding it closes the app.
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.1
+
+- The cutouts are fixed. There were three causes, each measured on the Cardputer:
+  - Sweeping in the background took the tuner away from what was playing. On a weak station two
+    thirds of the sound went missing. The feature and its option are gone: the app sweeps only
+    while Discover is open.
+  - Each change of frequency used up a little of the sound kept in reserve, and nothing put it
+    back. Once it was gone, holes of 43 ms kept coming. The reserve is now refilled during the
+    silence of the change itself, and is held at the same size from then on.
+  - Dual watch needed more than one processor core could do in time. The work is now shared.
+- Dual watch and Discover's watch leave out DMR, the digital voice that can't be turned into speech
+  here. "DMR while watching" in Options plays it again. DMR from hand radios is now recognised
+  too, not only from repeaters.
+- Discover's watch is silent between transmissions, instead of playing scraps of hiss from each
+  empty channel, and it keeps what it learned about each channel in the list.
+- In a dual watch the second frequency is heard even when the first is quiet, an empty second
+  channel no longer adds hiss, and its picture no longer fades to black.
+- FM stations a little off frequency no longer push the sound to one side.
+
 ## 0.4.0
 
 - Dual watch is yours to set up. Two taps of U turn it on and off, one tap moves the tuning

@@ -121,7 +121,6 @@ Ui::Ui(Engine& e, Store& s) : eng_(e), store_(s), set_(s.settings) {
         scanned_ = true;
         scan_pass_base_ = store_.scan.passes;
         eng_.load_scan(store_.scan.lo, store_.scan.hi, std::move(hits));
-        eng_.background_scan(set_.keep_scan);
     }
     for (int i = 0; i < static_cast<int>(bands().size()); ++i)
         if (&bands()[i] == &band_at(set_.freq)) band_row_ = i + 1;
@@ -154,11 +153,13 @@ void Ui::apply() {
     const float v = static_cast<float>(set_.volume) / 10;
     t.gain = v * v * 1.4f;
     t.mute = mute_;
-    t.squelch = set_.squelch;
+    // Going round the found channels, empty ones would be a string of chopped-up hiss.
+    t.squelch = monitor_ ? std::max(set_.squelch, 2) : set_.squelch;
     t.ppm = set_.ppm;
     t.level = set_.level;
     t.watch = set_.watch;
     t.watch_mode = set_.watch_mode;
+    t.skip_dmr = set_.skip_dmr && (dual() || monitor_);
     eng_.set(t);
     settings_at_ = millis() + 1500;
     dirty_ = true;
@@ -174,8 +175,7 @@ void Ui::go(View v) {
     stop_identify();
     if (view_ == View::Discover && v != View::Discover) {
         save_scan();
-        if (set_.keep_scan && !hits_.empty()) eng_.background_scan(true);
-        else eng_.stop_scan();
+        eng_.stop_scan();  // one tuner: it either sweeps or plays, never both
     }
     view_ = v;
     dirty_ = true;
@@ -354,7 +354,6 @@ void Ui::toggle_record() {
 }
 
 void Ui::start_discover(const Band* band, bool keep) {
-    eng_.background_scan(false);
     scan_band_ = band;
     if (!keep) scan_pass_base_ = 0;
     if (!keep) {
@@ -420,19 +419,33 @@ bool Ui::update() {
         if (view_ != View::Messages) toast(m.kind + ": " + m.from, 2200);
         dirty_ = true;
     }
-    if (snap_.tag != Tag::None)
+    const double tagged = snap_.dmr > 0 ? snap_.dmr : set_.freq;
+    const Tag tag = snap_.dmr > 0 ? Tag::Dmr : snap_.tag;
+    if (tag != Tag::None) {
         for (ScanHit& h : hits_)
-            if (std::fabs(h.freq - set_.freq) < 3e3) h.tag = snap_.tag;
+            if (std::fabs(h.freq - tagged) < 3e3 && h.tag != tag) h.tag = tag, eng_.tag_hit(tagged, tag);
+    }
     // Watching the found channels: sit on each in turn, and stay wherever someone is talking.
     if (monitor_ && view_ == View::Discover && !hits_.empty()) {
         const long now = millis();
-        const bool talking = snap_.open && snap_.snr > 8;
+        const auto left_out = [&](const ScanHit& h) { return set_.skip_dmr && h.tag == Tag::Dmr; };
+        const bool dmr = set_.skip_dmr && snap_.dmr > 0 && std::fabs(snap_.dmr - set_.freq) < 1;
+        const bool talking = snap_.open && snap_.snr > 8 && !dmr;
+        if (dmr) monitor_until_ = 0;  // nothing to hear: on to the next one
         if (talking) {
             monitor_until_ = now + 2600;  // long enough to tell speech from music
             if (hit_id_ != hits_[std::min(monitor_at_, hits_.size() - 1)].id) dirty_ = true;
         }
         if (now >= monitor_until_) {
-            monitor_at_ = (monitor_at_ + 1) % hits_.size();
+            size_t tried = 0;
+            do monitor_at_ = (monitor_at_ + 1) % hits_.size();
+            while (left_out(hits_[monitor_at_]) && ++tried < hits_.size());
+            if (tried >= hits_.size()) {
+                monitor_ = false;
+                apply();
+                toast("Only DMR here, and that is left out. See Options.", 3000);
+                return true;
+            }
             const ScanHit& h = hits_[monitor_at_];
             hit_id_ = h.id;
             set_.mode = h.wide ? Mode::WFM : band_at(h.freq).mode;
@@ -443,6 +456,7 @@ bool Ui::update() {
         }
     } else if (monitor_ && view_ != View::Discover) {
         monitor_ = false;
+        apply();
     }
     if (view_ == View::Messages) message_row_ = std::min(message_row_, std::max(0, static_cast<int>(messages_.size()) - 1));
     double f;
@@ -766,8 +780,10 @@ void Ui::key_discover(const KeyPress& k) {
         } else {
             toast("Stopped watching");
         }
+        apply();
     } else if (ch == 'r') {
         monitor_ = false;
+        apply();
         start_discover(scan_band_, false);
     } else if (ch == 'w') {
         start_discover(nullptr, false);
@@ -870,10 +886,7 @@ void Ui::option(int row, int dir) {
         case 7:
             set_.level = !set_.level;
             break;
-        case 8:
-            set_.keep_scan = !set_.keep_scan;
-            eng_.background_scan(set_.keep_scan && !hits_.empty());
-            break;
+        case 8: set_.skip_dmr = !set_.skip_dmr; break;
         case 9: set_.ppm = std::clamp(set_.ppm + static_cast<float>(dir), -200.f, 200.f); break;
         case 10:
             if (set_.mode != Mode::WFM || !snap_.stereo || snap_.snr < 15) {
@@ -900,7 +913,7 @@ std::string Ui::option_value(int row) const {
         case 5: return kPalettes[set_.palette].name;
         case 6: return set_.peaks ? "On" : "Off";
         case 7: return set_.level ? "On" : "Off";
-        case 8: return set_.keep_scan ? "On" : "Off";
+        case 8: return set_.skip_dmr ? "Left out" : "Played";
         case 9: return fmt("%.1f ppm", set_.ppm);
         default: return "press " I_ENTER;
     }
@@ -1147,7 +1160,7 @@ void Ui::draw_dual(Canvas& c) {
     // picture is, said once instead of in both.
     c.rect(0, 69, Canvas::W, 12, kPanel);
     c.text(font_small, 6, 70, "240 kHz across", kDim);
-    c.text_centre(font_small, Canvas::W / 2, 70, together ? "both at once" : "taking turns", kSky);
+    c.text_centre(font_small, Canvas::W / 2, 70, snap_.hushed || snap_.watch_hushed ? "DMR left out" : together ? "both at once" : "taking turns", kSky);
     c.text_right(font_small, Canvas::W - 6, 70, fmt("%.0f dB", std::max(0.f, snap_.snr)), kDim);
     pane(c, 82, 53, set_.watch, set_.watch_mode, snap_.narrow_b, watch_focus_ == 1, b_live, together || snap_.on_watch);
     hints(c, I_LEFT I_RIGHT " Tune|" I_UP I_DOWN " Seek|U Swap|G Pair|UU Off|K Save");
@@ -1459,7 +1472,7 @@ void Ui::draw_saved(Canvas& c) {
 }
 
 void Ui::draw_options(Canvas& c) {
-    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "Keep sweeping", "Frequency correction", "Correct from this station"};
+    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "DMR while watching", "Frequency correction", "Correct from this station"};
     static const char* notes[kOptions] = {
         "WFM for radio stations, NFM for two-way radio, AM for aircraft, USB, LSB and CW for amateurs.",
         "Narrow cuts neighbours and noise, wide sounds fuller.",
@@ -1469,7 +1482,7 @@ void Ui::draw_options(Canvas& c) {
         "Colours of the spectrum and waterfall.",
         "Keeps a trace of the highest level, to catch short signals.",
         "Brings loud stations down and quiet ones up, so nothing hits your ear. A limiter stays on either way.",
-        "Carries on sweeping quietly while you listen, so the list in Discover stays fresh.",
+        "DMR is digital voice that can't be turned into speech here. Left out, dual watch and Discover's watch stay silent on it.",
         "Error of the crystal inside the receiver.",
         "Measures the error on a strong FM radio station and corrects it.",
     };

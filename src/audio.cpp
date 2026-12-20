@@ -1,12 +1,14 @@
 #include "audio.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -14,6 +16,10 @@ namespace {
 constexpr size_t kFrames = 48000 / 2;       // half a second of slack
 constexpr size_t kRing = kFrames * 2;       // interleaved samples
 constexpr size_t kLate = 48000 / 4 * 2;     // more than a quarter of a second behind: catch up
+constexpr long kChunk = 256;                // frames poured at a time
+// PipeWire takes up to 2048 frames in one go. With less than that in the pipe it plays a hole
+// 43 ms long, so silence goes in before it gets there.
+constexpr long kLow = 2048 + 512;
 }  // namespace
 
 // The slow part keeps an average loudness; the fast part pulls back the moment a peak would
@@ -106,37 +112,151 @@ bool AudioOut::start() {
     level_.reset();
     if (ring_.empty()) ring_.resize(kRing);
     head_ = tail_ = 0;
+    filling_ = true;
+    ratio_ = 1;
+    stretch_.reset();
     running_ = true;
     thread_ = std::thread([this] { pour(); });
     return true;
 }
 
+Stretch::Stretch() : table_(static_cast<size_t>((kPhases + 1) * kTaps)) {
+    // A windowed sinc for every fraction of a sample, each scaled to pass a steady level unchanged.
+    for (int p = 0; p <= kPhases; ++p) {
+        double sum = 0;
+        for (int t = 0; t < kTaps; ++t) {
+            const double x = t - (kTaps / 2 - 1) - static_cast<double>(p) / kPhases;
+            const double w = 0.5 + 0.5 * std::cos(M_PI * x / (kTaps / 2 + 0.5));
+            const double v = (std::fabs(x) < 1e-9 ? 1 : std::sin(M_PI * x) / (M_PI * x)) * w;
+            table_[static_cast<size_t>(p * kTaps + t)] = static_cast<float>(v);
+            sum += v;
+        }
+        for (int t = 0; t < kTaps; ++t) table_[static_cast<size_t>(p * kTaps + t)] /= static_cast<float>(sum);
+    }
+}
+
+void Stretch::reset() {
+    std::fill(l_, l_ + 2 * kTaps, 0.f);
+    std::fill(r_, r_ + 2 * kTaps, 0.f);
+    head_ = 0;
+    at_ = 1;
+}
+
+void Stretch::push(float l, float r) {
+    l_[head_] = l_[head_ + kTaps] = l;
+    r_[head_] = r_[head_ + kTaps] = r;
+    head_ = (head_ + 1) % kTaps;
+    at_ -= 1;
+}
+
+void Stretch::pull(float& l, float& r, double ratio) {
+    const double p = at_ * kPhases;
+    const int i = std::min(static_cast<int>(p), kPhases - 1);
+    const float f = static_cast<float>(p - i);
+    const float *a = &table_[static_cast<size_t>(i * kTaps)], *b = a + kTaps;
+    l = r = 0;
+    for (int t = 0; t < kTaps; ++t) {
+        const float w = a[t] + f * (b[t] - a[t]);
+        l += w * l_[head_ + t];
+        r += w * r_[head_ + t];
+    }
+    at_ += ratio;
+}
+
+long AudioOut::piped() const {
+    int n = 0;
+    if (fd_ < 0 || ioctl(fd_, FIONREAD, &n)) return kPipe;  // cannot tell: assume it is fine
+    return n / 4;
+}
+
+long AudioOut::held() const { return static_cast<long>((head_ + kRing - tail_) % kRing) / 2; }
+
 // Pours the ring into the player. A blocking write parks this thread until the sound card has
 // room, which is exactly the pace we want; the radio thread meanwhile keeps filling the ring.
 void AudioOut::pour() {
-    std::vector<int16_t> out(2048);
+    // A copy of exactly what leaves for the speaker, for checking the sound on the device.
+    static std::FILE* dump = [] {
+        const char* path = std::getenv("SDR_AUDIO_DUMP");
+        return path ? std::fopen(path, "wb") : nullptr;
+    }();
+    std::vector<int16_t> out(kChunk * 2);
+    float l = 0, r = 0;
+    int fade = 0;
+    constexpr int kFade = 480;
     for (;;) {
-        size_t n = 0;
+        bool silence = false;
         {
             std::unique_lock<std::mutex> g(m_);
-            cv_.wait(g, [this] { return head_ != tail_ || !running_; });
-            if (!running_) return;
-            while (n < out.size() && tail_ != head_) {
-                out[n++] = ring_[tail_];
-                tail_ = (tail_ + 1) % kRing;
+            for (;;) {
+                if (!running_) return;
+                const long have = held(), left = piped();
+                if (filling_) {
+                    // Only once the player has begun to take sound: what piles up while it
+                    // starts would otherwise stay as delay.
+                    const bool taking = written_ / 4 > left;
+                    if (taking && have + left >= kGoal) {
+                        tail_ = (tail_ + static_cast<size_t>(have + left - kGoal) * 2) % kRing;
+                        filling_ = false;
+                        settled_ = true;
+                        fade = 0;
+                        stretch_.reset();
+                        continue;
+                    }
+                    if (left < kLow) {
+                        silence = true;
+                        break;
+                    }
+                } else {
+                    if (have > kChunk + 4) break;
+                    if (left < kLow) {
+                        filling_ = true;
+                        ++gaps_;
+                        silence = true;
+                        break;
+                    }
+                }
+                cv_.wait_for(g, std::chrono::milliseconds(4));
+            }
+            if (!silence) {
+                const double ratio = ratio_;
+                for (size_t i = 0; i < static_cast<size_t>(kChunk); ++i) {
+                    while (stretch_.wants() >= 1) {
+                        stretch_.push(ring_[tail_], ring_[tail_ + 1]);
+                        tail_ = (tail_ + 2) % kRing;
+                    }
+                    stretch_.pull(l, r, ratio);
+                    if (fade < kFade) {
+                        const float k = static_cast<float>(++fade) / kFade;
+                        l *= k;
+                        r *= k;
+                    }
+                    out[2 * i] = static_cast<int16_t>(std::lround(std::clamp(l, -32767.f, 32767.f)));
+                    out[2 * i + 1] = static_cast<int16_t>(std::lround(std::clamp(r, -32767.f, 32767.f)));
+                }
             }
         }
+        if (silence) {
+            // Let the last sample sink to zero, so the start of the silence does not click.
+            for (size_t i = 0; i < static_cast<size_t>(kChunk); ++i) {
+                l *= 0.97f;
+                r *= 0.97f;
+                out[2 * i] = static_cast<int16_t>(l);
+                out[2 * i + 1] = static_cast<int16_t>(r);
+            }
+            l = r = 0;
+        }
         size_t at = 0;
-        const size_t bytes = n * 2;
+        const size_t bytes = out.size() * 2;
         while (at < bytes && running_) {
             const ssize_t w = ::write(fd_, reinterpret_cast<char*>(out.data()) + at, bytes - at);
             if (w <= 0) {
-                if (errno == EINTR) continue;
+                if (w < 0 && errno == EINTR) continue;
                 return;  // the player is gone; write() will notice and start another
             }
             at += static_cast<size_t>(w);
             written_ += w;
         }
+        if (dump) std::fwrite(out.data(), 2, out.size(), dump);
     }
 }
 
@@ -146,39 +266,31 @@ void AudioOut::stop() {
         running_ = false;
     }
     cv_.notify_all();
-    if (fd_ >= 0) ::close(fd_);   // unblocks a write that is waiting
+    if (pid_ > 0) kill(pid_, SIGTERM);  // ends a write that is waiting for room
     if (thread_.joinable()) thread_.join();
+    if (fd_ >= 0) ::close(fd_);
     fd_ = -1;
-    if (pid_ > 0) {
-        kill(pid_, SIGTERM);
-        waitpid(pid_, nullptr, 0);
-    }
+    if (pid_ > 0) waitpid(pid_, nullptr, 0);
     pid_ = -1;
 }
 
 void AudioOut::reap() {
     if (pid_ <= 0 || waitpid(pid_, nullptr, WNOHANG) != pid_) return;
     const bool quick = written_ < 48000 * 4 * 2;  // it quit within two seconds: try the next player
-    {
-        std::lock_guard<std::mutex> g(m_);
-        running_ = false;
-    }
-    cv_.notify_all();
-    if (fd_ >= 0) ::close(fd_);
-    if (thread_.joinable()) thread_.join();
-    fd_ = -1;
     pid_ = -1;
+    stop();
     if (quick) ++player_;
     retry_ = 0;
 }
 
 long AudioOut::buffered() const {
     std::lock_guard<std::mutex> g(m_);
-    return static_cast<long>((head_ + kRing - tail_) % kRing) / 2;
+    return held() + piped();
 }
 
 void AudioOut::hush(int ms) {
     hush_ = ms * 48L;
+    hushed_ = 0;
     level_.reset();
 }
 
@@ -188,11 +300,6 @@ void AudioOut::write(std::vector<float>& l, std::vector<float>& r, float gain, b
 }
 
 void AudioOut::write(std::vector<float>& l, std::vector<float>& r, float gain) {
-    // A copy of exactly what leaves for the speaker, for checking the sound on the device.
-    static std::FILE* dump = [] {
-        const char* path = std::getenv("SDR_AUDIO_DUMP");
-        return path ? std::fopen(path, "wb") : nullptr;
-    }();
     reap();
     if (pid_ <= 0) {
         if (retry_-- > 0 || !start()) {
@@ -203,39 +310,74 @@ void AudioOut::write(std::vector<float>& l, std::vector<float>& r, float gain) {
             return;
         }
     }
+    const long n = static_cast<long>(std::min(l.size(), r.size()));
+    if (!n) return;
     // Retuning steps the demodulator's output, which arrives as a crack however hard the
     // limiter works, so the sound is cut across the step and eased back afterwards.
-    if (hush_ > 0) {
-        const long n = std::min<long>(hush_, static_cast<long>(l.size()));
-        for (long i = 0; i < n; ++i) l[static_cast<size_t>(i)] = r[static_cast<size_t>(i)] = 0;
-        hush_ -= n;
+    const long quiet = std::min(hush_, n);
+    for (long i = 0; i < quiet; ++i, ++hushed_) {
+        const float k = hushed_ < 96 ? 1 - static_cast<float>(hushed_) / 96 : 0.f;  // sink, not step
+        l[static_cast<size_t>(i)] = last_l_ * k;
+        r[static_cast<size_t>(i)] = last_r_ * k;
+    }
+    if (quiet) {
+        hush_ -= quiet;
         if (hush_ == 0) opened_ = 0;  // the fade in takes it from here
     }
-    block_.resize(l.size() * 2);
     // Ease the first tenth of a second in, so starting the player is never heard as a thump.
-    for (size_t i = 0; i < l.size() && opened_ < 4800; ++i, ++opened_) {
+    for (long i = quiet; i < n && opened_ < 4800; ++i, ++opened_) {
         const float k = static_cast<float>(opened_) / 4800;
-        l[i] *= k;
-        r[i] *= k;
+        l[static_cast<size_t>(i)] *= k;
+        r[static_cast<size_t>(i)] *= k;
     }
-    for (size_t i = 0; i < l.size(); ++i) {
-        block_[2 * i] = static_cast<int16_t>(std::clamp(l[i] * gain, -1.f, 1.f) * 32000);
-        block_[2 * i + 1] = static_cast<int16_t>(std::clamp(r[i] * gain, -1.f, 1.f) * 32000);
+    if (quiet < n) {
+        last_l_ = l[static_cast<size_t>(n - 1)];
+        last_r_ = r[static_cast<size_t>(n - 1)];
     }
+    block_.clear();
+    auto add = [&](long from, long to) {
+        for (long i = from; i < to; ++i) {
+            block_.push_back(static_cast<int16_t>(std::clamp(l[static_cast<size_t>(i)] * gain, -1.f, 1.f) * 32000));
+            block_.push_back(static_cast<int16_t>(std::clamp(r[static_cast<size_t>(i)] * gain, -1.f, 1.f) * 32000));
+        }
+    };
     {
         std::lock_guard<std::mutex> g(m_);
-        size_t held = (head_ + kRing - tail_) % kRing;
+        const long total = held() + piped();
+        if (settled_) {
+            level_avg_ = static_cast<float>(kGoal);
+            settled_ = false;
+        }
+        // A retune takes the radio away for a moment, and that much is missing from the reserve.
+        // The sound is silent here anyway, so this is where to put it back unheard.
+        if (quiet && !filling_ && hushed_ >= 96 && total < kGoal - 240) {
+            add(0, quiet);
+            block_.insert(block_.end(), static_cast<size_t>(kGoal - total) * 2, 0);
+            add(quiet, n);
+            level_avg_ = static_cast<float>(kGoal);
+        } else {
+            add(0, n);
+        }
+        // Keep the reserve the same size. A fifth of a percent at the very most, which is far
+        // too little to hear as pitch; in normal use it is a few parts in a million.
+        if (!filling_) {
+            level_avg_ += 0.01f * (static_cast<float>(total) - level_avg_);
+            ratio_ = 1 + std::clamp((static_cast<double>(level_avg_) - kGoal) / 48000 * 0.05, -0.002, 0.002);
+        }
+        size_t have = static_cast<size_t>(held()) * 2;
         // Too far behind to catch up: throw the oldest away, so the sound stays with the radio.
-        if (held + block_.size() > kRing - 2) {
-            const size_t drop = std::min(held, std::max(kLate, held + block_.size() - (kRing - 2)));
+        if (have + block_.size() > kRing - 2) {
+            const size_t drop = std::min(have, std::max(kLate, have + block_.size() - (kRing - 2)));
             tail_ = (tail_ + drop) % kRing;
-            dropped_ += static_cast<long>(drop) / 2;
-            held -= drop;
-            // Fade in over five milliseconds, so the joint is not heard as a click.
-            for (size_t i = 0; i < 480 && i * 2 < held; ++i) {
+            if (!filling_) dropped_ += static_cast<long>(drop) / 2;
+            have -= drop;
+            // Fade in over ten milliseconds, so the joint is not heard as a click.
+            for (size_t i = 0; i < 480 && i * 2 < have; ++i) {
                 const float k = static_cast<float>(i) / 480;
-                ring_[(tail_ + 2 * i) % kRing] = static_cast<int16_t>(static_cast<float>(ring_[(tail_ + 2 * i) % kRing]) * k);
-                ring_[(tail_ + 2 * i + 1) % kRing] = static_cast<int16_t>(static_cast<float>(ring_[(tail_ + 2 * i + 1) % kRing]) * k);
+                for (size_t c = 0; c < 2; ++c) {
+                    int16_t& v = ring_[(tail_ + 2 * i + c) % kRing];
+                    v = static_cast<int16_t>(static_cast<float>(v) * k);
+                }
             }
         }
         for (int16_t v : block_) {
@@ -244,7 +386,6 @@ void AudioOut::write(std::vector<float>& l, std::vector<float>& r, float gain) {
         }
     }
     cv_.notify_one();
-    if (dump) std::fwrite(block_.data(), 2, block_.size(), dump), std::fflush(dump);
 }
 
 bool WavWriter::open(const std::string& path) {

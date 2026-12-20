@@ -48,10 +48,10 @@ struct Settings {
     int zoom{0};
     float ppm{0};
     bool peaks{false};
-    bool keep_scan{true};  // keep sweeping in the background
     bool level{true};      // even out how loud stations are
     double watch{0};       // dual watch: the second frequency, 0 for off
     Mode watch_mode{Mode::NFM};
+    bool skip_dmr{true};   // watching: leave out digital voice, which is only a buzz here
 };
 
 class Store {

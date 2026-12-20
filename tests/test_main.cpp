@@ -1,9 +1,17 @@
 // Tests for the radio code. Run with: ./build.sh test
 #include <chrono>
 #include <cmath>
-#include <random>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <poll.h>
+#include <random>
+#include <string>
+#include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
 
 #include "analysis.h"
 #include "bandplan.h"
@@ -428,7 +436,144 @@ void test_leveller() {
     }
 }
 
-int main() {
+// Stands in for pw-cat: takes 2048 frames every 42.7 ms, as PipeWire does, and when the pipe
+// cannot give that many it plays a hole of that length. Everything "played" goes into a file.
+static int fake_player() {
+    std::FILE* out = std::fopen(std::getenv("FAKE_PLAYER_OUT"), "wb");
+    fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+    wait_ms(300);  // starting up takes a while
+    auto next = std::chrono::steady_clock::now();
+    std::vector<char> have, buf(8192);
+    for (;;) {
+        ssize_t n;
+        while (have.size() < 8192 && (n = read(0, buf.data(), 8192 - have.size())) != 0) {
+            if (n < 0) break;
+            have.insert(have.end(), buf.begin(), buf.begin() + n);
+        }
+        if (n == 0) return std::fclose(out), 0;
+        const int32_t hole = have.size() < 8192;
+        std::vector<char> play(8192, 0);
+        if (!hole) play.swap(have), have.clear();
+        std::fwrite(&hole, 4, 1, out);
+        std::fwrite(play.data(), 1, 8192, out);
+        std::fflush(out);
+        std::this_thread::sleep_until(next += std::chrono::microseconds(42667));
+    }
+}
+
+// The sound must come back whole after the radio has been away, not with a hole in every third
+// of a second for ever after.
+static void test_playback(const char* self) {
+    char full[4096];
+    if (!realpath(self, full)) return;
+    mkdir("fake", 0700);
+    unlink("fake/pw-cat");
+    if (symlink(full, "fake/pw-cat")) return;
+    const std::string path = std::getenv("PATH");
+    setenv("PATH", ("fake:" + path).c_str(), 1);
+    setenv("FAKE_PLAYER_OUT", "fake/played.raw", 1);
+    long gaps_retune = 0, gaps_end = 0, reserve = 0;
+    double ratio = 1;
+    {
+        AudioOut a;
+        auto at = std::chrono::steady_clock::now();
+        double phase = 0;
+        auto feed = [&](double secs, double speed = 1) {
+            for (int i = 0; i < static_cast<int>(secs * 48000 / 655.36); ++i) {
+                std::vector<float> l(655), r;
+                for (float& v : l) v = 0.3f * static_cast<float>(std::sin(phase += 0.06));
+                r = l;
+                a.write(l, r, 1.f);
+                std::this_thread::sleep_until(at += std::chrono::nanoseconds(static_cast<long>(655 / 48000. * 1e9 / speed)));
+            }
+        };
+        auto away = [&](int ms) { std::this_thread::sleep_until(at += std::chrono::milliseconds(ms)); };
+        feed(1.5);
+        for (int i = 0; i < 14; ++i) {  // holding the tuning key down across several windows
+            a.hush(60);
+            away(45);
+            feed(0.09);
+        }
+        feed(2);
+        gaps_retune = a.gaps();
+        away(600);  // a long stall: silence once, then whole again
+        feed(2, 0.9995);
+        gaps_end = a.gaps();
+        reserve = a.buffered();
+        ratio = a.ratio();
+    }
+    setenv("PATH", path.c_str(), 1);
+    std::vector<int> holes;
+    std::vector<int16_t> pcm;
+    if (std::FILE* f = std::fopen("fake/played.raw", "rb")) {
+        int32_t hole;
+        std::vector<int16_t> b(4096);
+        while (std::fread(&hole, 4, 1, f) == 1 && std::fread(b.data(), 2, 4096, f) == 4096) {
+            holes.push_back(hole);
+            for (size_t i = 0; i < 4096; i += 2) pcm.push_back(b[i]);
+        }
+        std::fclose(f);
+    }
+    int count = 0;
+    for (int h : holes) count += h;
+    CHECK(holes.size() > 100 && count == 0, "the player never ran dry (%d holes in %zu cycles)", count, holes.size());
+    CHECK(gaps_retune == 0, "retuning 14 times left the reserve whole (%ld gaps)", gaps_retune);
+    CHECK(gaps_end == 1, "a stall of 0.6 s was heard once (%ld gaps)", gaps_end);
+    CHECK(std::labs(reserve - AudioOut::kGoal) < 3000, "the reserve is back to %ld ms", reserve / 48);
+    CHECK(std::fabs(ratio - 1) < 0.0021, "the speed is off by %.0f ppm at most", std::fabs(ratio - 1) * 1e6);
+    // The last second and a half is a plain tone: no jump anywhere in it. The tone moves by at
+    // most 0.06 of its height a sample, and its curve by 0.0036.
+    float worst = 0;
+    const size_t end = pcm.size() > 4096 ? pcm.size() - 4096 : 0;
+    for (size_t i = end > 60000 ? end - 60000 : 2; i < end; ++i) worst = std::max(worst, std::fabs(static_cast<float>(pcm[i] - 2 * pcm[i - 1] + pcm[i - 2])));
+    CHECK(end > 60000 && worst < 0.3f * 32000 * 0.0036f * 1.5f + 3, "the tone is unbroken afterwards (worst kink %.0f)", static_cast<double>(worst));
+}
+
+static std::vector<uint8_t> dmr_bursts(uint64_t sync, int count) {
+    std::mt19937 rng(11);
+    std::vector<uint8_t> bits;
+    for (int b = 0; b < count; ++b) {
+        for (int i = 0; i < 108; ++i) bits.push_back(rng() & 1);
+        bits_of(bits, sync, 48);
+        for (int i = 0; i < 132; ++i) bits.push_back(rng() & 1);
+    }
+    return bits;
+}
+
+static void test_dmr() {
+    auto heard = [](uint64_t sync) {
+        const std::vector<uint8_t> bits = dmr_bursts(sync, 12);
+        std::vector<float> hz;
+        for (size_t i = 0; i + 1 < bits.size(); i += 2) {
+            const float level = (bits[i] ? -1.f : 1.f) * (bits[i + 1] ? 1944.f : 648.f);
+            for (int k = 0; k < 10; ++k) hz.push_back(level);
+        }
+        DmrDecoder d;
+        for (size_t at = 0; at < hz.size(); at += 655) d.push({hz.begin() + static_cast<long>(at), hz.begin() + static_cast<long>(std::min(hz.size(), at + 655))});
+        return d.active();
+    };
+    CHECK(heard(0x755FD7DF75F7) && heard(0xDFF57D75DF5D), "DMR from a repeater is recognised");
+    CHECK(heard(0x7F7D5DD57DFD) && heard(0xD5D7F77FD757), "DMR from a hand radio is recognised");
+    CHECK(heard(0x5D577F7757FF) && heard(0x7DFFD5F55D5F), "DMR between two hand radios is recognised");
+    CHECK(!heard(0x123456789ABC), "other data is not taken for DMR");
+
+    DmrGate g;
+    const double dt = 0.01;
+    CHECK(!g.hold(164e6, false, true, dt), "speech on an unknown channel plays at once");
+    bool quiet = true;
+    for (int i = 0; i < 100; ++i) quiet &= g.hold(164e6, true, true, dt);
+    CHECK(quiet, "DMR is kept quiet");
+    CHECK(!g.hold(165e6, false, true, dt), "the other channel still plays");
+    CHECK(g.hold(164e6, false, true, dt), "the next call on the DMR channel starts in silence");
+    for (int i = 0; i < 120; ++i) quiet = g.hold(164e6, false, true, dt);
+    CHECK(!quiet, "ordinary speech there is let through after a second");
+}
+
+int main(int, char** argv) {
+    if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
+    std::signal(SIGPIPE, SIG_IGN);  // as the app does
+    test_playback(argv[0]);
+    test_dmr();
     test_fft();
     test_bandplan();
     test_store();
