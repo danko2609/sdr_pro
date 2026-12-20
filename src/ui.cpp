@@ -374,6 +374,7 @@ std::string Ui::station_label() const {
     const int i = store_.find_bookmark(set_.freq, 1.5e3);
     if (i >= 0) return store_.bookmarks[i].name;
     if (const KnownFreq* k = known_near(set_.freq, 1.5e3)) return k->name;
+    if (const std::string ch = airband_name(set_.freq); !ch.empty()) return "Airband ch " + ch;
     return band_at(set_.freq).name;
 }
 
@@ -557,6 +558,11 @@ void Ui::key(const KeyPress& k) {
     if (identifying_) return key_identify(k);
     const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
     if (view_ == View::About && (k.key == Key::Esc || k.key == Key::Backspace)) return go(View::Bands);
+    if (view_ == View::Messages && reading_ && (k.key == Key::Esc || k.key == Key::Backspace)) {
+        reading_ = false;
+        dirty_ = true;
+        return;
+    }
     if (view_ != View::Explore && (k.key == Key::Esc || k.key == Key::Backspace)) return go(View::Explore);
     if (k.key == Key::Char && ch == 'h' && view_ != View::Help) {
         help_page_ = 0;
@@ -722,6 +728,7 @@ void Ui::key_explore(const KeyPress& k) {
         case 'j':
             message_row_ = 0;
             unread_ = 0;
+            reading_ = false;
             go(View::Messages);
             break;
         case 'o': go(View::Options); break;
@@ -922,13 +929,20 @@ std::string Ui::option_value(int row) const {
 void Ui::key_messages(const KeyPress& k) {
     const int n = static_cast<int>(messages_.size());
     if (!n) return;
-    if (k.key == Key::Up) message_row_ = std::max(0, message_row_ - 1);
+    const bool i = k.key == Key::Char && (k.ch == 'i' || k.ch == 'I');
+    if (reading_ && (i || k.key == Key::Esc)) {
+        reading_ = false;
+        return;
+    }
+    if (i) reading_ = true;
+    else if (k.key == Key::Up) message_row_ = std::max(0, message_row_ - 1);
     else if (k.key == Key::Down) message_row_ = std::min(n - 1, message_row_ + 1);
     else if (k.key == Key::Enter) {
+        reading_ = false;
         const double f = messages_[message_row_].freq;
         go(View::Explore);
         tune(f, true);
-    } else if (k.key == Key::Char && (k.ch == 'c' || k.ch == 'C')) {
+    } else if (!reading_ && k.key == Key::Char && (k.ch == 'c' || k.ch == 'C')) {
         messages_.clear();
         message_row_ = 0;
         toast("Messages cleared", 1000);
@@ -971,7 +985,7 @@ void Ui::key_entry(const KeyPress& k) {
         if (was == Entry::Frequency) {
             double f = std::atof(text_.c_str());
             if (f > 1000) f /= 1000;  // typed in kHz
-            tune(f * 1e6, true);
+            tune(airband_from_name(f * 1e6), true);
         } else if (naming_ >= 0 && naming_ < static_cast<int>(store_.bookmarks.size())) {
             store_.bookmarks[naming_].name = trim(text_).empty() ? std::string(band_at(store_.bookmarks[naming_].freq).name) : trim(text_);
             toast(store_.save_bookmarks() ? "Bookmark saved" : "Couldn't save the bookmark");
@@ -1329,8 +1343,21 @@ void Ui::draw_messages(Canvas& c) {
     title(c, "Messages", messages_.empty() ? "nothing yet" : std::to_string(messages_.size()) + " decoded");
     if (messages_.empty()) {
         c.text(font_body, 10, 60, "Nothing decoded yet", kText);
-        c.paragraph(font_small, 10, 78, 300, 13, 4, "Tune to a frequency that carries readable data: 433.92 for weather sensors, 144.800 for APRS, 162.025 for ships, 169 for meters, pagers around 466, or a weather balloon near 403.", kDim);
+        c.paragraph(font_small, 10, 78, 300, 13, 4, "Tune to a frequency that carries readable data: 433.92 for weather sensors, 144.800 for APRS, 162.025 for ships, 131.725 in AM for aircraft text, pagers around 466, or a weather balloon near 403.", kDim);
         hints(c, "Esc Back");
+        return;
+    }
+    if (reading_ && message_row_ < static_cast<int>(messages_.size())) {
+        // The whole of one message: aircraft text runs far longer than a row.
+        const Message& m = messages_[static_cast<size_t>(message_row_)];
+        int x = c.text(font_body, 8, 24, Canvas::fit(font_body, m.from.empty() ? m.kind : m.from, 200), kAmber) + 8;
+        c.text(font_small, x, 26, m.kind, kDim);
+        char when[16];
+        const std::time_t t = m.time;
+        std::strftime(when, sizeof when, "%H:%M", std::localtime(&t));
+        c.text_right(font_small, 312, 26, fmt("%.4f", m.freq / 1e6) + "  " + when, kDim);
+        c.paragraph(font_small, 8, 42, 304, 13, 8, m.text, kText);
+        hints(c, I_ENTER " Tune there|I Back to the list|Esc Back");
         return;
     }
     constexpr int rows = 4, row_h = 33;
@@ -1347,7 +1374,7 @@ void Ui::draw_messages(Canvas& c) {
         c.text_right(font_small, 312, y + 2, fmt("%.4f", m.freq / 1e6) + "  " + when, kDim);
         c.paragraph(font_small, 8, y + 15, 304, 13, 1, m.text, kText);
     }
-    hints(c, I_UP I_DOWN " Pick|" I_ENTER " Tune there|C Clear|Esc Back");
+    hints(c, I_UP I_DOWN " Pick|I Read|" I_ENTER " Tune|C Clear|Esc Back");
 }
 
 void Ui::draw_discover(Canvas& c) {
@@ -1510,7 +1537,7 @@ void Ui::draw_help(Canvas& c) {
         {{"J", "Messages decoded from data"}, {"Y", "See the data itself"}, {"U U", "Dual watch on and off"}, {"U", "Move between the two"}, {"G", "Try the next likely partner"}, {"I", "About a band, or a channel"},
          {"M", "In Discover: watch for traffic"}, {"Esc", "Hold it to close the app"}, {"T", "Waterfall colours"}},
         {{"433.92", "Weather sensors and remotes"}, {"144.800", "Amateur positions (APRS)"}, {"162.025", "Ships (AIS)"}, {"403", "Weather balloons"}, {"466", "Pagers with text"},
-         {"118-137", "Aircraft, in AM"}, {"156.800", "Marine channel 16"}, {"145.800", "The space station"}, {"868.1", "LoRa gadgets"}},
+         {"118-137", "Aircraft, in AM"}, {"156.800", "Marine channel 16"}, {"145.800", "The space station"}, {"131.725", "Aircraft text (ACARS)"}},
         {{"Blue", "Mark above a signal found"}, {"Green", "Mark below: your bookmark"}, {"Amber", "The slice you hear"}, {"NEW", "Never heard before here"}, {"75%", "How often sweeps found it"},
          {"VOICE", "Someone is talking"}, {"MUSIC", "Music is playing"}, {"CODED", "Digital, readable with a decoder"}, {"ENCRYPTED", "Needs a key: nobody can listen"}},
     };

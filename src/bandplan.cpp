@@ -3,6 +3,7 @@
 #include "source.h"
 
 #include <cmath>
+#include <cstdio>
 
 // Frequencies follow the European common allocations (CEPT/ERC Report 25). Countries differ in details.
 const std::vector<Band>& bands() {
@@ -18,8 +19,8 @@ const std::vector<Band>& bands() {
          "Each television channel is 8 MHz wide, which is four times more than this receiver can see at once, so you only ever catch a slice. It looks like a rectangular raised floor with sharp edges. The content is digital video, free to receive but far beyond what this app can decode."},
 
         {"Airband voice", "Aviation", 117.975e6, 137e6, Mode::AM, 25e3 / 3, 8e3, 25e3 / 3, false,
-         "Pilots and air traffic control, in AM. Short calls; keep scanning. 121.5 is the emergency channel.",
-         "Aviation still uses AM, deliberately: when two pilots talk at once you hear both, instead of one blocking the other, which is a safety feature. Calls are short, so sit on a frequency and wait. Channels are spaced 8.33 kHz apart these days, which is why the tuning step here looks like an odd number."},
+         "Pilots and air traffic control, in AM. 121.5 is the emergency channel; 131.725 carries aircraft text (ACARS).",
+         "Aviation still uses AM, deliberately: when two pilots talk at once you hear both, instead of one blocking the other, which is a safety feature. Calls are short, so sit on a frequency and wait. Channels are spaced 8.33 kHz apart these days, which is why the tuning step here looks like an odd number. Charts name them on a 5 kHz grid, so 118.010 really means 118.0083: type the name as printed and the app tunes the right frequency. On 131.525, 131.725 and 131.825 aircraft also send short text messages (ACARS), which sound like a rasping chirp; the app reads them into Messages."},
         {"Air navigation", "Aviation", 108e6, 117.975e6, Mode::AM, 50e3, 25e3, 50e3, false,
          "VOR and ILS beacons. Steady carriers near airports with a Morse identifier.",
          "These are navigation beacons, not voices. A VOR sends a steady carrier with a Morse identifier of two or three letters repeating every few seconds, which tells a pilot which beacon they have found. Tune one in AM and listen for the letters; the app will read them out for you."},
@@ -116,10 +117,40 @@ double paired_freq(double hz) {
     return pair >= Source::kMin && pair <= Source::kMax ? pair : 0;
 }
 
+namespace {
+bool in_airband(double hz) { return hz >= 117.975e6 && hz <= 137e6; }
+}  // namespace
+
+double airband_from_name(double hz) {
+    if (!in_airband(hz)) return hz;
+    const long khz = std::lround(hz / 1e3);
+    if (std::fabs(hz - static_cast<double>(khz) * 1e3) > 1) return hz;  // typed more exactly than a name
+    switch (khz % 25) {
+    case 5: return static_cast<double>(khz - 5) * 1e3;
+    case 10: return static_cast<double>(khz - 10) * 1e3 + 25e3 / 3;
+    case 15: return static_cast<double>(khz - 15) * 1e3 + 50e3 / 3;
+    default: return hz;
+    }
+}
+
+std::string airband_name(double hz) {
+    if (!in_airband(hz)) return "";
+    const double base = std::floor((hz + 200) / 25e3) * 25e3, off = hz - base;
+    int name = 0;
+    if (std::fabs(off - 25e3 / 3) < 200) name = 10;
+    else if (std::fabs(off - 50e3 / 3) < 200) name = 15;
+    else return "";
+    char b[16];
+    std::snprintf(b, sizeof b, "%.3f", (base + name * 1e3) / 1e6);
+    return b;
+}
+
 const std::vector<KnownFreq>& known_freqs() {
     static const std::vector<KnownFreq> k = [] {
         std::vector<KnownFreq> v = {
             {121.5e6, "Air emergency", Mode::AM},       {123.1e6, "Air search and rescue", Mode::AM},
+            {131.525e6, "Aircraft text (ACARS)", Mode::AM}, {131.725e6, "Aircraft text (ACARS)", Mode::AM},
+            {131.825e6, "Aircraft text (ACARS)", Mode::AM}, {136.975e6, "Aircraft data (VDL2)", Mode::AM},
             {243.0e6, "Military emergency", Mode::AM},  {137.1e6, "Meteor-M satellite", Mode::NFM},
             {137.9e6, "Meteor-M satellite", Mode::NFM}, {144.3e6, "2 m SSB calling", Mode::USB},
             {144.8e6, "APRS position data", Mode::NFM}, {145.5e6, "2 m FM calling", Mode::NFM},

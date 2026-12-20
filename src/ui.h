@@ -130,6 +130,7 @@ private:
 
     std::vector<Message> messages_;
     int message_row_{0}, unread_{0};
+    bool reading_{false};  // one message shown whole
 
     int band_row_{0}, band_top_{0};
     int saved_row_{0}, saved_top_{0};

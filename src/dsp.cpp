@@ -173,7 +173,10 @@ void Demodulator::set(Mode mode, int width) {
         const float pitch = mode == Mode::CW ? 700.f : centre;
         bfo_in_.set(-centre / kInRate);
         bfo_out_.set(pitch / kAudioRate);
-        audio_l_.init(lowpass(101, (mode == Mode::CW ? bw / 2 : std::min(bw / 2, 4000.f)) / kAudioRate), 1);
+        // Airband radios send speech between about 300 and 2500 Hz, so AM stops at 3.4 kHz:
+        // what lies above is only hiss.
+        const float top = mode == Mode::CW ? bw / 2 : std::min(bw / 2, mode == Mode::AM ? 3400.f : 4000.f);
+        audio_l_.init(lowpass(101, top / kAudioRate), 1);
         rds_lp_.init(lowpass(121, std::max(60.f, bw / 2) / kAudioRate), 1);  // channel filter for SSB and CW
     }
     reset();
@@ -233,7 +236,11 @@ void Demodulator::run(const cf* in, size_t n, std::vector<float>& l, std::vector
         for (const cf& x : iq_) {
             const float a = std::abs(x);
             dc_ += 0.0015f * (a - dc_);
-            sum_.push_back(0.8f * (a - dc_) / std::max(dc_, 1e-6f));
+            const float v = 0.8f * (a - dc_) / std::max(dc_, 1e-6f);
+            // High-pass at about 250 Hz: the rumble and hum under the voice carry no words.
+            hp_y_ = 0.968f * (hp_y_ + v - hp_x_);
+            hp_x_ = v;
+            sum_.push_back(hp_y_);
         }
         audio_l_.run(sum_.data(), sum_.size(), l);
     } else {

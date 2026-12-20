@@ -108,6 +108,30 @@ private:
     std::vector<uint8_t> frame_;
 };
 
+// ACARS: short text between aircraft and the ground, 2400 baud MSK sent as 1200 and 2400 Hz
+// tones in AM. Takes AM audio at 48 kHz.
+class AcarsDecoder {
+public:
+    void push(const std::vector<float>& audio, std::vector<Report>& out);
+    // One block from the mode character to the closing ETX or ETB, parity bits still on.
+    static bool parse(const uint8_t* block, size_t n, Report& out);
+    // Puts right up to two bytes that fail their parity, using the checksum. False when it can't.
+    static bool repair(std::vector<uint8_t>& block, const uint8_t crc[2]);
+
+private:
+    void bit(int b, std::vector<Report>& out);
+    void byte(uint8_t c, std::vector<Report>& out);
+    enum class State { Hunt, Sync, Start, Text, Check1, Check2 };
+    float ring_[21]{}, score_[20]{};
+    int at_{0}, pick_{0}, bits_{0};
+    bool flip_{false};
+    uint8_t shift_{0}, check_[2]{};
+    State state_{State::Hunt};
+    std::vector<uint8_t> block_;
+    std::string last_;
+    long n_{0}, last_at_{0};
+};
+
 // Vaisala RS41 weather balloons, 4800 baud. Takes FM discriminator samples at 48 kHz.
 class BalloonDecoder {
 public:
@@ -224,9 +248,10 @@ class Decoders {
 public:
     void select(double freq, Mode mode);
     void push(const cf* iq, size_t n, const std::vector<float>& fm, const std::vector<float>& audio, std::vector<Message>& out);
-    bool waiting() const { return aprs_on_ || sensor_on_ || balloon_on_ || ais_on_; }  // listening for short bursts
+    bool waiting() const { return aprs_on_ || sensor_on_ || balloon_on_ || ais_on_ || acars_channel(); }  // listening for short bursts
     std::string status() const;
     static bool dmr_here(double freq, Mode mode);  // a frequency where DMR is used
+    static bool acars_here(double freq, Mode mode);  // aircraft data may be heard here
     bool dmr_active() const { return dmr_on_ && dmr_.active(); }
     bool dmr() const { return dmr_on_ && !dmr_.status().empty(); }
     std::vector<std::string> detail() const { return dmr_on_ ? dmr_.detail() : std::vector<std::string>{}; }
@@ -237,12 +262,15 @@ public:
     bool take_voice(float* out, size_t n) { return voice_.take(out, n); }
 
 private:
+    bool acars_channel() const;  // tuned to one of the usual ACARS channels
     double freq_{0};
     Mode mode_{Mode::WFM};
+    bool acars_on_{false};
     bool aprs_on_{false}, sensor_on_{false}, balloon_on_{false}, dmr_on_{false}, morse_on_{false}, pager_on_{false}, ais_on_{false}, dcs_on_{false};
     AprsDecoder aprs_;
     PagerDecoder pager_;
     AisDecoder ais_;
+    AcarsDecoder acars_;
     SensorDecoder sensor_;
     BalloonDecoder balloon_;
     DmrDecoder dmr_;
