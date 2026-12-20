@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "dmr_voice.h"
 #include "dsp.h"
 
 struct Message {
@@ -119,8 +120,8 @@ private:
 };
 
 // Finds DMR bursts: colour code and what the channel is doing.
-// What a DMR channel says about itself in the clear. None of this is the voice, which is
-// encoded with a patented codec, and none of it is the content of an encrypted call.
+// What a DMR channel says about itself in the clear. None of this is the content of an
+// encrypted call.
 struct DmrCall {
     bool valid{false};
     bool group{true};       // a talkgroup call rather than one person to another
@@ -136,19 +137,49 @@ struct DmrCall {
 class DmrDecoder {
 public:
     void push(const std::vector<float>& hz);
-    void reset() { *this = DmrDecoder{}; }
+    void reset() {
+        const bool v = voice_on_;
+        *this = DmrDecoder{};
+        voice_on_ = v;
+    }
     std::string status() const;  // empty when there is no DMR
     bool active() const;         // DMR is on the air right now
     const DmrCall& call() const { return call_; }
     std::vector<std::string> detail() const;  // every field, for the identify card
 
+    // Voice: keep the payload of each voice burst of one time slot, in order, for DmrVoice.
+    struct VoiceBurst {
+        uint8_t dibits[108];
+        bool fresh;  // the first of a new call or slot
+    };
+    void set_voice(bool on) { voice_on_ = on; }
+    bool voice_on() const { return voice_on_; }
+    void take_voice(std::vector<VoiceBurst>& out);
+    bool encrypted_now() const;  // the call being heard is marked as encrypted
+    long calls() const { return calls_; }  // counts each new call heard
+    static std::string who(uint32_t radio, bool full);  // callsign and name, or the number
+
 private:
     void burst(const uint8_t* dibits, int type);
+    struct Slot {
+        long next{0}, last{-1000000};  // where the next burst of this slot starts, and the last
+        int left{0};                    // bursts still to come in this superframe
+        float m{0}, level{1};
+    };
+    int slot_for(long when);
+    void voice_burst(int slot, long at);  // at: where its middle 24 symbols start
+    void catch_up(long upto);
     std::vector<float> buf_;
     long n_{0}, sync_at_{-1000000}, voice_at_{-1000000}, data_at_{-1000000}, call_at_{-1000000};
     int syncs_{0}, type_{-1};
     int colours_[16]{};
     DmrCall call_, pending_;
+    bool voice_on_{false};
+    long calls_{0};
+    Slot slots_[2];
+    int owner_{-1};
+    bool fresh_{true};
+    std::vector<VoiceBurst> voice_;
 };
 
 // Morse from 48 kHz audio: beacon identifiers and amateur CW.
@@ -200,6 +231,10 @@ public:
     bool dmr() const { return dmr_on_ && !dmr_.status().empty(); }
     std::vector<std::string> detail() const { return dmr_on_ ? dmr_.detail() : std::vector<std::string>{}; }
     int dcs() const { return dcs_on_ ? dcs_.code() : -1; }  // digital squelch code, -1 for none
+    // DMR speech, from any call that is not encrypted.
+    bool voice_here() const { return dmr_on_ && dmr_.voice_on(); }
+    bool voice_playing() const { return voice_here() && voice_.playing(); }
+    bool take_voice(float* out, size_t n) { return voice_.take(out, n); }
 
 private:
     double freq_{0};
@@ -211,6 +246,9 @@ private:
     SensorDecoder sensor_;
     BalloonDecoder balloon_;
     DmrDecoder dmr_;
+    DmrVoice voice_;
+    std::vector<DmrDecoder::VoiceBurst> bursts_;
+    long calls_seen_{0};
     MorseDecoder morse_;
     DcsDecoder dcs_;
 };
