@@ -20,6 +20,10 @@ constexpr double kRate = Source::kRate;
 constexpr double kUsable = 2.0e6;  // the filter edges outside this are too weak
 constexpr float kBase = 240000.f;
 
+// Modes that carry one voice. Radio stations are music as often as not, and Morse is a steady
+// tone, which is exactly what the cleaner takes out.
+bool voice_mode(Mode m) { return m == Mode::NFM || m == Mode::AM || m == Mode::USB || m == Mode::LSB; }
+
 float db(float x) { return 10 * std::log10(x + 1e-20f); }
 }  // namespace
 
@@ -91,6 +95,7 @@ Engine::Engine(Opener opener, bool audio) : opener_(std::move(opener)), audio_on
     win_wide_ = hann(kWide);
     win_narrow_ = hann(kNarrow);
     win_scan_ = hann(4096);
+    play_taps_ = lowpass(48, 6500.f / 48000);
     snap_.status = "Starting the receiver";
     thread_ = std::thread([this] { loop(); });
 }
@@ -227,7 +232,108 @@ bool Engine::calibration(Calibration& out) {
     return true;
 }
 
+void Engine::log_to(ClipLog* log) {
+    std::lock_guard<std::mutex> g(m_);
+    clips_ = log;
+}
+
+void Engine::play(long id, std::vector<int16_t> pcm) {
+    std::lock_guard<std::mutex> g(m_);
+    snap_.playing = pcm.empty() ? 0 : id;
+    snap_.play_at = 0;
+    snap_.play_length = static_cast<float>(pcm.size()) / ClipLog::kRate;
+    play_id_ = snap_.playing;
+    play_pcm_ = std::move(pcm);
+    ++play_serial_;
+}
+
+void Engine::stop_playing() { play(0, {}); }
+
 // ---------------------------------------------------------------- engine thread
+
+// The log only ever gets the plain sound: it is cleaned when it is played, at whatever setting
+// is wanted then.
+// speech: what plain_ holds is decoded DMR, so it is worth keeping.
+void Engine::keep_clips(const Tuning& t, double hear, bool together, bool speech) {
+    ClipLog* log;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        log = clips_;
+    }
+    if (!log) return;
+    if (!t.log) {
+        log->end(0);
+        log->end(1);
+        return;
+    }
+    ClipLog::Channel c;
+    c.freq = hear;
+    c.mode = mode_;
+    c.signal = signal_ || speech;
+    c.skip = (decoders_.dmr_active() && !speech) || t.meteor;
+    c.snr = snap_.snr;
+    c.tone = demod_.ctcss();
+    c.dcs = decoders_.dcs();
+    c.tag = speech ? Tag::Voice : sound_.now();
+    log->feed(0, c, plain_);
+    if (!together) return log->end(1);
+    c = {};
+    c.freq = t.watch;
+    c.mode = t.watch_mode;
+    c.signal = signal_b_;
+    c.skip = dmr_b_.active();
+    c.snr = watch_snr_;
+    c.tone = demod_b_.ctcss();
+    log->feed(1, c, left_b_);
+}
+
+bool Engine::play_block(size_t n) {
+    {
+        std::lock_guard<std::mutex> g(m_);
+        if (play_serial_ != pcm_serial_) {
+            pcm_serial_ = play_serial_;
+            pcm_ = std::move(play_pcm_);
+            play_pcm_.clear();
+            pcm_at_ = 0;
+            audio_.hush(30);  // from one sound to another without a click
+            cleaner_.reset();
+        }
+        if (pcm_.empty()) return false;
+        snap_.play_at = static_cast<float>(pcm_at_) / 48000;
+    }
+    left_.resize(n);
+    const size_t taps = play_taps_.size();
+    for (size_t i = 0; i < n; ++i) {  // three times the rate: each output takes every third tap
+        const size_t at = pcm_at_ + i, whole = at / 3;
+        float v = 0;
+        for (size_t k = at % 3, b = 0; k < taps && b <= whole; k += 3, ++b)
+            if (whole - b < pcm_.size()) v += play_taps_[k] * pcm_[whole - b];
+        left_[i] = v * (3.f / 32000);
+    }
+    right_ = left_;
+    pcm_at_ += n;
+    // A little silence at the end, for the cleaner to empty itself.
+    if (pcm_at_ > pcm_.size() * 3 + 4800) {
+        pcm_.clear();
+        audio_.hush(30);
+        std::lock_guard<std::mutex> g(m_);
+        if (play_serial_ == pcm_serial_) snap_.playing = 0;
+    }
+    return true;
+}
+
+// Without a receiver the log can still be played. The sound card sets the pace.
+void Engine::play_alone(const Tuning& t) {
+    constexpr size_t kPiece = 480;
+    if (!audio_on_) return;
+    while (!quit_ && audio_.buffered() < AudioOut::kGoal) {
+        if (!play_block(kPiece)) return;
+        cleaner_.run(left_, t.clean);
+        right_ = left_;
+        audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level, cleaner_.speech());
+        if (!audio_.working()) return;
+    }
+}
 
 void Engine::loop() {
     while (!quit_) {
@@ -243,7 +349,15 @@ void Engine::loop() {
             centre_ = 0;
             serial_seen_ = -1;
             if (!src_) {
-                for (int i = 0; i < 10 && !quit_; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                for (int i = 0; i < 100 && !quit_; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    Tuning t;
+                    {
+                        std::lock_guard<std::mutex> g(m_);
+                        t = want_;
+                    }
+                    play_alone(t);
+                }
                 continue;
             }
         }
@@ -253,6 +367,10 @@ void Engine::loop() {
             calibrate = calib_wanted_;
         }
         if (calibrate) {
+            {
+                std::lock_guard<std::mutex> g(m_);
+                if (clips_) clips_->end(0), clips_->end(1);
+            }
             calibrate_now();
             continue;
         }
@@ -269,7 +387,13 @@ void Engine::loop() {
                 if (job == Job::Listen) centre_ = 0;
             }
         }
-        if (job != Job::Listen) wav_.close(), wav_path_.clear();
+        if (job != Job::Listen) {
+            wav_.close();
+            wav_path_.clear();
+            stop_playing();
+            std::lock_guard<std::mutex> g(m_);
+            if (clips_) clips_->end(0), clips_->end(1);
+        }
         switch (job) {
             case Job::Listen: listen(); break;
             case Job::Scan: scan_step(); break;
@@ -364,7 +488,13 @@ void Engine::receive_b(double freq, bool look_for_dmr) {
         ++narrow_count_b_;
     }
     narrow_buf_b_.erase(narrow_buf_b_.begin(), narrow_buf_b_.begin() + static_cast<long>(at));
-    demod_b_.run(base_b_.data(), base_b_.size(), left_b_, right_b_);
+    const std::vector<cf>* channel = &base_b_;
+    if (blank_b_) {
+        unclicked_b_ = base_b_;
+        blanker_b_.run(unclicked_b_.data(), unclicked_b_.size());
+        channel = &unclicked_b_;
+    }
+    demod_b_.run(channel->data(), channel->size(), left_b_, right_b_);
     if (freq != dmr_b_freq_) dmr_b_.reset(), dmr_b_freq_ = freq;
     if (look_for_dmr) dmr_b_.push(demod_b_.discriminator());
 }
@@ -392,7 +522,8 @@ void Engine::listen() {
     Mode hear_mode = t.mode;
     if (watch && !together) {
         const double now = seconds();
-        const bool quiet = !snap_.open || (t.skip_dmr && snap_.dmr > 0 && snap_.dmr == last_freq_);  // DMR kept quiet is no reason to stay
+        // While a clip plays the receiver stays put: each change of frequency would cut into it.
+        const bool quiet = pcm_.empty() && snap_.playing == 0 && (!snap_.open || (t.skip_dmr && snap_.dmr > 0 && snap_.dmr == last_freq_));  // DMR kept quiet is no reason to stay
         if (watch_at_ == 0) watch_at_ = now;
         if (quiet && now - watch_at_ > 0.5) {
             watch_side_ = !watch_side_;
@@ -437,6 +568,10 @@ void Engine::listen() {
         demod_.reset();
         demod_b_.reset();
         sound_.reset();
+        cleaner_.reset();
+        blanker_.reset();
+        blanker_b_.reset();
+        signal_ = signal_b_ = false;
         collecting_ = false;
     }
     if (hear_mode != mode_ || t.width != width_) {
@@ -448,10 +583,12 @@ void Engine::listen() {
         audio_.hush(50);  // a step within the window cracks just the same
         demod_.reset();
         sound_.reset();
+        cleaner_.reset();
+        blanker_.reset();
         narrow_buf_.clear();
         collecting_ = false;
     }
-    if (hear != last_freq_) hang_ = 0;
+    if (hear != last_freq_) hang_ = 0, signal_ = false;
     last_freq_ = hear;
     if (together && watch_mode_b_ != t.watch_mode) {
         watch_mode_b_ = t.watch_mode;
@@ -474,6 +611,7 @@ void Engine::listen() {
         });
     // The second frequency, when both fit in one window: its own mixer, filter and demodulator.
     const bool may = together && t.skip_dmr && Decoders::dmr_here(t.watch, t.watch_mode);
+    blank_b_ = t.clean > 0 && voice_mode(t.watch_mode);
     if (together) watch_help_.run([this, may, at_b = t.watch] { receive_b(at_b, may); });
 
     shifted_ = block_;
@@ -521,7 +659,13 @@ void Engine::listen() {
         }
     }
 
-    demod_.run(base_.data(), base_.size(), left_, right_);
+    const std::vector<cf>* channel = &base_;
+    if (t.clean > 0 && voice_mode(mode_) && !decoders_.dmr_active()) {
+        unclicked_ = base_;  // the decoders get the signal as it came
+        blanker_.run(unclicked_.data(), unclicked_.size());
+        channel = &unclicked_;
+    }
+    demod_.run(channel->data(), channel->size(), left_, right_);
     if (t.meteor) meteor_.push(base_.data(), base_.size());
 
     decoders_.select(hear, mode_);
@@ -531,6 +675,7 @@ void Engine::listen() {
     else if (snap_.snr < 4) sound_.reset();
     const double took = static_cast<double>(block_.size()) / kRate;
     hushed_ = t.skip_dmr && gate_.hold(hear, decoders_.dmr_active(), snap_.snr > 7, took);
+    if (t.log) plain_ = left_;
     // A satellite's data is only a hiss to the ear.
     const float target = (hang_ > 0 || t.squelch == 0) && !hushed_ && !t.meteor ? (together ? 0.75f : 1.f) : 0.f;
     for (size_t i = 0; i < left_.size(); ++i) {
@@ -539,15 +684,19 @@ void Engine::listen() {
         right_[i] *= squelch_gain_;
     }
 
+    bool dmr_speech = false;
     // DMR speech takes the place of the buzz the demodulator makes of it.
     if (decoders_.voice_here() && (decoders_.dmr_active() || decoders_.voice_playing())) {
         decoders_.take_voice(left_.data(), left_.size());
         right_ = left_;
         hushed_ = false;
+        dmr_speech = true;
+        if (t.log) plain_ = left_;
     }
 
     const bool watch_open = together && hang_b_ > 0;
     watch_help_.wait();
+    keep_clips(t, hear, together, dmr_speech);
     if (together) {
         hushed_b_ = may && gate_b_.hold(t.watch, dmr_b_.active(), watch_open, took);
         // Both voices come through together, each a little quieter so the pair does not clip.
@@ -568,10 +717,31 @@ void Engine::listen() {
     watch_ = watch;
     watch_together_ = together;
     watch_open_ = watch_open;
-    if (wav_.active()) wav_.write(left_, right_);
-    if (t.hunt == 1) hunt_tone(left_, right_, snap_.snr);
+    bool worth = (snap_.open && snap_.snr > 8 && !hushed_) || (watch_open && !hushed_b_);
+    if (t.hunt == 1) worth = true;
+    // A clip from the log takes the place of the radio, after a recording has had its share.
+    const size_t n_out = left_.size();
+    const bool clip = snap_.playing != 0 || !pcm_.empty();
+    if (clip && wav_.active()) wav_.write(left_, right_);
+    if (play_block(n_out)) {
+        cleaner_.run(left_, t.clean);
+        right_ = left_;
+        worth = cleaner_.speech();
+    } else {
+        // One voice, the same on both sides. Music is left nearly alone, and a voice close to the
+        // noise, or one put together by the DMR decoder, keeps some of it, because the network may take the two for one another.
+        const bool may_clean = voice_mode(mode_) && (!together || voice_mode(t.watch_mode)) && t.hunt == 0 && !t.meteor;
+        const float weak = mode_ == Mode::NFM ? 8.f : 12.f;
+        const float keep = sound_.now() == Tag::Music ? 0.7f : std::max(snap_.snr, together ? watch_snr_ : -99.f) < weak || dmr_speech ? 0.35f : 0.f;
+        cleaner_.run(left_, may_clean ? t.clean : 0, keep);
+        if (cleaner_.active() && voice_mode(mode_)) right_ = left_;
+        // In the pauses between words nothing is left to bring up but the last of the noise.
+        if (t.hunt == 0) worth = worth && cleaner_.speech();
+        if (!clip && wav_.active()) wav_.write(left_, right_);
+        if (t.hunt == 1) hunt_tone(left_, right_, snap_.snr);
+    }
     // The finder's beeps keep one loudness: their pitch and pace carry the news, not the levelling.
-    if (audio_on_) audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level && t.hunt != 1, (snap_.open && snap_.snr > 8 && !hushed_) || (watch_open && !hushed_b_) || t.hunt == 1);
+    if (audio_on_) audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level && t.hunt != 1, worth);
 
     wide_help_.wait();
     log_worst_ = std::max(log_worst_, seconds() - began);
@@ -655,12 +825,15 @@ void Engine::publish_spectrum() {
     }
     if (snr >= kSquelchDb[t.squelch]) hang_ = 10;
     else if (hang_ > 0) --hang_;
+    // For the log the squelch may be off, so it has a threshold of its own.
+    signal_ = snr >= std::max(7.f, kSquelchDb[t.squelch]);
     if (watch_together_) {
         // Judged by the strength of the signal, like the first one. An empty FM channel is
         // loud noise, so the loudness of the sound says nothing.
         watch_snr_ = snr_at(t.watch, t.watch_mode, 1);
         if (watch_snr_ >= (t.squelch == 0 ? 7.f : kSquelchDb[t.squelch])) hang_b_ = 10;
         else if (hang_b_ > 0) --hang_b_;
+        signal_b_ = watch_snr_ >= std::max(7.f, kSquelchDb[t.squelch]);
     }
 
     std::vector<Detection> found;
@@ -722,6 +895,8 @@ void Engine::publish_spectrum() {
     }
     snap_.freq_error = demod_.freq_error();
     snap_.clipping = clipping_;
+    snap_.cleaning = cleaner_.active();
+    snap_.whistles = cleaner_.whistles();
     snap_.lost = src_->lost();
     snap_.rec_seconds = wav_.active() ? wav_.seconds() : -1;
     if (refresh) snap_.signals = std::move(found), snap_.comb = comb;

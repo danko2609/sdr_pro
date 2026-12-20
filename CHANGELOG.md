@@ -19,6 +19,15 @@
   when the pass ends. It needs a 137 MHz antenna outdoors.
 - Busy hours: B on a bookmark, a found signal or a history entry shows when that channel is on
   the air across the day. Sweeps, Discover's watch, the scan and listening fill it in as they go.
+- Voice cleaner. Hiss, clicks and steady whistles are taken out of narrow FM, AM and SSB voices,
+  by a small neural network (RNNoise) after narrow notches that find the whistles by themselves.
+  C steps through off, light, medium and strong while you listen. It starts at medium; music and
+  very weak voices are treated more gently. Radio stations and Morse are never touched.
+- Transmission log. Each time someone talks on narrow FM, AM or SSB, or in DMR speech, it is
+  kept with the time, frequency and tone. X opens the list: Enter plays, A plays everything new
+  in the order it was said, T tunes there, D deletes. It works while listening, in both halves of a
+  dual watch and in Discover's watch. Playing one back does not stop new ones being kept. It holds
+  300 transmissions or about 100 minutes, then the oldest go. Options turns it off.
 
 ## 0.4.1
 

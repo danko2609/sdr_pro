@@ -107,13 +107,14 @@ void meter(Canvas& c, int x, int y, int w, int h, float snr) {  // 0..40 dB
 const char* kSortNames[] = {"strongest first", "by frequency", "new first", "busiest first"};
 const char* kSquelchNames[] = {"Off", "1", "2", "3", "4", "5"};
 const char* kWidthNames[] = {"Narrow", "Normal", "Wide"};
-constexpr int kOptions = 13;
+const char* kCleanNames[] = {"Off", "Light", "Medium", "Strong"};
+constexpr int kOptions = 15;
 // Rows of Options that do something when Enter is pressed, rather than hold a value.
 bool action_row(int row) { return row == 11 || row == 12; }
 
 }  // namespace
 
-Ui::Ui(Engine& e, Store& s) : eng_(e), store_(s), set_(s.settings) {
+Ui::Ui(Engine& e, Store& s, ClipLog& l) : eng_(e), store_(s), log_(l), set_(s.settings) {
     // Pick up the last sweep, so Discover opens with what was already found.
     if (!store_.scan.hits.empty()) {
         std::vector<ScanHit> hits;
@@ -166,6 +167,8 @@ void Ui::apply() {
     t.squelch = monitor_ || scanner_ ? std::max(set_.squelch, 2) : set_.squelch;
     t.ppm = set_.ppm;
     t.level = set_.level;
+    t.clean = set_.clean;
+    t.log = set_.clips;
     t.watch = set_.watch;
     t.watch_mode = set_.watch_mode;
     t.skip_dmr = set_.skip_dmr && (dual() || monitor_ || scanner_);
@@ -194,6 +197,7 @@ void Ui::go(View v) {
         save_scan();
         eng_.stop_scan();  // one tuner: it either sweeps or plays, never both
     }
+    if (view_ == View::Log && v != View::Log) stop_clip();
     if (view_ == View::Sky && v != View::Sky) sky_leave();
     const bool hunt = view_ == View::Hunt || v == View::Hunt;
     view_ = v;
@@ -468,6 +472,24 @@ bool Ui::update() {
         if (view_ != View::Messages) toast(m.kind + ": " + m.from, 2200);
         dirty_ = true;
     }
+    if (log_.version() != clips_version_) {
+        clips_version_ = log_.version();
+        clips_ = log_.list();
+        clips_new_ = static_cast<int>(std::count_if(clips_.begin(), clips_.end(), [](const Clip& c) { return !c.heard; }));
+        dirty_ = true;
+    }
+    if (clip_playing_ && snap_.playing != clip_playing_) {  // played to the end
+        clip_playing_ = 0;
+        dirty_ = true;
+        if (clips_all_) {  // on to the next new one, in the order they were said
+            int next = -1;
+            for (int i = 0; i < static_cast<int>(clips_.size()); ++i)
+                if (!clips_[static_cast<size_t>(i)].heard) next = i;
+            if (next >= 0) play_clip(next);
+            else clips_all_ = false, toast("That was all of them");
+        }
+    }
+    if (clip_playing_ && now > animate_at_ + 100) dirty_ = true;
     const double tagged = snap_.dmr > 0 ? snap_.dmr : set_.freq;
     const Tag tag = snap_.dmr > 0 ? Tag::Dmr : snap_.tag;
     if (tag != Tag::None) {
@@ -636,6 +658,7 @@ void Ui::key(const KeyPress& k) {
         case View::Messages: key_messages(k); break;
         case View::Hunt: key_hunt(k); break;
         case View::Sky: key_sky(k); break;
+        case View::Log: key_log(k); break;
         case View::Data:
             if (k.key == Key::Left || k.key == Key::Right || k.key == Key::Char) data_view_ = (data_view_ + 1) % 3;
             break;
@@ -660,7 +683,7 @@ void Ui::key(const KeyPress& k) {
             break;
         case View::Help:
             if (k.key == Key::Left || k.key == Key::Up) help_page_ = std::max(0, help_page_ - 1);
-            else if (k.key == Key::Right || k.key == Key::Down) help_page_ = std::min(4, help_page_ + 1);
+            else if (k.key == Key::Right || k.key == Key::Down) help_page_ = std::min(5, help_page_ + 1);
             else go(View::Explore);
             break;
     }
@@ -711,6 +734,11 @@ void Ui::key_explore(const KeyPress& k) {
             hunt_peak_ = hunt_level_ = 0;
             hunt_trace_.clear();
             return go(View::Hunt);
+        case 'c': return clean_step();
+        case 'x':
+            clip_id_ = 0;
+            clip_top_ = 0;
+            return go(View::Log);
         case 'u': {
             const long now = millis();
             if (std::getenv("SDR_KEY_DEBUG")) std::fprintf(stderr, "U gap %ld ms\n", now - u_tapped_);
@@ -1042,6 +1070,8 @@ void Ui::option(int row, int dir) {
                 toast("Corrected by " + fmt("%.1f ppm", fix));
             }
             break;
+        case 13: set_.clean = std::clamp(set_.clean + dir, 0, Cleaner::kLevels - 1); break;
+        case 14: set_.clips = !set_.clips; break;
         default: break;
     }
     apply();
@@ -1061,6 +1091,8 @@ std::string Ui::option_value(int row) const {
         case 9: return fmt("%.1f ppm", set_.ppm) + (cal_at_ ? ", phone mast" : "");
         case 10: return set_.auto_ppm ? "On" : "Off";
         case 11: return snap_.calibrating ? "measuring" : "press " I_ENTER;
+        case 13: return kCleanNames[set_.clean];
+        case 14: return set_.clips ? "On" : "Off";
         default: return "press " I_ENTER;
     }
 }
@@ -1086,6 +1118,148 @@ void Ui::key_messages(const KeyPress& k) {
         message_row_ = 0;
         toast("Messages cleared", 1000);
     }
+}
+
+// C, here and in the log: the next strength, so it can be judged by ear on the spot.
+void Ui::clean_step() {
+    set_.clean = (set_.clean + 1) % Cleaner::kLevels;
+    apply();
+    const bool voice = view_ == View::Log || (focused_mode() != Mode::WFM && focused_mode() != Mode::CW);
+    toast(std::string("Voice cleaner: ") + kCleanNames[set_.clean] + (voice || !set_.clean ? "" : ", for voice modes only"));
+}
+
+// ---- transmission log
+
+void Ui::play_clip(int row) {
+    if (row < 0 || row >= static_cast<int>(clips_.size())) return;
+    const Clip c = clips_[static_cast<size_t>(row)];
+    std::vector<int16_t> pcm;
+    clip_id_ = c.id;
+    log_.mark_heard(c.id);
+    for (Clip& x : clips_)
+        if (x.id == c.id) x.heard = true;  // the list follows, but may take a moment
+    if (!log_.load(c.id, pcm)) {
+        clips_all_ = false;
+        toast("This one can't be played");
+        return;
+    }
+    if (mute_) mute_ = false, apply();
+    clip_playing_ = c.id;
+    eng_.play(c.id, std::move(pcm));
+    eng_.snapshot(snap_);
+    dirty_ = true;
+}
+
+void Ui::stop_clip() {
+    clips_all_ = false;
+    if (!clip_playing_) return;
+    clip_playing_ = 0;
+    eng_.stop_playing();
+}
+
+void Ui::key_log(const KeyPress& k) {
+    const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
+    if (k.key == Key::Char && ch == 'x') return go(View::Explore);
+    if (k.key == Key::Char && ch == 'c') return clean_step();
+    if (k.key == Key::Char && (ch == 'v' || ch == 'b')) {
+        set_.volume = std::clamp(set_.volume + (ch == 'b' ? 1 : -1), 0, 10);
+        apply();
+        return toast("Volume " + std::to_string(set_.volume), 900);
+    }
+    const int n = static_cast<int>(clips_.size());
+    if (!n) return;
+    int at = 0;
+    for (int i = 0; i < n; ++i)
+        if (clips_[static_cast<size_t>(i)].id == clip_id_) at = i;
+    const Clip c = clips_[static_cast<size_t>(at)];
+    if (k.key == Key::Up || k.key == Key::Down) {
+        at = std::clamp(at + (k.key == Key::Down ? 1 : -1), 0, n - 1);
+        clip_id_ = clips_[static_cast<size_t>(at)].id;
+    } else if (k.key == Key::Enter || (k.key == Key::Char && ch == ' ')) {
+        const bool same = clip_playing_ == c.id;
+        stop_clip();
+        if (!same) play_clip(at);
+    } else if (k.key == Key::Char && ch == 'a') {
+        int first = -1;
+        for (int i = 0; i < n; ++i)
+            if (!clips_[static_cast<size_t>(i)].heard) first = i;
+        if (first < 0) return toast("Nothing new to play");
+        stop_clip();
+        clips_all_ = true;
+        play_clip(first);
+    } else if (k.key == Key::Char && ch == 't') {
+        go(View::Explore);
+        set_.watch = 0;
+        watch_focus_ = 0;
+        set_.mode = c.mode;
+        set_.step = std::min(band_at(c.freq).step, 1e6);
+        set_.width = 1;
+        tune(c.freq, false);
+    } else if (k.key == Key::Char && ch == 'd') {
+        if (clip_playing_ == c.id) stop_clip();
+        log_.remove(c.id);
+        clip_id_ = clips_[static_cast<size_t>(at + 1 < n ? at + 1 : std::max(0, at - 1))].id;
+    } else if (k.key == Key::Char && ch == 'z') {
+        if (millis() < clips_clear_until_) {
+            stop_clip();
+            log_.clear();
+            clips_clear_until_ = 0;
+            toast("Log emptied");
+        } else {
+            clips_clear_until_ = millis() + 2500;
+            toast("Press Z again to delete all " + std::to_string(n), 2500);
+        }
+    }
+}
+
+void Ui::draw_log(Canvas& c) {
+    const int n = static_cast<int>(clips_.size());
+    title(c, "Transmissions", !n ? set_.clips ? "waiting" : "switched off" : clips_new_ ? std::to_string(clips_new_) + " new of " + std::to_string(n) : std::to_string(n) + " kept");
+    if (!n) {
+        c.text(font_body, 10, 60, set_.clips ? "Nobody has talked yet" : "The log is off", kText);
+        c.paragraph(font_small, 10, 78, 300, 13, 4,
+                    set_.clips ? "Each time someone talks on a frequency you listen to or watch, it is kept here to play back. Radio stations and data are left out."
+                               : "Turn on \"Transmission log\" in Options to keep what is said while you are away.",
+                    kDim);
+        hints(c, "Esc Back");
+        return;
+    }
+    constexpr int rows = 7, row_h = 19;
+    int at = 0;
+    for (int i = 0; i < n; ++i)
+        if (clips_[static_cast<size_t>(i)].id == clip_id_) at = i;
+    clip_top_ = std::min(scroll_to(at, clip_top_, rows), std::max(0, n - rows));
+    const std::time_t now = std::time(nullptr);
+    const std::tm today = *std::localtime(&now);
+    for (int r = 0; r < rows && clip_top_ + r < n; ++r) {
+        const int i = clip_top_ + r, y = 23 + r * row_h;
+        const Clip& x = clips_[static_cast<size_t>(i)];
+        const bool on = clip_playing_ == x.id;
+        if (i == at) c.round_rect(2, y, 316, row_h - 1, 3, kLine);
+        if (on && snap_.play_length > 0) c.rect(4, y + row_h - 3, static_cast<int>(312 * std::clamp(snap_.play_at / snap_.play_length, 0.f, 1.f)), 2, kAmber);
+        if (!x.heard) c.round_rect(6, y + 6, 5, 5, 2, kMint);
+        char when[24];
+        const std::time_t t = x.when;
+        const std::tm then = *std::localtime(&t);
+        std::strftime(when, sizeof when, then.tm_yday == today.tm_yday && then.tm_year == today.tm_year ? "%H:%M:%S" : "%d %b %H:%M", &then);
+        c.text(font_small, 15, y + 3, when, kDim);
+        c.text_right(font_mono, 138, y + 2, fmt("%.4f", x.freq / 1e6), on ? kMint : kAmber);
+        const int s = static_cast<int>(std::lround(on ? snap_.play_at : x.seconds));
+        char len[16];
+        std::snprintf(len, sizeof len, "%d:%02d", s / 60, s % 60);
+        c.text_right(font_small, 312, y + 3, len, on ? kMint : kDim);
+        std::string extra = x.tone > 0 ? fmt("%.1f Hz", static_cast<double>(x.tone)) : x.dcs >= 0 ? fmt("D%03.0f", x.dcs) : "";
+        int right = 282;
+        if (!extra.empty()) {
+            c.text_right(font_small, right, y + 3, extra, kSky);
+            right -= Canvas::width(font_small, extra) + 8;
+        }
+        const int b = store_.find_bookmark(x.freq, 1.5e3);
+        const KnownFreq* k = known_near(x.freq, 1.5e3);
+        const std::string who = b >= 0 ? store_.bookmarks[static_cast<size_t>(b)].name : k ? k->name : !airband_name(x.freq).empty() ? "Airband ch " + airband_name(x.freq) : band_at(x.freq).name;
+        c.text(font_small, 146, y + 3, Canvas::fit(font_small, who, right - 146), x.heard ? kDim : kText);
+    }
+    hints(c, clip_playing_ ? I_ENTER " Stop|C Cleaner|V Quieter|B Louder|Esc Back" : I_ENTER " Play|A All new|T Tune|D Delete|C Cleaner|Esc Back");
 }
 
 void Ui::key_options(const KeyPress& k) {
@@ -1231,6 +1405,7 @@ void Ui::draw(Canvas& c) {
         case View::Options: draw_options(c); break;
         case View::Messages: draw_messages(c); break;
         case View::Data: draw_data(c); break;
+        case View::Log: draw_log(c); break;
         case View::About: draw_about(c); break;
         case View::Help: draw_help(c); break;
         case View::Hunt: draw_hunt(c); break;
@@ -1354,7 +1529,13 @@ void Ui::draw_explore(Canvas& c) {
     for (const Chip& ch : chips) wide += Canvas::width(font_small, ch.text) + 8 + 4;
     int r = std::max(150, Canvas::W - 4 - wide);
     for (const Chip& ch : chips) r = chip(c, r, 4, ch.text, ch.bg, ch.fg);
-    if (unread_) chip(c, 160, 4, "J " + std::to_string(unread_), kMint, kInk);
+    // What is waiting to be looked at, as far as there is room between the frequency and the chips.
+    const int chips_at = std::max(150, Canvas::W - 4 - wide);
+    int badge = unread_ ? chip(c, 160, 4, "J " + std::to_string(unread_), kMint, kInk) : 160;
+    if (clips_new_) {
+        const std::string t = "X " + std::to_string(clips_new_);
+        if (badge + Canvas::width(font_small, t) + 8 < chips_at) chip(c, badge, 4, t, kSky, kInk);
+    }
     meter(c, 200, 20, 80, 3, snap_.snr);
 
     // Who it is, then what is being said about it.
@@ -1678,7 +1859,7 @@ void Ui::draw_saved(Canvas& c) {
 }
 
 void Ui::draw_options(Canvas& c) {
-    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "DMR while watching", "Frequency correction", "Correct by itself", "Correct from a phone mast", "Correct from this station"};
+    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "DMR while watching", "Frequency correction", "Correct by itself", "Correct from a phone mast", "Correct from this station", "Voice cleaner", "Transmission log"};
     static const char* notes[kOptions] = {
         "WFM for radio stations, NFM for two-way radio, AM for aircraft, USB, LSB and CW for amateurs.",
         "Narrow cuts neighbours and noise, wide sounds fuller.",
@@ -1693,6 +1874,8 @@ void Ui::draw_options(Canvas& c) {
         "Checks on a phone mast when the app opens, while Discover sweeps, and after a quiet minute. Never while something plays.",
         "Measures the error now on the strongest GSM phone mast between 935 and 948 MHz. Takes about two seconds.",
         "Measures the error on a strong FM radio station and corrects it.",
+        "Takes hiss, clicks and steady whistles out of NFM, AM and SSB. C changes it while listening.",
+        "Keeps what is said on NFM, AM and SSB, to play back with X. About 100 minutes, then the oldest go.",
     };
     title(c, "Options", snap_.connected ? snap_.device + (snap_.lost ? ", " + std::to_string(snap_.lost) + " gaps" : "") : "no receiver");
     constexpr int rows = 6, row_h = 17;
@@ -1710,20 +1893,22 @@ void Ui::draw_options(Canvas& c) {
 }
 
 void Ui::draw_help(Canvas& c) {
-    static const char* pages[5][9][2] = {
+    static const char* pages[6][9][2] = {
         {{I_LEFT " " I_RIGHT, "Tune by one step"}, {I_UP " " I_DOWN, "Seek the next signal"}, {"0-9", "Type a frequency in MHz"}, {"Enter", "Identify this signal"},
          {"D", "Discover: sweep a band, list signals"}, {"N", "Bands and what lives there"}, {"L", "Bookmarks and history"}, {"K", "Save a bookmark"}, {"O", "Options"}},
         {{"M", "Mode: WFM NFM AM USB LSB CW"}, {"A", "Filter width"}, {"S", "Tuning step"}, {"W E", "Zoom out, zoom in"}, {"V B", "Volume down, up"}, {"Space", "Mute"},
          {"Q", "Squelch: silence the noise"}, {"P", "Peak hold"}, {"R", "Record to a WAV file"}},
         {{"J", "Messages decoded from data"}, {"Y", "See the data itself"}, {"U U", "Dual watch on and off"}, {"U", "Move between the two"}, {"G", "Try the next likely partner"}, {"I", "Find where a signal comes from"},
          {"M", "In Discover: watch for traffic"}, {"Esc", "Hold it to close the app"}, {"T", "Waterfall colours"}},
+        {{"C", "Voice cleaner: off to strong"}, {"X", "What was said while you were away"}, {"", "In that list:"}, {"Enter", "Play, and stop"}, {"A", "Play everything new, oldest first"},
+         {"T", "Tune to where it was"}, {"D", "Delete it"}, {"Z Z", "Delete them all"}, {"Green", "Not heard yet"}},
         {{"433.92", "Weather sensors and remotes"}, {"144.800", "Amateur positions (APRS)"}, {"162.025", "Ships (AIS)"}, {"403", "Weather balloons"}, {"466", "Pagers with text"},
          {"118-137", "Aircraft, in AM"}, {"156.800", "Marine channel 16"}, {"145.800", "Space station pictures"}, {"131.725", "Aircraft text (ACARS)"}},
         {{"Blue", "Mark above a signal found"}, {"Green", "Mark below: your bookmark"}, {"Amber", "The slice you hear"}, {"NEW", "Never heard before here"}, {"75%", "How often sweeps found it"},
          {"VOICE", "Someone is talking"}, {"MUSIC", "Music is playing"}, {"CODED", "Digital, readable with a decoder"}, {"ENCRYPTED", "Needs a key: nobody can listen"}},
     };
-    static const char* heads[5] = {"Find and tune", "Listen", "More keys", "Places to try", "What things mean"};
-    title(c, heads[help_page_], "page " + std::to_string(help_page_ + 1) + " of 5");
+    static const char* heads[6] = {"Find and tune", "Listen", "More keys", "Voices", "Places to try", "What things mean"};
+    title(c, heads[help_page_], "page " + std::to_string(help_page_ + 1) + " of 6");
     int keys = 0;
     for (int i = 0; i < 9; ++i) keys = std::max(keys, Canvas::width(font_body, pages[help_page_][i][0]));
     const int col = std::min(132, 10 + keys + 10);
@@ -1954,7 +2139,7 @@ void Ui::check_tuning(long now) {
         dirty_ = true;
     }
     // Quiet: the squelch has kept everything out for a minute, and nothing else is going on.
-    const bool quiet = set_.squelch > 0 && !snap_.open && !dual() && !monitor_ && rec_path_.empty() && !identifying_ && !snap_.seeking &&
+    const bool quiet = set_.squelch > 0 && !snap_.open && !dual() && !monitor_ && rec_path_.empty() && !identifying_ && !snap_.seeking && !clip_playing_ && snap_.playing == 0 &&
                        view_ != View::Hunt && view_ != View::Sky && !(view_ == View::Discover && snap_.scanning);
     if (!quiet) cal_quiet_ = now;
     if (!set_.auto_ppm || !snap_.connected || snap_.calibrating || now < cal_next_) return;
@@ -2081,6 +2266,7 @@ void Ui::scanner_step(long now) {
         visit_busy_ = true;
         scanner_until_ = now + 2600;  // stay through the pauses between replies
     }
+    if (clip_playing_) scanner_until_ = now + 320;  // each change of frequency would cut into the clip
     if (now < scanner_until_) return;
 
     const double prio = store_.scan_list.priority;
