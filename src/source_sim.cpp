@@ -1,5 +1,6 @@
 // A simulated receiver for development and tests on a computer: a few stations with real
 // modulation (stereo FM with RDS, AM, FM with tone, TETRA-like PSK, key-fob bursts).
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -41,7 +42,39 @@ std::vector<uint8_t> rds_bits(uint16_t pi, const char* ps, std::string text) {
     return bits;
 }
 
-enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier, Acars };
+// The audio tone of an SSTV picture in Robot 36, one value every 0.1 ms: colour bars fading
+// downwards, as amateurs and the space station send them. Repeats with a pause.
+std::vector<float> sstv_tones() {
+    std::vector<float> t;
+    double at = 0;
+    auto tone = [&](double hz, double ms) {
+        at += ms * 10;
+        while (static_cast<double>(t.size()) < at) t.push_back(static_cast<float>(hz));
+    };
+    auto level = [&](double v, double ms) { tone(1500 + std::clamp(v, 0.0, 255.0) / 255 * 800, ms); };
+    static const int c[8][3] = {{255, 255, 255}, {255, 255, 0}, {0, 255, 255}, {0, 255, 0}, {255, 0, 255}, {255, 0, 0}, {0, 0, 255}, {0, 0, 0}};
+    tone(1900, 300), tone(1200, 10), tone(1900, 300), tone(1200, 30);
+    for (int i = 0; i < 8; ++i) tone((0x88 >> i & 1) ? 1100 : 1300, 30);  // mode 8, Robot 36, and its parity bit
+    tone(1200, 30);
+    for (int y = 0; y < 240; ++y) {
+        const double fade = 0.4 + 0.6 * (1 - y / 240.0);
+        tone(1200, 9), tone(1500, 3);
+        for (int x = 0; x < 320; ++x) {
+            const int* k = c[x / 40];
+            level(fade * (0.299 * k[0] + 0.587 * k[1] + 0.114 * k[2]), 88.0 / 320);
+        }
+        tone(y % 2 ? 2300 : 1500, 4.5), tone(1900, 1.5);
+        for (int x = 0; x < 320; ++x) {
+            const int* k = c[x / 40];
+            const double l = fade * (0.299 * k[0] + 0.587 * k[1] + 0.114 * k[2]);
+            level(y % 2 ? 128 + (fade * k[2] - l) / 1.772 : 128 + (fade * k[0] - l) / 1.402, 44.0 / 320);
+        }
+    }
+    tone(0, 20000);  // silence before it starts again
+    return t;
+}
+
+enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier, Acars, Sstv };
 struct Station {
     double freq;
     Sig type;
@@ -96,6 +129,8 @@ public:
         st_.push_back({131.725e6, Sig::Acars, 0.04f, ""});
         acars_station(st_.back(), std::string("2.SP-LWA\x15H12\x02M01ALO0281#DFB REQUEST WEATHER EPWA") + "\x03");
         st_.push_back({145.6e6, Sig::Nfm, 0.03f, ""});
+        st_.push_back({145.8e6, Sig::Sstv, 0.03f, ""});
+        sstv_ = sstv_tones();
         st_.push_back({446.00625e6 + 2 * 12.5e3, Sig::Nfm, 0.04f, ""});
         st_.push_back({446.00625e6 + 7 * 12.5e3, Sig::Nfm, 0.015f, ""});
         st_.push_back({390.8e6, Sig::Tetra, 0.05f, ""});
@@ -170,6 +205,13 @@ private:
                 case Sig::Am: amp *= static_cast<float>(1 + 0.6 * std::sin(w * 800 * t) * (0.5 + 0.5 * std::sin(w * 3 * t))); break;
                 case Sig::Fob: if (std::fmod(t, 0.5) > 0.12 || std::fmod(t, 0.001) > 0.0005) continue; break;
                 case Sig::Carrier: break;
+                case Sig::Sstv: {
+                    const float hz = sstv_[static_cast<size_t>(t * 10000) % sstv_.size()];
+                    if (hz <= 0) continue;
+                    s.mod = std::fmod(s.mod + hz * dt, 1.0);
+                    dev = 3000 * std::sin(w * s.mod);
+                    break;
+                }
                 case Sig::Acars: {  // a burst every 0.8 seconds, the carrier only while it lasts
                     const double at = std::fmod(t, 0.8) * 2400;
                     const size_t k = static_cast<size_t>(at);
@@ -212,6 +254,7 @@ private:
     double centre_{100e6};
     uint64_t t_{0};
     std::vector<Station> st_;
+    std::vector<float> sstv_;
     std::vector<cf> noise_;
     unsigned noise_at_{1};
     uint8_t sym_[4096]{};

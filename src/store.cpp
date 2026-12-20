@@ -164,6 +164,12 @@ int Store::find_bookmark(double f, double tol) const {
     return -1;
 }
 
+std::string Store::pictures_dir() const {
+    const std::string d = dir_ + "/pictures";
+    mkdir(d.c_str(), 0700);
+    return d;
+}
+
 std::string Store::recordings_dir() const {
     const std::string d = dir_ + "/recordings";
     mkdir(d.c_str(), 0700);

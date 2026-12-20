@@ -37,7 +37,7 @@ const std::vector<Band>& bands() {
 
         {"2 m amateur", "Amateur", 144e6, 146e6, Mode::NFM, 12.5e3, 12e3, 0, false,
          "Radio amateurs. SSB and Morse at the bottom, APRS on 144.800, FM repeaters from 145.6.",
-         "Licensed amateurs, and the most varied band you can listen to. The bottom is weak-signal work in single sideband and Morse, 144.800 carries APRS position data that this app decodes, and from 145.6 upwards sit FM repeaters that relay handheld radios across a whole region. 145.800 is the space station.", -600e3, 145.5875e6, 145.8125e6},
+         "Licensed amateurs, and the most varied band you can listen to. The bottom is weak-signal work in single sideband and Morse, 144.800 carries APRS position data that this app decodes, and from 145.6 upwards sit FM repeaters that relay handheld radios across a whole region. 145.800 is the space station, which now and then sends pictures (SSTV) that the app draws in Messages. Amateurs swap pictures on 144.500 too.", -600e3, 145.5875e6, 145.8125e6},
         {"70 cm amateur", "Amateur", 430e6, 440e6, Mode::NFM, 12.5e3, 12e3, 0, false,
          "Radio amateurs: FM and digital repeaters, satellites at 435 to 438.",
          "Amateurs again, with more repeaters and digital modes than 2 m, and a quieter noise floor. Between 435 and 438 MHz are amateur satellites: small spacecraft that repeat signals while they pass overhead for a few minutes at a time.", -7.6e6, 438.0e6, 440.0e6},

@@ -412,6 +412,24 @@ bool Ui::update() {
             add_waterfall_row();
         }
     }
+    // Finished pictures go into the pictures folder, once each.
+    bool filling = false;
+    for (Message& m : messages_) {
+        if (!m.picture) continue;
+        Picture& p = *m.picture;
+        if (!p.done) {
+            filling = true;
+            continue;
+        }
+        if (p.saved || p.rows < 8) continue;
+        p.saved = true;
+        char name[48];
+        const std::time_t t = m.time;
+        std::strftime(name, sizeof name, "/sstv-%Y%m%d-%H%M%S.bmp", std::localtime(&t));
+        toast(save_bmp(store_.pictures_dir() + name, p) ? "Picture saved" : "Couldn't save the picture");
+        dirty_ = true;
+    }
+    if (filling && view_ == View::Messages) dirty_ = true;
     for (Message& m : eng_.take_messages()) {
         messages_.insert(messages_.begin(), m);
         if (messages_.size() > 60) messages_.pop_back();
@@ -1343,7 +1361,7 @@ void Ui::draw_messages(Canvas& c) {
     title(c, "Messages", messages_.empty() ? "nothing yet" : std::to_string(messages_.size()) + " decoded");
     if (messages_.empty()) {
         c.text(font_body, 10, 60, "Nothing decoded yet", kText);
-        c.paragraph(font_small, 10, 78, 300, 13, 4, "Tune to a frequency that carries readable data: 433.92 for weather sensors, 144.800 for APRS, 162.025 for ships, 131.725 in AM for aircraft text, pagers around 466, or a weather balloon near 403.", kDim);
+        c.paragraph(font_small, 10, 78, 300, 13, 4, "Tune to a frequency that carries readable data: 433.92 for weather sensors, 144.800 for APRS, 162.025 for ships, 131.725 in AM for aircraft text, 145.800 for space station pictures, pagers around 466, or a weather balloon near 403.", kDim);
         hints(c, "Esc Back");
         return;
     }
@@ -1351,11 +1369,31 @@ void Ui::draw_messages(Canvas& c) {
         // The whole of one message: aircraft text runs far longer than a row.
         const Message& m = messages_[static_cast<size_t>(message_row_)];
         int x = c.text(font_body, 8, 24, Canvas::fit(font_body, m.from.empty() ? m.kind : m.from, 200), kAmber) + 8;
-        c.text(font_small, x, 26, m.kind, kDim);
+        std::string kind = m.kind;
+        if (m.picture) kind = m.picture->done ? "saved" : "coming in " + std::to_string(100 * m.picture->rows / std::max(1, m.picture->height)) + "%";
+        c.text(font_small, x, 26, kind, m.picture && !m.picture->done ? kMint : kDim);
         char when[16];
         const std::time_t t = m.time;
         std::strftime(when, sizeof when, "%H:%M", std::localtime(&t));
         c.text_right(font_small, 312, 26, fmt("%.4f", m.freq / 1e6) + "  " + when, kDim);
+        if (m.picture) {
+            // Drawn as large as fits, the right way up and the right shape.
+            const Picture& p = *m.picture;
+            const std::vector<uint8_t> px = p.copy();
+            const int box_h = 112, w = std::min(Canvas::W, static_cast<int>(box_h / p.aspect)), h = std::min(box_h, static_cast<int>(w * p.aspect));
+            const int x0 = (Canvas::W - w) / 2, y0 = 42;
+            c.rect(x0, y0, w, h, kPanel);
+            for (int y = 0; y < h; ++y) {
+                const int sy = y * p.height / h;
+                if (sy >= p.rows) break;
+                for (int x = 0; x < w; ++x) {
+                    const size_t at = (static_cast<size_t>(sy) * Picture::kWidth + static_cast<size_t>(x * Picture::kWidth / w)) * 3;
+                    if (at + 2 < px.size()) c.px[(y0 + y) * Canvas::W + x0 + x] = Canvas::pack(static_cast<Rgb>(px[at]) << 16 | static_cast<Rgb>(px[at + 1]) << 8 | px[at + 2]);
+                }
+            }
+            hints(c, I_ENTER " Tune there|I Back to the list|Esc Back");
+            return;
+        }
         c.paragraph(font_small, 8, 42, 304, 13, 8, m.text, kText);
         hints(c, I_ENTER " Tune there|I Back to the list|Esc Back");
         return;
@@ -1372,7 +1410,12 @@ void Ui::draw_messages(Canvas& c) {
         const std::time_t t = m.time;
         std::strftime(when, sizeof when, "%H:%M", std::localtime(&t));
         c.text_right(font_small, 312, y + 2, fmt("%.4f", m.freq / 1e6) + "  " + when, kDim);
-        c.paragraph(font_small, 8, y + 15, 304, 13, 1, m.text, kText);
+        std::string text = m.text;
+        if (m.picture) {
+            const Picture& p = *m.picture;
+            text = p.done ? "Done, " + std::to_string(p.rows) + " lines. I shows it" : "Coming in: " + std::to_string(p.rows) + " of " + std::to_string(p.height) + " lines. I shows it";
+        }
+        c.paragraph(font_small, 8, y + 15, 304, 13, 1, text, kText);
     }
     hints(c, I_UP I_DOWN " Pick|I Read|" I_ENTER " Tune|C Clear|Esc Back");
 }
@@ -1537,7 +1580,7 @@ void Ui::draw_help(Canvas& c) {
         {{"J", "Messages decoded from data"}, {"Y", "See the data itself"}, {"U U", "Dual watch on and off"}, {"U", "Move between the two"}, {"G", "Try the next likely partner"}, {"I", "About a band, or a channel"},
          {"M", "In Discover: watch for traffic"}, {"Esc", "Hold it to close the app"}, {"T", "Waterfall colours"}},
         {{"433.92", "Weather sensors and remotes"}, {"144.800", "Amateur positions (APRS)"}, {"162.025", "Ships (AIS)"}, {"403", "Weather balloons"}, {"466", "Pagers with text"},
-         {"118-137", "Aircraft, in AM"}, {"156.800", "Marine channel 16"}, {"145.800", "The space station"}, {"131.725", "Aircraft text (ACARS)"}},
+         {"118-137", "Aircraft, in AM"}, {"156.800", "Marine channel 16"}, {"145.800", "Space station pictures"}, {"131.725", "Aircraft text (ACARS)"}},
         {{"Blue", "Mark above a signal found"}, {"Green", "Mark below: your bookmark"}, {"Amber", "The slice you hear"}, {"NEW", "Never heard before here"}, {"75%", "How often sweeps found it"},
          {"VOICE", "Someone is talking"}, {"MUSIC", "Music is playing"}, {"CODED", "Digital, readable with a decoder"}, {"ENCRYPTED", "Needs a key: nobody can listen"}},
     };

@@ -953,6 +953,10 @@ void Decoders::select(double f, Mode m) {
     dcs_on_ = fm;  // any two-way radio channel may carry a squelch code
     acars_on_ = acars_here(f, m);
     acars_ = {};
+    // Pictures come on FM in the amateur bands, the space station's on 145.800 among them.
+    sstv_on_ = fm && ((f >= 144e6 && f <= 146e6) || (f >= 430e6 && f <= 440e6));
+    if (sstv_.picture()) sstv_.picture()->done = true;  // tuned away: what came in is all there is
+    sstv_ = {};
     aprs_ = {};
     pager_ = {};
     ais_ = {};
@@ -978,6 +982,8 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
     if (pager_on_) pager_.push(fm, r), flush("Pager");
     if (ais_on_) ais_.push(fm, r), flush("Ship");
     if (acars_on_) acars_.push(audio, r), flush("Aircraft");
+    if (sstv_on_)
+        if (auto p = sstv_.push(fm)) out.push_back({static_cast<long>(std::time(nullptr)), freq_, "Picture", p->mode + " picture", "", p});
     if (dmr_on_) {
         dmr_.push(fm);
         bursts_.clear();
@@ -1006,6 +1012,10 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
 }
 
 std::string Decoders::status() const {
+    if (sstv_on_ && sstv_.busy()) {
+        const auto& p = *sstv_.picture();
+        return "picture coming in, " + std::to_string(100 * p.rows / std::max(1, p.height)) + "%";
+    }
     if (dmr_on_ && !dmr_.status().empty()) return dmr_.status();
     if (morse_on_ && mode_ == Mode::CW && !morse_.text().empty()) return morse_.text();
     if (ais_on_) return "waiting for a ship report";

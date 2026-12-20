@@ -66,6 +66,7 @@ public:
     bool note(double freq, float bandwidth, float snr);
     int find_bookmark(double freq, double tolerance) const;
     std::string recordings_dir() const;
+    std::string pictures_dir() const;  // SSTV pictures
     const std::string& dir() const { return dir_; }
 
     Settings settings;

@@ -8,6 +8,7 @@
 
 #include "dmr_voice.h"
 #include "dsp.h"
+#include "sstv.h"
 
 struct Message {
     long time{0};  // Unix time
@@ -15,6 +16,7 @@ struct Message {
     std::string kind;  // "Sensor", "APRS", "Balloon", "Morse"
     std::string from;
     std::string text;
+    std::shared_ptr<Picture> picture{};  // SSTV: the picture, filling in as it arrives
 };
 
 uint16_t crc_x25(const uint8_t* d, size_t n);
@@ -265,12 +267,13 @@ private:
     bool acars_channel() const;  // tuned to one of the usual ACARS channels
     double freq_{0};
     Mode mode_{Mode::WFM};
-    bool acars_on_{false};
+    bool acars_on_{false}, sstv_on_{false};
     bool aprs_on_{false}, sensor_on_{false}, balloon_on_{false}, dmr_on_{false}, morse_on_{false}, pager_on_{false}, ais_on_{false}, dcs_on_{false};
     AprsDecoder aprs_;
     PagerDecoder pager_;
     AisDecoder ais_;
     AcarsDecoder acars_;
+    SstvDecoder sstv_;
     SensorDecoder sensor_;
     BalloonDecoder balloon_;
     DmrDecoder dmr_;
