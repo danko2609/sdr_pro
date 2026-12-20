@@ -1,5 +1,7 @@
 #include "bandplan.h"
 
+#include "source.h"
+
 #include <cmath>
 
 // Frequencies follow the European common allocations (CEPT/ERC Report 25). Countries differ in details.
@@ -27,17 +29,17 @@ const std::vector<Band>& bands() {
 
         {"Marine VHF", "Sea", 156e6, 161.95e6, Mode::NFM, 25e3, 16e3, 12.5e3, false,
          "Ships and harbours. Channel 16 (156.800) is for calling and distress.",
-         "Harbours, ferries and ships, in FM on fixed channels 25 kHz apart. Channel 16 at 156.800 is the calling and distress channel that every vessel monitors. Channel 70 at 156.525 is not voice but digital calling, a short data burst that carries the ship's identity."},
+         "Harbours, ferries and ships, in FM on fixed channels 25 kHz apart. Channel 16 at 156.800 is the calling and distress channel that every vessel monitors. Channel 70 at 156.525 is not voice but digital calling, a short data burst that carries the ship's identity.", -4.6e6, 160.6e6, 161.95e6},
         {"AIS ships", "Sea", 161.95e6, 162.05e6, Mode::NFM, 25e3, 16e3, 25e3, false,
          "Ships send their position as short data bursts on 161.975 and 162.025.",
          "Every vessel of any size broadcasts its position, speed and identity every few seconds on two channels. It is a 9600 baud data burst, and this app reads it: tune 162.025 and watch the Messages screen fill with ship names and positions. Range from a small antenna is usually a few tens of kilometres."},
 
         {"2 m amateur", "Amateur", 144e6, 146e6, Mode::NFM, 12.5e3, 12e3, 0, false,
          "Radio amateurs. SSB and Morse at the bottom, APRS on 144.800, FM repeaters from 145.6.",
-         "Licensed amateurs, and the most varied band you can listen to. The bottom is weak-signal work in single sideband and Morse, 144.800 carries APRS position data that this app decodes, and from 145.6 upwards sit FM repeaters that relay handheld radios across a whole region. 145.800 is the space station."},
+         "Licensed amateurs, and the most varied band you can listen to. The bottom is weak-signal work in single sideband and Morse, 144.800 carries APRS position data that this app decodes, and from 145.6 upwards sit FM repeaters that relay handheld radios across a whole region. 145.800 is the space station.", -600e3, 145.5875e6, 145.8125e6},
         {"70 cm amateur", "Amateur", 430e6, 440e6, Mode::NFM, 12.5e3, 12e3, 0, false,
          "Radio amateurs: FM and digital repeaters, satellites at 435 to 438.",
-         "Amateurs again, with more repeaters and digital modes than 2 m, and a quieter noise floor. Between 435 and 438 MHz are amateur satellites: small spacecraft that repeat signals while they pass overhead for a few minutes at a time."},
+         "Amateurs again, with more repeaters and digital modes than 2 m, and a quieter noise floor. Between 435 and 438 MHz are amateur satellites: small spacecraft that repeat signals while they pass overhead for a few minutes at a time.", -7.6e6, 438.0e6, 440.0e6},
         {"6 m amateur", "Amateur", 50e6, 52e6, Mode::USB, 1e3, 3e3, 0, false,
          "Radio amateurs. Quiet until the summer, then suddenly stations from all over Europe.",
          "Known as the magic band. Most of the year it is empty, then a patch of ionised air high in the atmosphere reflects signals and stations from a thousand kilometres away appear for an hour. Use upper sideband and tune slowly; signals here are narrow."},
@@ -64,22 +66,22 @@ const std::vector<Band>& bands() {
          "Licence-free handheld radios, 16 channels, no permission needed to use them. Families on holiday, shops, building sites, marshals at events. Because power is limited to half a watt, anything you hear is usually within a few kilometres of you."},
         {"VHF land mobile", "Two-way radio", 146e6, 156e6, Mode::NFM, 12.5e3, 12e3, 12.5e3, false,
          "Business and public service radios, many now digital (DMR).",
-         "Business and public service radio: taxis, utilities, factories, bus companies. Much of it has moved from plain FM to DMR, which sounds like a harsh buzz. DMR broadcasts its colour code, talkgroup and caller in the clear, and this app shows them even though the speech itself is in a patented codec."},
+         "Business and public service radio: taxis, utilities, factories, bus companies. Much of it has moved from plain FM to DMR, which sounds like a harsh buzz. DMR broadcasts its colour code, talkgroup and caller in the clear, and this app shows them even though the speech itself is in a patented codec.", -4.6e6},
         {"VHF high land mobile", "Two-way radio", 162.05e6, 174e6, Mode::NFM, 12.5e3, 12e3, 12.5e3, false,
          "Business, transport and public service radios.",
-         "The same world as the band below: transport, utilities and public services on 12.5 kHz channels. Repeaters here often have an input 4.6 MHz away, so if you hear only one side of a conversation, the other is on that offset."},
+         "The same world as the band below: transport, utilities and public services on 12.5 kHz channels. Repeaters here often have an input 4.6 MHz away, so if you hear only one side of a conversation, the other is on that offset.", -4.6e6},
         {"VHF low land mobile", "Two-way radio", 68e6, 87.5e6, Mode::NFM, 12.5e3, 12e3, 12.5e3, false,
          "Older two-way radios. Often quiet.",
          "The oldest part of the two-way radio world, left over from an era of bigger radios and longer aerials. Signals travel further here and are more affected by the ionosphere, so you can occasionally hear something from far away. Mostly quiet now."},
         {"UHF business", "Two-way radio", 440e6, 470e6, Mode::NFM, 12.5e3, 12e3, 12.5e3, false,
          "Business radios, repeaters, DMR and pagers (466).",
-         "Business radios, repeaters and DMR networks, with pagers around 466 MHz. Pagers are worth a listen: hospitals and fire services still use them, the messages are sent in plain text at 1200 baud, and this app decodes them."},
+         "Business radios, repeaters and DMR networks, with pagers around 466 MHz. Pagers are worth a listen: hospitals and fire services still use them, the messages are sent in plain text at 1200 baud, and this app decodes them.", -10e6, 460e6, 470e6},
         {"Emergency TETRA", "Two-way radio", 380e6, 400e6, Mode::NFM, 25e3, 21e3, 25e3, false,
          "Police, fire and ambulance networks. Encrypted digital; base stations at 390 to 395 send all the time.",
-         "Police, fire and ambulance use TETRA, a digital trunked system whose base stations transmit continuously, which is why you see steady carriers here even at night. Calls are encrypted with AES: the key never travels over the air, so nobody can listen in, this app included. What is in the clear is the structure itself, which is what the app shows you."},
+         "Police, fire and ambulance use TETRA, a digital trunked system whose base stations transmit continuously, which is why you see steady carriers here even at night. Calls are encrypted with AES: the key never travels over the air, so nobody can listen in, this app included. What is in the clear is the structure itself, which is what the app shows you.", -10e6, 390e6, 400e6},
         {"Civil TETRA and DMR", "Two-way radio", 410e6, 430e6, Mode::NFM, 12.5e3, 20e3, 12.5e3, false,
          "Transport, energy and city networks.",
-         "The same technology as the emergency band, in civilian hands: transport operators, energy companies, airports and city services. Encryption here is optional, so some networks broadcast their talkgroups and caller identities openly, which this app reads."},
+         "The same technology as the emergency band, in civilian hands: transport operators, energy companies, airports and city services. Encryption here is optional, so some networks broadcast their talkgroups and caller identities openly, which this app reads.", -10e6, 420e6, 430e6},
 
         {"5G 700 towers", "Mobile networks", 758e6, 788e6, Mode::WFM, 5e6, 9e6, 0, true, "Phone towers, 5G and LTE band 28.",
          "Mobile networks use the lowest frequencies they can get because low frequencies travel furthest and go through walls. This block is new, freed up when television gave up these channels. The signal is a wide, flat slab, far wider than this receiver's window."},
@@ -94,6 +96,24 @@ const std::vector<Band>& bands() {
          "This is the direction phones transmit in, rather than towers. Hold your own phone near the antenna and watch: when it checks in with the network a short, narrow burst appears. It is the easiest way to see that your pocket contains a radio transmitter."},
     };
     return b;
+}
+
+// Repeaters and duplex channels come in pairs. Given one side, this gives the other, whether
+// the frequency is the side you normally hear or the side the radios transmit on.
+double paired_freq(double hz) {
+    const Band& b = band_at(hz);
+    if (b.duplex == 0) return 0;
+    double pair;
+    if (b.down_hi > 0) {
+        // The band says which side is normally heard, so the direction is certain.
+        if (hz >= b.down_lo && hz <= b.down_hi) pair = hz + b.duplex;
+        else if (hz - b.duplex >= b.down_lo && hz - b.duplex <= b.down_hi) pair = hz - b.duplex;
+        else return 0;
+    } else {
+        // Without that, the upper half of the band is taken to be the side you hear.
+        pair = hz > (b.lo + b.hi) / 2 ? hz + b.duplex : hz - b.duplex;
+    }
+    return pair >= Source::kMin && pair <= Source::kMax ? pair : 0;
 }
 
 const std::vector<KnownFreq>& known_freqs() {

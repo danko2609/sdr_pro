@@ -367,6 +367,15 @@ static void test_sound() {
     CHECK(m == Tag::Music, "music is tagged %s", tag_name(m));
 }
 
+static void test_pairs() {
+    CHECK(std::fabs(paired_freq(145.700e6) - 145.100e6) < 1, "2 m repeater input is 600 kHz down (%.4f)", paired_freq(145.700e6) / 1e6);
+    CHECK(std::fabs(paired_freq(145.100e6) - 145.700e6) < 1, "and back up again (%.4f)", paired_freq(145.100e6) / 1e6);
+    CHECK(std::fabs(paired_freq(439.000e6) - 431.400e6) < 1, "70 cm repeater input is 7.6 MHz down (%.4f)", paired_freq(439.000e6) / 1e6);
+    CHECK(std::fabs(paired_freq(161.000e6) - 156.400e6) < 1, "marine duplex is 4.6 MHz down (%.4f)", paired_freq(161.000e6) / 1e6);
+    CHECK(paired_freq(96.5e6) == 0, "FM radio has no pair");
+    CHECK(paired_freq(446.05e6) == 0, "PMR446 has no pair");
+}
+
 int main() {
     test_fft();
     test_bandplan();
@@ -380,6 +389,7 @@ int main() {
     test_ais();
     test_sensor();
     test_sound();
+    test_pairs();
     check_identify(96.5e6, Mode::WFM, 100e3, Kind::BroadcastFm, "FM radio station");
     check_identify(118.1e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft or tower voice");
     check_identify(390.8e6, Mode::NFM, 15e3, Kind::Psk, "TETRA network");

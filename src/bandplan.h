@@ -16,7 +16,14 @@ struct Band {
     bool wide;       // signals wider than one view (TV, mobile networks)
     const char* note;
     const char* teach;  // the longer explanation, for the band's own page
+    // Repeaters and duplex channels listen on one frequency and send on another. This is the
+    // usual shift from the one you hear to the one the radios transmit on, 0 where there is none.
+    double duplex{0};
+    double down_lo{0}, down_hi{0};  // where the side you normally hear sits, 0 when unknown
 };
+
+// The matching half of a repeater or duplex pair, or 0 when the frequency has none.
+double paired_freq(double hz);
 
 struct KnownFreq {
     double freq;

@@ -47,6 +47,8 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 | Y | The data itself | U | Dual watch |
 | I | About a band | M | Watch for traffic (Discover) |
 
+On a repeater or duplex channel, U pairs the two halves for you.
+
 Esc goes back. Holding it closes the app.
 
 ## Receiver

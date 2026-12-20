@@ -16,10 +16,30 @@
 #include <thread>
 #include <vector>
 
+// Keeps the loudness steady and never lets a peak through hard. A data channel buzzing at
+// full strength and a quiet voice end up at the same comfortable level, and nothing ever
+// arrives as a bang.
+class Leveller {
+public:
+    void run(std::vector<float>& l, std::vector<float>& r, float gain, bool wanted);
+    float level() const { return auto_; }  // what the levelling is doing, for the display
+    void reset() {
+        auto_ = 1;
+        duck_ = 1;
+    }
+
+private:
+    float auto_{1};  // slow, to even out loud and quiet stations
+    float duck_{1};  // fast, to catch peaks before they are heard
+    float loud_{0};
+};
+
 class AudioOut {
 public:
     ~AudioOut() { stop(); }
-    void write(const std::vector<float>& l, const std::vector<float>& r, float gain);
+    void write(std::vector<float>& l, std::vector<float>& r, float gain);
+    void write(std::vector<float>& l, std::vector<float>& r, float gain, bool wanted);
+    Leveller& leveller() { return level_; }
     void stop();
     bool working() const { return pid_ > 0; }
     long dropped() const { return dropped_; }  // frames thrown away: the sound card was too far behind
@@ -34,8 +54,10 @@ private:
     int player_{0};
     long written_{0};
     long retry_{0};
+    long opened_{0};  // frames since the player started, for the fade in
     std::atomic<long> dropped_{0};
     std::vector<int16_t> block_;
+    Leveller level_;
     // The ring, in interleaved 16-bit frames.
     std::vector<int16_t> ring_;
     size_t head_{0}, tail_{0};

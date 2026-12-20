@@ -1,6 +1,8 @@
 #include "audio.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
@@ -13,6 +15,34 @@ constexpr size_t kFrames = 48000 / 2;       // half a second of slack
 constexpr size_t kRing = kFrames * 2;       // interleaved samples
 constexpr size_t kLate = 48000 / 4 * 2;     // more than a quarter of a second behind: catch up
 }  // namespace
+
+// The slow part keeps an average loudness; the fast part pulls back the moment a peak would
+// clip. Both only move while there is something worth hearing, so silence is not amplified.
+void Leveller::run(std::vector<float>& l, std::vector<float>& r, float gain, bool wanted) {
+    constexpr float kTarget = 0.16f;   // a comfortable average
+    constexpr float kCeiling = 0.82f;  // nothing louder than this leaves here
+    const size_t n = l.size();
+    if (!n) return;
+    float sum = 0;
+    for (size_t i = 0; i < n; ++i) sum += l[i] * l[i];
+    const float rms = std::sqrt(sum / static_cast<float>(n));
+    loud_ += (rms - loud_) * 0.25f;
+    if (!wanted) auto_ += (1.f - auto_) * 0.002f;  // drift back to plain volume when it is off
+    if (wanted && loud_ > 0.004f) {
+        const float want = std::clamp(kTarget / loud_, 0.25f, 6.f);
+        // Falls quickly when a station is too loud, rises slowly when it is quiet.
+        auto_ += (want - auto_) * (want < auto_ ? 0.25f : 0.03f);
+    }
+    for (size_t i = 0; i < n; ++i) {
+        const float a = l[i] * auto_ * gain, b = r[i] * auto_ * gain;
+        const float peak = std::max(std::fabs(a), std::fabs(b));
+        const float need = peak > kCeiling ? kCeiling / peak : 1.f;
+        // Attack in about a millisecond, release over a fifth of a second.
+        duck_ += (need - duck_) * (need < duck_ ? 0.05f : 0.00012f);
+        l[i] = std::clamp(a * duck_, -0.98f, 0.98f);
+        r[i] = std::clamp(b * duck_, -0.98f, 0.98f);
+    }
+}
 
 bool AudioOut::start() {
     static const char* const players[][16] = {
@@ -46,6 +76,8 @@ bool AudioOut::start() {
     fd_ = p[1];
     pid_ = pid;
     written_ = 0;
+    opened_ = 0;
+    level_.reset();
     if (ring_.empty()) ring_.resize(kRing);
     head_ = tail_ = 0;
     running_ = true;
@@ -119,7 +151,17 @@ long AudioOut::buffered() const {
     return static_cast<long>((head_ + kRing - tail_) % kRing) / 2;
 }
 
-void AudioOut::write(const std::vector<float>& l, const std::vector<float>& r, float gain) {
+void AudioOut::write(std::vector<float>& l, std::vector<float>& r, float gain, bool wanted) {
+    level_.run(l, r, gain, wanted);
+    write(l, r, 1.f);
+}
+
+void AudioOut::write(std::vector<float>& l, std::vector<float>& r, float gain) {
+    // A copy of exactly what leaves for the speaker, for checking the sound on the device.
+    static std::FILE* dump = [] {
+        const char* path = std::getenv("SDR_AUDIO_DUMP");
+        return path ? std::fopen(path, "wb") : nullptr;
+    }();
     reap();
     if (pid_ <= 0) {
         if (retry_-- > 0 || !start()) {
@@ -131,6 +173,12 @@ void AudioOut::write(const std::vector<float>& l, const std::vector<float>& r, f
         }
     }
     block_.resize(l.size() * 2);
+    // Ease the first tenth of a second in, so starting the player is never heard as a thump.
+    for (size_t i = 0; i < l.size() && opened_ < 4800; ++i, ++opened_) {
+        const float k = static_cast<float>(opened_) / 4800;
+        l[i] *= k;
+        r[i] *= k;
+    }
     for (size_t i = 0; i < l.size(); ++i) {
         block_[2 * i] = static_cast<int16_t>(std::clamp(l[i] * gain, -1.f, 1.f) * 32000);
         block_[2 * i + 1] = static_cast<int16_t>(std::clamp(r[i] * gain, -1.f, 1.f) * 32000);
@@ -144,6 +192,12 @@ void AudioOut::write(const std::vector<float>& l, const std::vector<float>& r, f
             tail_ = (tail_ + drop) % kRing;
             dropped_ += static_cast<long>(drop) / 2;
             held -= drop;
+            // Fade in over five milliseconds, so the joint is not heard as a click.
+            for (size_t i = 0; i < 480 && i * 2 < held; ++i) {
+                const float k = static_cast<float>(i) / 480;
+                ring_[(tail_ + 2 * i) % kRing] = static_cast<int16_t>(static_cast<float>(ring_[(tail_ + 2 * i) % kRing]) * k);
+                ring_[(tail_ + 2 * i + 1) % kRing] = static_cast<int16_t>(static_cast<float>(ring_[(tail_ + 2 * i + 1) % kRing]) * k);
+            }
         }
         for (int16_t v : block_) {
             ring_[head_] = v;
@@ -151,6 +205,7 @@ void AudioOut::write(const std::vector<float>& l, const std::vector<float>& r, f
         }
     }
     cv_.notify_one();
+    if (dump) std::fwrite(block_.data(), 2, block_.size(), dump), std::fflush(dump);
 }
 
 bool WavWriter::open(const std::string& path) {
