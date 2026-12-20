@@ -48,6 +48,8 @@ void Store::load() {
         else if (k == "skip_dmr") settings.skip_dmr = i != 0;
         else if (k == "watch" && (d == 0 || (d >= 50e6 && d <= 948e6))) settings.watch = d;
         else if (k == "watch_mode") mode_from_name(v, settings.watch_mode);
+        else if (k == "auto_ppm") settings.auto_ppm = i != 0;
+        else if (k == "gsm") settings.gsm = d >= 935e6 && d <= 948e6 ? d : 0;
     }
     std::ifstream b(dir_ + "/bookmarks.tsv");
     while (std::getline(b, line)) {
@@ -96,7 +98,9 @@ bool Store::save_settings() const {
                   "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nvolume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nwatch=%.0f\nwatch_mode=%s\nlevel=%d\nskip_dmr=%d\n", settings.freq,
                   mode_name(settings.mode), settings.width, settings.step, settings.volume, settings.squelch, settings.palette, settings.zoom, settings.ppm, settings.peaks,
                   settings.watch, mode_name(settings.watch_mode), settings.level, settings.skip_dmr);
-    return replace_file(dir_ + "/settings.ini", b);
+    char more[100];
+    std::snprintf(more, sizeof more, "auto_ppm=%d\ngsm=%.0f\n", settings.auto_ppm, settings.gsm);
+    return replace_file(dir_ + "/settings.ini", std::string(b) + more);
 }
 
 bool Store::save_bookmarks() const {

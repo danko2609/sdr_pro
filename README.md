@@ -30,6 +30,10 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 - **Bands**: what lives where in Europe, in plain words.
 - **Listen**: FM stereo with station names (RDS), narrow FM with CTCSS tones, AM, USB, LSB and CW. Record to WAV.
 - **Bookmarks and history** of everything it found.
+- **Stays on frequency by itself**: it measures the receiver's crystal error on a GSM phone mast when it opens and
+  now and then after, never while something plays, so narrow channels stay centred as the stick warms up.
+- **Find a transmitter**: I opens a finder with one big reading, the best so far, the last 12 seconds, and beeps
+  that climb in pitch as you get closer.
 
 ## Keys
 
@@ -47,7 +51,7 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 | H | Help | R | Record |
 | J | Messages | U U | Dual watch on and off |
 | Y | The data itself | U | Move between the two |
-| I | About a band | M | Watch for traffic (Discover) |
+| I | Find where a signal comes from | M | Watch for traffic (Discover) |
 
 Dual watch: tap U twice to turn it on, once to move between the two frequencies. On a
 repeater or duplex channel the other half is filled in for you. Each frequency gets its own
@@ -66,6 +70,8 @@ through the Linux driver (`/dev/swradio0`), so nothing has to be installed on th
 - It only receives.
 - The app covers 50 to 948 MHz and shows 2 MHz at a time. Shortwave, 1090 MHz aircraft data, Wi-Fi and Bluetooth are out of reach.
 - The driver sets the gain by itself.
+- Its crystal is a little off and drifts as it warms. The app measures that on GSM 900 phone masts (935 to 948 MHz)
+  and corrects for it. Where there are none, Options can take the correction from a strong FM station.
 - The stick makes some false lines of its own. The app hides the known ones and shows **NOISY** when nearby
   electronics fill the view. Moving the antenna away from the Cardputer helps.
 - Only openly coded signals are decoded. Anything encrypted, such as TETRA, phone networks or encrypted DMR,

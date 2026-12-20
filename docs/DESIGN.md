@@ -50,6 +50,13 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
   cannot decide it alone.
 - `decode` holds the decoders for openly coded signals, and picks the ones that suit where the receiver is tuned.
   Everything encrypted is labelled, never attacked.
+- `calibrate` measures the receiver's error on GSM phone masts. A mast's main channel sends a pure tone
+  67.708 kHz above itself for half a millisecond every 46 ms; the masts keep very exact time, so where that tone
+  lands says how far off the receiver is. Bursts are found by how alike the phase steps are, measured roughly
+  sample to sample and then precisely across 64 samples, and the median of about ten is used. The engine does this
+  as a job of its own: at start, while Discover sweeps, or after a quiet minute, never while something plays.
+- The signal finder replaces the sound with beeps whose pitch and pace follow the signal's strength, and turns
+  the levelling off for them so only the pitch carries the news.
 - The sound goes through PipeWire (`pw-cat`), falling back to `aplay`.
 
 Settings, bookmarks, history and recordings live in `$SPKG_DATA_DIR`.

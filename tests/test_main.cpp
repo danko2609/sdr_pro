@@ -18,6 +18,7 @@
 #include "decode.h"
 #include "sound.h"
 #include "audio.h"
+#include "calibrate.h"
 #include "engine.h"
 #include "store.h"
 #include "radio_ids.h"
@@ -742,6 +743,44 @@ static void test_radio_ids() {
     CHECK(c.call == "YY4CGE" && c.city == "La Victoria Aragua", "RadioID.net's own list is read too (%s)", c.city.c_str());
 }
 
+static void test_fcch() {
+    // A burst every 46 ms, 300 Hz off, in noise and among random minimum-shift bits.
+    std::mt19937 rng(3);
+    std::normal_distribution<float> g(0, 0.15f);
+    std::vector<cf> x;
+    double ph = 0;
+    for (int i = 0; i < 180000; ++i) {
+        const double t = i / static_cast<double>(gsm::kRate);
+        const bool burst = std::fmod(t, 0.04615) < 148 / 270833.0;
+        const double f = burst ? gsm::kFcchTone + 300 : (rng() & 1 ? 1 : -1) * gsm::kFcchTone;
+        ph += 2 * M_PI * f / gsm::kRate;
+        x.push_back(std::polar(1.f, static_cast<float>(ph)) + cf(g(rng), g(rng)));
+    }
+    const gsm::Measure m = gsm::combine(gsm::fcch_offsets(x));
+    CHECK(m.ok && std::fabs(m.offset - 300) < 15 && m.bursts >= 10, "correction bursts are found and measured: %d bursts, %.1f Hz off", m.bursts, static_cast<double>(m.offset));
+    std::vector<cf> tone(180000);
+    for (int i = 0; i < 180000; ++i) tone[i] = std::polar(1.f, static_cast<float>(2 * M_PI * gsm::kFcchTone * i / gsm::kRate));
+    CHECK(gsm::fcch_offsets(tone).empty(), "a steady carrier is not taken for correction bursts");
+
+    // The whole way, on a simulated receiver whose crystal is 23.5 ppm fast.
+    Engine e([](std::string&) { return make_sim_source(true, 23.5f); }, false);
+    Tuning t;
+    t.freq = 145.6e6;
+    t.mode = Mode::NFM;
+    e.set(t);
+    e.calibrate(0);
+    Calibration c;
+    bool done = false;
+    for (int i = 0; i < 200 && !done; ++i) wait_ms(50), done = e.calibration(c);
+    CHECK(done && c.ok && std::fabs(c.ppm - 23.5f) < 0.15f && std::fabs(c.freq - 942.4e6) < 1, "the receiver's error is measured on a phone mast: %.2f ppm from %.1f MHz (%d bursts)", static_cast<double>(c.ppm), c.freq / 1e6, c.bursts);
+    t.ppm = c.ppm;
+    e.set(t);
+    e.calibrate(c.freq);
+    done = false;
+    for (int i = 0; i < 100 && !done; ++i) wait_ms(50), done = e.calibration(c);
+    CHECK(done && c.ok && std::fabs(c.change) < 0.1f, "measured again from the same mast, it agrees (%+.2f ppm)", static_cast<double>(c.change));
+}
+
 int main(int, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
@@ -749,6 +788,7 @@ int main(int, char** argv) {
     test_dmr();
     test_dmr_voice();
     test_radio_ids();
+    test_fcch();
     test_fft();
     test_bandplan();
     test_store();

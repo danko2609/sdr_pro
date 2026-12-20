@@ -52,6 +52,8 @@ struct Settings {
     double watch{0};       // dual watch: the second frequency, 0 for off
     Mode watch_mode{Mode::NFM};
     bool skip_dmr{true};   // watching: leave out digital voice, which is only a buzz here
+    bool auto_ppm{true};   // measure the receiver's error on phone masts by itself
+    double gsm{0};         // the phone mast channel that worked last time, 0 for none
 };
 
 class Store {

@@ -105,7 +105,9 @@ void meter(Canvas& c, int x, int y, int w, int h, float snr) {  // 0..40 dB
 const char* kSortNames[] = {"strongest first", "by frequency", "new first", "busiest first"};
 const char* kSquelchNames[] = {"Off", "1", "2", "3", "4", "5"};
 const char* kWidthNames[] = {"Narrow", "Normal", "Wide"};
-constexpr int kOptions = 11;
+constexpr int kOptions = 13;
+// Rows of Options that do something when Enter is pressed, rather than hold a value.
+bool action_row(int row) { return row == 11 || row == 12; }
 
 }  // namespace
 
@@ -125,6 +127,10 @@ Ui::Ui(Engine& e, Store& s) : eng_(e), store_(s), set_(s.settings) {
     for (int i = 0; i < static_cast<int>(bands().size()); ++i)
         if (&bands()[i] == &band_at(set_.freq)) band_row_ = i + 1;
     apply();
+    // The first thing the receiver does, before there is any sound to interrupt.
+    if (set_.auto_ppm) eng_.calibrate(set_.gsm);
+    cal_next_ = cal_quiet_ = millis();
+    cal_next_ += 10 * 60000L;
 }
 
 void Ui::save_scan() {
@@ -160,6 +166,10 @@ void Ui::apply() {
     t.watch = set_.watch;
     t.watch_mode = set_.watch_mode;
     t.skip_dmr = set_.skip_dmr && (dual() || monitor_);
+    if (view_ == View::Hunt) {
+        t.hunt = hunt_sound_;
+        t.squelch = 0;  // the finder has to hear the weakest trace
+    }
     eng_.set(t);
     settings_at_ = millis() + 1500;
     dirty_ = true;
@@ -177,8 +187,10 @@ void Ui::go(View v) {
         save_scan();
         eng_.stop_scan();  // one tuner: it either sweeps or plays, never both
     }
+    const bool hunt = view_ == View::Hunt || v == View::Hunt;
     view_ = v;
     dirty_ = true;
+    if (hunt) apply();
 }
 
 void Ui::tune(double f, bool follow_band) {
@@ -409,6 +421,14 @@ bool Ui::update() {
             sort_hits();
         } else if (!snap_.wide.empty() && snap_.frame != before && !snap_.seeking) {
             add_waterfall_row();
+            if (view_ == View::Hunt && !snap_.calibrating) {
+                // Quick to rise and a little slower to fall, so a passing dip doesn't hide the trend.
+                const float v = std::max(0.f, snap_.snr);
+                hunt_level_ += (v - hunt_level_) * (v > hunt_level_ ? 0.6f : 0.35f);
+                hunt_peak_ = std::max(hunt_peak_, hunt_level_);
+                hunt_trace_.push_front(hunt_level_);
+                if (hunt_trace_.size() > 308) hunt_trace_.pop_back();
+            }
         }
     }
     for (Message& m : eng_.take_messages()) {
@@ -458,6 +478,7 @@ bool Ui::update() {
         monitor_ = false;
         apply();
     }
+    check_tuning(now);
     if (view_ == View::Messages) message_row_ = std::min(message_row_, std::max(0, static_cast<int>(messages_.size()) - 1));
     double f;
     if (eng_.seek_result(f)) {
@@ -569,6 +590,7 @@ void Ui::key(const KeyPress& k) {
         case View::Saved: key_saved(k); break;
         case View::Options: key_options(k); break;
         case View::Messages: key_messages(k); break;
+        case View::Hunt: key_hunt(k); break;
         case View::Data:
             if (k.key == Key::Left || k.key == Key::Right || k.key == Key::Char) data_view_ = (data_view_ + 1) % 3;
             break;
@@ -638,6 +660,11 @@ void Ui::key_explore(const KeyPress& k) {
     }
     switch (ch) {
         case 'y': return go(View::Data);
+        case 'i':
+            if (dual()) return toast("The finder follows one frequency: tap U twice first", 2200);
+            hunt_peak_ = hunt_level_ = 0;
+            hunt_trace_.clear();
+            return go(View::Hunt);
         case 'u': {
             const long now = millis();
             if (std::getenv("SDR_KEY_DEBUG")) std::fprintf(stderr, "U gap %ld ms\n", now - u_tapped_);
@@ -888,7 +915,16 @@ void Ui::option(int row, int dir) {
             break;
         case 8: set_.skip_dmr = !set_.skip_dmr; break;
         case 9: set_.ppm = std::clamp(set_.ppm + static_cast<float>(dir), -200.f, 200.f); break;
-        case 10:
+        case 10: set_.auto_ppm = !set_.auto_ppm; break;
+        case 11:
+            if (!snap_.connected) return toast("No receiver");
+            if (snap_.calibrating) return toast("Already measuring");
+            cal_asked_ = true;
+            eng_.calibrate(set_.gsm);
+            snap_.calibrating = true;
+            toast("Measuring on a phone mast", 2000);
+            break;
+        case 12:
             if (set_.mode != Mode::WFM || !snap_.stereo || snap_.snr < 15) {
                 toast("Tune to a strong FM radio station first", 2500);
             } else {
@@ -914,7 +950,9 @@ std::string Ui::option_value(int row) const {
         case 6: return set_.peaks ? "On" : "Off";
         case 7: return set_.level ? "On" : "Off";
         case 8: return set_.skip_dmr ? "Left out" : "Played";
-        case 9: return fmt("%.1f ppm", set_.ppm);
+        case 9: return fmt("%.1f ppm", set_.ppm) + (cal_at_ ? ", phone mast" : "");
+        case 10: return set_.auto_ppm ? "On" : "Off";
+        case 11: return snap_.calibrating ? "measuring" : "press " I_ENTER;
         default: return "press " I_ENTER;
     }
 }
@@ -938,9 +976,9 @@ void Ui::key_messages(const KeyPress& k) {
 void Ui::key_options(const KeyPress& k) {
     if (k.key == Key::Up) option_row_ = (option_row_ + kOptions - 1) % kOptions;
     else if (k.key == Key::Down) option_row_ = (option_row_ + 1) % kOptions;
-    else if (option_row_ == 10 && k.key == Key::Enter) option(10, 1);
-    else if (option_row_ != 10 && (k.key == Key::Right || k.key == Key::Enter)) option(option_row_, 1);
-    else if (option_row_ != 10 && k.key == Key::Left) option(option_row_, -1);
+    else if (action_row(option_row_) && k.key == Key::Enter) option(option_row_, 1);
+    else if (!action_row(option_row_) && (k.key == Key::Right || k.key == Key::Enter)) option(option_row_, 1);
+    else if (!action_row(option_row_) && k.key == Key::Left) option(option_row_, -1);
     else if (k.key == Key::Char && (k.ch == 'o' || k.ch == 'O')) go(View::Explore);
 }
 
@@ -1080,8 +1118,14 @@ void Ui::draw(Canvas& c) {
         case View::Data: draw_data(c); break;
         case View::About: draw_about(c); break;
         case View::Help: draw_help(c); break;
+        case View::Hunt: draw_hunt(c); break;
     }
-    if (!snap_.connected && (view_ == View::Explore || view_ == View::Discover)) draw_missing(c);
+    if (snap_.calibrating && snap_.connected && (view_ == View::Explore || view_ == View::Hunt)) {
+        c.round_rect(60, 52, 200, 32, 5, kPanel);
+        c.text_centre(font_body, 160, 53, "Checking the tuning", kText);
+        c.text_centre(font_small, 160, 69, "on a phone mast, about two seconds", kDim);
+    }
+    if (!snap_.connected && (view_ == View::Explore || view_ == View::Discover || view_ == View::Hunt)) draw_missing(c);
     if (identifying_ && snap_.connected) draw_identify(c);
     if (entry_ != Entry::None) draw_entry(c);
     if (toast_until_) {
@@ -1472,7 +1516,7 @@ void Ui::draw_saved(Canvas& c) {
 }
 
 void Ui::draw_options(Canvas& c) {
-    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "DMR while watching", "Frequency correction", "Correct from this station"};
+    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "DMR while watching", "Frequency correction", "Correct by itself", "Correct from a phone mast", "Correct from this station"};
     static const char* notes[kOptions] = {
         "WFM for radio stations, NFM for two-way radio, AM for aircraft, USB, LSB and CW for amateurs.",
         "Narrow cuts neighbours and noise, wide sounds fuller.",
@@ -1483,7 +1527,9 @@ void Ui::draw_options(Canvas& c) {
         "Keeps a trace of the highest level, to catch short signals.",
         "Brings loud stations down and quiet ones up, so nothing hits your ear. A limiter stays on either way.",
         "DMR is digital voice that can't be turned into speech here. Left out, dual watch and Discover's watch stay silent on it.",
-        "Error of the crystal inside the receiver.",
+        "Error of the crystal inside the receiver. It drifts as the receiver warms up.",
+        "Checks on a phone mast when the app opens, while Discover sweeps, and after a quiet minute. Never while something plays.",
+        "Measures the error now on the strongest GSM phone mast between 935 and 948 MHz. Takes about two seconds.",
         "Measures the error on a strong FM radio station and corrects it.",
     };
     title(c, "Options", snap_.connected ? snap_.device + (snap_.lost ? ", " + std::to_string(snap_.lost) + " gaps" : "") : "no receiver");
@@ -1494,7 +1540,7 @@ void Ui::draw_options(Canvas& c) {
         if (i == option_row_) c.round_rect(2, y, 316, row_h - 1, 3, kLine);
         c.text(font_body, 8, y, names[i], kText);
         const std::string v = option_value(i);
-        c.text_right(font_body, 312, y, i == option_row_ && i != 10 ? I_LEFT " " + v + " " I_RIGHT : v, kAmber);
+        c.text_right(font_body, 312, y, i == option_row_ && !action_row(i) ? I_LEFT " " + v + " " I_RIGHT : v, kAmber);
     }
     c.rect(0, 125, Canvas::W, 1, kLine);
     c.paragraph(font_small, 8, 128, 306, 13, 2, notes[option_row_], kDim);
@@ -1507,7 +1553,7 @@ void Ui::draw_help(Canvas& c) {
          {"D", "Discover: sweep a band, list signals"}, {"N", "Bands and what lives there"}, {"L", "Bookmarks and history"}, {"K", "Save a bookmark"}, {"O", "Options"}},
         {{"M", "Mode: WFM NFM AM USB LSB CW"}, {"A", "Filter width"}, {"S", "Tuning step"}, {"W E", "Zoom out, zoom in"}, {"V B", "Volume down, up"}, {"Space", "Mute"},
          {"Q", "Squelch: silence the noise"}, {"P", "Peak hold"}, {"R", "Record to a WAV file"}},
-        {{"J", "Messages decoded from data"}, {"Y", "See the data itself"}, {"U U", "Dual watch on and off"}, {"U", "Move between the two"}, {"G", "Try the next likely partner"}, {"I", "About a band, or a channel"},
+        {{"J", "Messages decoded from data"}, {"Y", "See the data itself"}, {"U U", "Dual watch on and off"}, {"U", "Move between the two"}, {"G", "Try the next likely partner"}, {"I", "Find where a signal comes from"},
          {"M", "In Discover: watch for traffic"}, {"Esc", "Hold it to close the app"}, {"T", "Waterfall colours"}},
         {{"433.92", "Weather sensors and remotes"}, {"144.800", "Amateur positions (APRS)"}, {"162.025", "Ships (AIS)"}, {"403", "Weather balloons"}, {"466", "Pagers with text"},
          {"118-137", "Aircraft, in AM"}, {"156.800", "Marine channel 16"}, {"145.800", "The space station"}, {"868.1", "LoRa gadgets"}},
@@ -1717,4 +1763,124 @@ void Ui::draw_missing(Canvas& c) {
     if (!snap_.status.empty()) c.text_centre(font_small, 160, 104, "Plug it in again, then close and reopen SDR Pro", kDim);
     const int at = static_cast<int>(millis() / 250 % 5);
     for (int i = 0; i < 5; ++i) c.rect(140 + i * 9, 126 - (i == at ? 4 : 0), 5, 5, i == at ? kAmber : kLine);
+}
+
+// ---------------------------------------------------------------- frequency correction
+
+// Takes in what a measurement on a phone mast found, and asks for the next one now and then,
+// only at moments when nothing is lost by the receiver stepping away for two seconds.
+void Ui::check_tuning(long now) {
+    Calibration cal;
+    if (eng_.calibration(cal)) {
+        if (cal.ok) {
+            const float was = set_.ppm;
+            set_.ppm = std::round(cal.ppm * 10) / 10;
+            set_.gsm = cal.freq;
+            cal_at_ = now;
+            ++cal_count_;
+            apply();
+            if (cal_asked_ || std::fabs(set_.ppm - was) >= 0.5f) toast("Tuning corrected: " + fmt("%.1f ppm", set_.ppm) + ", from " + mhz(cal.freq), 2600);
+            // The receiver drifts most while it warms up, so it looks again sooner at first.
+            cal_next_ = now + (cal_count_ < 3 ? 10 : 30) * 60000L;
+        } else {
+            if (cal_asked_) toast(cal.why + ". Try a strong FM station instead.", 3500);
+            set_.gsm = 0;
+            cal_next_ = now + 60 * 60000L;
+        }
+        cal_asked_ = false;
+        settings_at_ = now + 1500;
+        dirty_ = true;
+    }
+    // Quiet: the squelch has kept everything out for a minute, and nothing else is going on.
+    const bool quiet = set_.squelch > 0 && !snap_.open && !dual() && !monitor_ && rec_path_.empty() && !identifying_ && !snap_.seeking &&
+                       view_ != View::Hunt && !(view_ == View::Discover && snap_.scanning);
+    if (!quiet) cal_quiet_ = now;
+    if (!set_.auto_ppm || !snap_.connected || snap_.calibrating || now < cal_next_) return;
+    const bool sweeping = view_ == View::Discover && snap_.scanning;
+    if (sweeping || (quiet && now - cal_quiet_ > 60000)) {
+        eng_.calibrate(set_.gsm);
+        snap_.calibrating = true;
+        cal_next_ = now + 5 * 60000L;  // in case no answer comes
+    }
+}
+
+// ---------------------------------------------------------------- signal finder
+
+void Ui::key_hunt(const KeyPress& k) {
+    const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
+    if (k.key == Key::Left || k.key == Key::Right) {
+        step_by(k.key == Key::Right ? 1 : -1);
+        hunt_peak_ = hunt_level_ = 0;
+        hunt_trace_.clear();
+    } else if (k.key == Key::Enter || ch == 'p') {
+        hunt_peak_ = hunt_level_;
+        toast("Best so far starts again from here", 1200);
+    } else if (ch == 't') {
+        hunt_sound_ = 3 - hunt_sound_;
+        apply();
+        toast(hunt_sound_ == 1 ? "Beeps: higher and faster when stronger" : "The signal's own sound", 1600);
+    } else if (ch == 'v' || ch == 'b') {
+        set_.volume = std::clamp(set_.volume + (ch == 'b' ? 1 : -1), 0, 10);
+        mute_ = false;
+        apply();
+        toast("Volume " + std::to_string(set_.volume), 900);
+    } else if (ch == ' ') {
+        mute_ = !mute_;
+        apply();
+    } else if (ch == 'i') {
+        go(View::Explore);
+    }
+}
+
+// One big reading, how it compares with the best so far, and the last twelve seconds of it,
+// so turning on the spot or walking a few steps shows which way it grows.
+void Ui::draw_hunt(Canvas& c) {
+    title(c, "Find the transmitter", mhz(set_.freq) + " MHz " + mode_name(set_.mode));
+    const float now = hunt_level_, best = hunt_peak_;
+    constexpr float kTop = 45;  // dB at the right end of the bar and the top of the graph
+
+    const bool heard = now >= 3;
+    int x = c.text(font_freq, 8, 20, fmt("%.0f", now), heard ? kAmber : kDim);
+    c.text(font_body, x + 4, 29, "dB", kDim);
+    // How this moment compares with the best so far.
+    std::string vs;
+    Rgb vs_ink = kDim;
+    if (!heard) vs = "nothing heard";
+    else if (best - now < 1.5f) vs = "the strongest yet", vs_ink = kMint;
+    else vs = fmt("%.0f dB under the best", best - now), vs_ink = best - now > 6 ? kRose : kAmber;
+    c.text_right(font_body, Canvas::W - 8, 24, vs, vs_ink);
+    c.text_right(font_small, Canvas::W - 8, 39, "best " + fmt("%.0f dB", best), kDim);
+
+    // The bar, with the best so far marked on it.
+    const int bx = 8, bw = Canvas::W - 16, by = 54, bh = 14;
+    c.round_rect(bx, by, bw, bh, 3, kPanel);
+    const int fill = static_cast<int>(std::clamp(now / kTop, 0.f, 1.f) * static_cast<float>(bw));
+    if (fill > 0) c.round_rect(bx, by, fill, bh, 3, snap_.clipping ? kRose : now > 20 ? kMint : kAmber);
+    const int px = bx + static_cast<int>(std::clamp(best / kTop, 0.f, 1.f) * static_cast<float>(bw - 2));
+    if (best > 0) c.rect(px, by - 2, 2, bh + 4, kText);
+
+    // The last twelve seconds, newest on the right.
+    const int gy = 74, gh = 54;
+    c.rect(0, gy, Canvas::W, gh, kInk);
+    auto y_of = [&](float db) { return gy + gh - 1 - static_cast<int>(std::clamp(db / kTop, 0.f, 1.f) * (gh - 1)); };
+    for (int db = 10; db < kTop; db += 10) c.rect(0, y_of(static_cast<float>(db)), Canvas::W, 1, kPanel);
+    if (best > 0)
+        for (int i = 0; i < Canvas::W; i += 6) c.rect(i, y_of(best), 3, 1, kDim);
+    const int n = static_cast<int>(hunt_trace_.size());
+    for (int i = 0; i < n && i < Canvas::W - 12; ++i) {
+        const int xx = Canvas::W - 7 - i, yy = y_of(hunt_trace_[i]);
+        c.rect(xx, yy, 1, gy + gh - yy, kAmber, 70);
+        c.rect(xx, yy, 1, 2, kAmber);
+    }
+    c.text(font_small, 6, gy + 1, "last 12 s", kDim);
+
+    // What to do next, depending on how it is going.
+    std::string tip;
+    Rgb tip_ink = kDim;
+    if (snap_.clipping) tip = "Very close: the receiver is overloaded. Take the antenna off and go on.", tip_ink = kRose;
+    else if (!heard) tip = "Nothing heard here yet. Walk on and watch the graph.";
+    else if (now > 30) tip = "Strong. If it stops rising, take the antenna off to pin it down.";
+    else tip = "Hold it to your chest and turn slowly: it is weakest when your back faces the transmitter.";
+    c.paragraph(font_small, 6, 131, 308, 12, 2, tip, tip_ink);
+    hints(c, I_LEFT I_RIGHT " Tune|" I_ENTER " New best|T " + std::string(hunt_sound_ == 1 ? "Sound" : "Beeps") + "|V B Volume|Esc Back");
 }

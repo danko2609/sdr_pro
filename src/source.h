@@ -23,4 +23,5 @@ protected:
 
 // Empty pointer with a plain-language reason when there is no usable receiver.
 std::unique_ptr<Source> open_v4l2_source(std::string& error);
-std::unique_ptr<Source> make_sim_source(bool realtime);
+// ppm: how far the simulated crystal is off.
+std::unique_ptr<Source> make_sim_source(bool realtime, float ppm = 0);

@@ -24,7 +24,7 @@ public:
     void finish();  // saves everything
 
 private:
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Messages, Data, About };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Messages, Data, About, Hunt };
     enum class Entry { None, Frequency, Name, Pair };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
@@ -48,6 +48,7 @@ private:
     void key_messages(const KeyPress& k);
     void key_entry(const KeyPress& k);
     void key_identify(const KeyPress& k);
+    void key_hunt(const KeyPress& k);
 
     void draw_explore(Canvas& c);
     void draw_discover(Canvas& c);
@@ -60,6 +61,8 @@ private:
     void draw_detail(Canvas& c);
     void draw_data(Canvas& c);
     void draw_about(Canvas& c);
+    void draw_hunt(Canvas& c);
+    void check_tuning(long now);
     const Band* about_{nullptr};
     int data_view_{0};
     float last_symbols_{0};
@@ -150,6 +153,18 @@ private:
     Finding finding_;
     std::map<std::string, float> votes_;
     int findings_{0};
+
+    // Frequency correction from phone masts
+    bool cal_asked_{false};  // the person asked for this one, so say how it went
+    int cal_count_{0};       // measurements that worked this session
+    long cal_next_{0};       // when to measure again by itself
+    long cal_quiet_{0};      // since when nothing has been heard
+    long cal_at_{0};         // when the last one worked
+
+    // Signal finder
+    int hunt_sound_{1};  // 1 beeps, 2 the signal itself
+    float hunt_level_{0}, hunt_peak_{0};
+    std::deque<float> hunt_trace_;  // newest first
 
     Entry entry_{Entry::None};
     std::string text_, rec_path_;
