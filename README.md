@@ -21,8 +21,13 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 - **Identify**: measures width, modulation, symbol rate and tones, then names the likely signal and says why,
   and marks it as open, coded or encrypted.
 - **Reads what is open**: weather sensors and remotes on 433 MHz, amateur positions and weather (APRS), ship
-  reports (AIS), pager text (POCSAG), weather balloons (RS41), DMR channel details and Morse identifiers. They
-  collect in Messages, on the J key.
+  reports (AIS), pager text (POCSAG), weather balloons (RS41), aircraft text (ACARS), utility meters on 868.95
+  (wireless M-Bus: who the meter is, and the reading when it isn't encrypted), DMR channel details and Morse
+  identifiers. They collect in Messages, on the J key; I there shows a message whole.
+- **Pictures**: SSTV from radio amateurs and from the space station on 145.800 (Robot, Martin, Scottie and PD
+  modes), drawn as they come in and saved in the app's pictures folder.
+- **Airband**: aircraft and towers in AM, with the sound trimmed to the voice band so there is less hiss. Type
+  a channel as charts print it (118.010) and the app tunes the frequency it means (118.0083).
 - **DMR speech**: unencrypted DMR calls are played as speech, with the caller's callsign, name and town from the
   public RadioID.net list. Encrypted calls stay silent. Each call is noted in Messages.
 - **Tells speech from music**: a VOICE or MUSIC tag on what you are listening to, and on signals in the list.

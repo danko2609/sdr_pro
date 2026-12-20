@@ -25,6 +25,13 @@ struct Band {
 // The matching half of a repeater or duplex pair, or 0 when the frequency has none.
 double paired_freq(double hz);
 
+// Airband channels have been named on a 5 kHz grid since 8.33 kHz spacing came in: channel
+// 118.005 is 118.000 MHz, 118.010 is 118.0083 and 118.015 is 118.0167. A typed channel name
+// becomes the frequency it stands for; anything else comes back unchanged.
+double airband_from_name(double hz);
+// The channel name for an 8.33 kHz airband frequency whose name differs from it, else "".
+std::string airband_name(double hz);
+
 struct KnownFreq {
     double freq;
     const char* name;

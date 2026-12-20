@@ -3,6 +3,7 @@
 #include "source.h"
 
 #include <cmath>
+#include <cstdio>
 
 // Frequencies follow the European common allocations (CEPT/ERC Report 25). Countries differ in details.
 const std::vector<Band>& bands() {
@@ -18,8 +19,8 @@ const std::vector<Band>& bands() {
          "Each television channel is 8 MHz wide, which is four times more than this receiver can see at once, so you only ever catch a slice. It looks like a rectangular raised floor with sharp edges. The content is digital video, free to receive but far beyond what this app can decode."},
 
         {"Airband voice", "Aviation", 117.975e6, 137e6, Mode::AM, 25e3 / 3, 8e3, 25e3 / 3, false,
-         "Pilots and air traffic control, in AM. Short calls; keep scanning. 121.5 is the emergency channel.",
-         "Aviation still uses AM, deliberately: when two pilots talk at once you hear both, instead of one blocking the other, which is a safety feature. Calls are short, so sit on a frequency and wait. Channels are spaced 8.33 kHz apart these days, which is why the tuning step here looks like an odd number."},
+         "Pilots and air traffic control, in AM. 121.5 is the emergency channel; 131.725 carries aircraft text (ACARS).",
+         "Aviation still uses AM, deliberately: when two pilots talk at once you hear both, instead of one blocking the other, which is a safety feature. Calls are short, so sit on a frequency and wait. Channels are spaced 8.33 kHz apart these days, which is why the tuning step here looks like an odd number. Charts name them on a 5 kHz grid, so 118.010 really means 118.0083: type the name as printed and the app tunes the right frequency. On 131.525, 131.725 and 131.825 aircraft also send short text messages (ACARS), which sound like a rasping chirp; the app reads them into Messages."},
         {"Air navigation", "Aviation", 108e6, 117.975e6, Mode::AM, 50e3, 25e3, 50e3, false,
          "VOR and ILS beacons. Steady carriers near airports with a Morse identifier.",
          "These are navigation beacons, not voices. A VOR sends a steady carrier with a Morse identifier of two or three letters repeating every few seconds, which tells a pilot which beacon they have found. Tune one in AM and listen for the letters; the app will read them out for you."},
@@ -36,7 +37,7 @@ const std::vector<Band>& bands() {
 
         {"2 m amateur", "Amateur", 144e6, 146e6, Mode::NFM, 12.5e3, 12e3, 0, false,
          "Radio amateurs. SSB and Morse at the bottom, APRS on 144.800, FM repeaters from 145.6.",
-         "Licensed amateurs, and the most varied band you can listen to. The bottom is weak-signal work in single sideband and Morse, 144.800 carries APRS position data that this app decodes, and from 145.6 upwards sit FM repeaters that relay handheld radios across a whole region. 145.800 is the space station.", -600e3, 145.5875e6, 145.8125e6},
+         "Licensed amateurs, and the most varied band you can listen to. The bottom is weak-signal work in single sideband and Morse, 144.800 carries APRS position data that this app decodes, and from 145.6 upwards sit FM repeaters that relay handheld radios across a whole region. 145.800 is the space station, which now and then sends pictures (SSTV) that the app draws in Messages. Amateurs swap pictures on 144.500 too.", -600e3, 145.5875e6, 145.8125e6},
         {"70 cm amateur", "Amateur", 430e6, 440e6, Mode::NFM, 12.5e3, 12e3, 0, false,
          "Radio amateurs: FM and digital repeaters, satellites at 435 to 438.",
          "Amateurs again, with more repeaters and digital modes than 2 m, and a quieter noise floor. Between 435 and 438 MHz are amateur satellites: small spacecraft that repeat signals while they pass overhead for a few minutes at a time.", -7.6e6, 438.0e6, 440.0e6},
@@ -56,7 +57,7 @@ const std::vector<Band>& bands() {
          "A licence-free band shared by everything cheap and wireless: car keys, doorbells, weather stations, tyre pressure sensors, garage doors. Transmissions last a fraction of a second, so leave the app sitting on 433.92 and wait. This app reads the common weather sensors; car keys use a rolling code that changes every press and stays closed."},
         {"868 MHz gadgets", "Data", 863e6, 870e6, Mode::NFM, 25e3, 50e3, 0, false,
          "LoRa, smart meters, alarms and home automation. Short bursts, 868.0 to 868.6 is busiest.",
-         "The other licence-free band, used where more data is needed: LoRa, smart meters, alarms and home automation. Bursts are longer than at 433 MHz but still brief. Each device is limited in how often it may transmit, which is why you often wait minutes between bursts."},
+         "The other licence-free band, used where more data is needed: LoRa, smart meters, alarms and home automation. Bursts are longer than at 433 MHz but still brief. Each device is limited in how often it may transmit, which is why you often wait minutes between bursts. Water, heat and gas meters on 868.95 say who they are in the clear, and the app shows that in Messages; most encrypt the reading itself, which stays private."},
         {"169 MHz meters", "Data", 169.4e6, 169.8125e6, Mode::NFM, 12.5e3, 12.5e3, 12.5e3, false,
          "Smart meters and trackers.",
          "A narrow band set aside across Europe for meter reading: water, gas and heat meters sending a few bytes at a time, plus some tracking devices. Quiet, but a good place to see how little radio a useful message needs."},
@@ -116,10 +117,40 @@ double paired_freq(double hz) {
     return pair >= Source::kMin && pair <= Source::kMax ? pair : 0;
 }
 
+namespace {
+bool in_airband(double hz) { return hz >= 117.975e6 && hz <= 137e6; }
+}  // namespace
+
+double airband_from_name(double hz) {
+    if (!in_airband(hz)) return hz;
+    const long khz = std::lround(hz / 1e3);
+    if (std::fabs(hz - static_cast<double>(khz) * 1e3) > 1) return hz;  // typed more exactly than a name
+    switch (khz % 25) {
+    case 5: return static_cast<double>(khz - 5) * 1e3;
+    case 10: return static_cast<double>(khz - 10) * 1e3 + 25e3 / 3;
+    case 15: return static_cast<double>(khz - 15) * 1e3 + 50e3 / 3;
+    default: return hz;
+    }
+}
+
+std::string airband_name(double hz) {
+    if (!in_airband(hz)) return "";
+    const double base = std::floor((hz + 200) / 25e3) * 25e3, off = hz - base;
+    int name = 0;
+    if (std::fabs(off - 25e3 / 3) < 200) name = 10;
+    else if (std::fabs(off - 50e3 / 3) < 200) name = 15;
+    else return "";
+    char b[16];
+    std::snprintf(b, sizeof b, "%.3f", (base + name * 1e3) / 1e6);
+    return b;
+}
+
 const std::vector<KnownFreq>& known_freqs() {
     static const std::vector<KnownFreq> k = [] {
         std::vector<KnownFreq> v = {
             {121.5e6, "Air emergency", Mode::AM},       {123.1e6, "Air search and rescue", Mode::AM},
+            {131.525e6, "Aircraft text (ACARS)", Mode::AM}, {131.725e6, "Aircraft text (ACARS)", Mode::AM},
+            {131.825e6, "Aircraft text (ACARS)", Mode::AM}, {136.975e6, "Aircraft data (VDL2)", Mode::AM},
             {243.0e6, "Military emergency", Mode::AM},  {137.1e6, "Meteor-M satellite", Mode::NFM},
             {137.9e6, "Meteor-M satellite", Mode::NFM}, {144.3e6, "2 m SSB calling", Mode::USB},
             {144.8e6, "APRS position data", Mode::NFM}, {145.5e6, "2 m FM calling", Mode::NFM},

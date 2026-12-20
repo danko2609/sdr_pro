@@ -397,6 +397,7 @@ struct Profile {
 const Profile kProfiles[] = {
     {"FM radio station", 87.4e6, 108.1e6, 45e3f, 260e3f, bit(Kind::BroadcastFm) | bit(Kind::Other) | kWide, 0, Mode::WFM, "Music and speech. Tune to the middle and wait a few seconds for its name."},
     {"Air navigation beacon", 108e6, 117.975e6, 100, 25e3f, kAm | bit(Kind::Other), 0, Mode::AM, "VOR or ILS. Listen in AM for a slow Morse identifier."},
+    {"Aircraft text (ACARS)", 131.52e6, 131.83e6, 2e3f, 14e3f, kAm | bit(Kind::Other), 0, Mode::AM, "Short bursts of text between aircraft and the ground, a rasping chirp.", Openness::Coded, "SDR Pro reads these: the messages appear in Messages."},
     {"Aircraft or tower voice", 117.975e6, 137e6, 100, 12e3f, kAm, 0, Mode::AM, "Pilots and controllers take turns on one frequency."},
     {"Aircraft data (VDL)", 136.6e6, 137e6, 10e3f, 25e3f, kPsk, 10500, Mode::AM, "Digital messages between aircraft and ground.", Openness::Coded, ""},
     {"Weather satellite", 137e6, 138e6, 30e3f, 150e3f, kPsk | kFm | bit(Kind::BroadcastFm), 72000, Mode::NFM, "Meteor-M picture data, only while it passes overhead.", Openness::Coded, ""},

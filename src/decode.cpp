@@ -2,6 +2,8 @@
 #include "radio_ids.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -925,6 +927,17 @@ bool MorseDecoder::take(std::string& id) {
 
 bool Decoders::dmr_here(double f, Mode m) { return m == Mode::NFM && ((f >= 136e6 && f <= 174e6) || (f >= 400e6 && f <= 470e6)); }
 
+// Airband channels in AM, where aircraft and ground stations also send ACARS text.
+bool Decoders::acars_here(double f, Mode m) { return m == Mode::AM && f >= 117.975e6 && f <= 137e6; }
+
+bool Decoders::acars_channel() const {
+    static const double channels[] = {131.525e6, 131.550e6, 131.725e6, 131.825e6};  // Europe, and the worldwide one
+    if (!acars_on_) return false;
+    for (double c : channels)
+        if (std::fabs(freq_ - c) < 3e3) return true;
+    return false;
+}
+
 void Decoders::select(double f, Mode m) {
     if (f == freq_ && m == mode_) return;
     freq_ = f;
@@ -938,6 +951,14 @@ void Decoders::select(double f, Mode m) {
     ais_on_ = fm && f >= 161.9e6 && f <= 162.1e6;
     morse_on_ = m == Mode::CW || (m == Mode::AM && f >= 108e6 && f <= 118e6);
     dcs_on_ = fm;  // any two-way radio channel may carry a squelch code
+    acars_on_ = acars_here(f, m);
+    acars_ = {};
+    meter_on_ = f >= 868.85e6 && f <= 869.05e6;  // modes T and C share 868.95
+    meter_ = {};
+    // Pictures come on FM in the amateur bands, the space station's on 145.800 among them.
+    sstv_on_ = fm && ((f >= 144e6 && f <= 146e6) || (f >= 430e6 && f <= 440e6));
+    if (sstv_.picture()) sstv_.picture()->done = true;  // tuned away: what came in is all there is
+    sstv_ = {};
     aprs_ = {};
     pager_ = {};
     ais_ = {};
@@ -962,6 +983,10 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
     if (balloon_on_) balloon_.push(fm, r), flush("Balloon");
     if (pager_on_) pager_.push(fm, r), flush("Pager");
     if (ais_on_) ais_.push(fm, r), flush("Ship");
+    if (acars_on_) acars_.push(audio, r), flush("Aircraft");
+    if (meter_on_) meter_.push(iq, n, r), flush("Meter");
+    if (sstv_on_)
+        if (auto p = sstv_.push(fm)) out.push_back({static_cast<long>(std::time(nullptr)), freq_, "Picture", p->mode + " picture", "", p});
     if (dmr_on_) {
         dmr_.push(fm);
         bursts_.clear();
@@ -990,9 +1015,15 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
 }
 
 std::string Decoders::status() const {
+    if (sstv_on_ && sstv_.busy()) {
+        const auto& p = *sstv_.picture();
+        return "picture coming in, " + std::to_string(100 * p.rows / std::max(1, p.height)) + "%";
+    }
     if (dmr_on_ && !dmr_.status().empty()) return dmr_.status();
     if (morse_on_ && mode_ == Mode::CW && !morse_.text().empty()) return morse_.text();
     if (ais_on_) return "waiting for a ship report";
+    if (meter_on_) return "waiting for a meter";
+    if (acars_channel()) return "waiting for aircraft data";
     if (sensor_on_) return "waiting for a sensor";
     if (pager_on_) return "";
     if (aprs_on_ && std::fabs(freq_ - 144.8e6) < 2e3) return "waiting for APRS";
@@ -1200,4 +1231,454 @@ bool AisDecoder::parse(const uint8_t* d, size_t bits, Report& out) {
         return true;
     }
     return false;
+}
+
+// ---------------------------------------------------------------- aircraft (ACARS)
+
+namespace {
+constexpr uint8_t kSyn = 0x16, kSoh = 0x01, kEtx = 0x83, kEtb = 0x97;  // with their parity bits
+
+bool odd_parity(uint8_t c) {
+    int n = 0;
+    for (int i = 0; i < 8; ++i) n += c >> i & 1;
+    return n & 1;
+}
+
+// CRC-16 with the bits reversed and no starting value, as ACARS sends it: over the block and its
+// two check bytes it comes to zero.
+uint16_t crc_acars(const uint8_t* d, size_t n, uint16_t c = 0) {
+    for (size_t i = 0; i < n; ++i) {
+        c ^= d[i];
+        for (int k = 0; k < 8; ++k) c = static_cast<uint16_t>(c & 1 ? (c >> 1) ^ 0x8408 : c >> 1);
+    }
+    return c;
+}
+
+bool acars_whole(const std::vector<uint8_t>& b, const uint8_t crc[2]) { return crc_acars(crc, 2, crc_acars(b.data(), b.size())) == 0; }
+
+// What the two-character label says the message is about. Only the common, well-known ones.
+const char* acars_label(const std::string& l) {
+    static const struct { const char* label; const char* what; } labels[] = {
+        {"_d", "Link check"},          {"SQ", "Ground station beacon"},   {"Q0", "Link test"},
+        {"H1", "Flight computer"},     {"5Z", "Airline message"},         {"SA", "Link status"},
+        {"B6", "Position for air traffic control"},                       {"A6", "Asks for position reports"},
+        {"C1", "Cockpit printer"},     {"RA", "Cockpit printer"},         {"10", "Times and position"},
+    };
+    for (const auto& x : labels)
+        if (l == x.label) return x.what;
+    return nullptr;
+}
+}  // namespace
+
+void AcarsDecoder::push(const std::vector<float>& audio, std::vector<Report>& out) {
+    // Each bit is one whole cycle of 2400 Hz or half a cycle of 1200 Hz, and the phase runs on
+    // from bit to bit, so the wave is at a peak or a trough at every bit boundary. The low tone
+    // flips which one, and so does a change of bit: the sign at each boundary is the bit itself.
+    // This shape picks out the wave around a boundary, whichever tones lie either side.
+    static const auto shape = [] {
+        std::array<float, 21> w{};
+        for (int j = 0; j < 21; ++j) {
+            const float t = static_cast<float>(j - 10) / 20;
+            w[j] = (std::cos(2 * kPi * t) + std::cos(kPi * t)) / 2;
+        }
+        return w;
+    }();
+    for (float x : audio) {
+        ++n_;
+        ring_[at_] = x;
+        at_ = at_ == 20 ? 0 : at_ + 1;
+        float y = 0;
+        for (int j = 0, k = at_; j < 21; ++j, k = k == 20 ? 0 : k + 1) y += shape[j] * ring_[k];
+        // Boundaries are where the filtered wave is largest on average; between two bits of the
+        // low tone it passes through zero. Each of the 20 places in a bit keeps a running score.
+        const int p = static_cast<int>(n_ % 20);
+        score_[p] += (std::fabs(y) - score_[p]) / 16;
+        if (p != pick_) continue;
+        bit((y > 0) != flip_, out);
+        // Follow the best place one sample at a time, so noise cannot throw the clock about.
+        int best = pick_;
+        for (int k = 0; k < 20; ++k)
+            if (score_[k] > score_[best]) best = k;
+        if (score_[best] > 1.1f * score_[pick_]) {
+            const int d = (best - pick_ + 30) % 20 - 10;
+            pick_ = (pick_ + (d > 0 ? 1 : 19)) % 20;
+        }
+    }
+}
+
+void AcarsDecoder::bit(int b, std::vector<Report>& out) {
+    shift_ = static_cast<uint8_t>(shift_ >> 1 | b << 7);  // characters arrive low bit first
+    if (state_ == State::Hunt) {
+        // Which way up the bits come out depends on how the radio's tone started. A turned-over
+        // sync character says so, and from then on the bits are turned back.
+        if (shift_ == kSyn || shift_ == static_cast<uint8_t>(~kSyn)) {
+            if (shift_ != kSyn) flip_ = !flip_;
+            state_ = State::Sync;
+            bits_ = 0;
+        }
+        return;
+    }
+    if (++bits_ < 8) return;
+    bits_ = 0;
+    byte(shift_, out);
+}
+
+void AcarsDecoder::byte(uint8_t c, std::vector<Report>& out) {
+    switch (state_) {
+    case State::Sync:
+        if (c == kSyn) state_ = State::Start;
+        else if (c == static_cast<uint8_t>(~kSyn)) flip_ = !flip_;
+        else state_ = State::Hunt;
+        return;
+    case State::Start:
+        state_ = c == kSoh ? State::Text : State::Hunt;
+        block_.clear();
+        return;
+    case State::Text: {
+        block_.push_back(c);
+        int bad = 0;
+        for (uint8_t k : block_) bad += !odd_parity(k);
+        if (bad > 2 || block_.size() > 240) state_ = State::Hunt;
+        else if (block_.size() >= 13 && (c == kEtx || c == kEtb)) state_ = State::Check1;
+        return;
+    }
+    case State::Check1:
+        check_[0] = c;
+        state_ = State::Check2;
+        return;
+    case State::Check2: {
+        check_[1] = c;
+        state_ = State::Hunt;
+        Report r;
+        if (!repair(block_, check_) || !parse(block_.data(), block_.size(), r)) return;
+        // Aircraft repeat a block until the ground answers; one copy is enough.
+        const std::string key = r.from + r.text;
+        if (key == last_ && n_ - last_at_ < 48000L * 30) return;
+        last_ = key;
+        last_at_ = n_;
+        out.push_back(r);
+        return;
+    }
+    case State::Hunt: return;
+    }
+}
+
+bool AcarsDecoder::repair(std::vector<uint8_t>& b, const uint8_t crc[2]) {
+    std::vector<size_t> bad;
+    for (size_t i = 0; i < b.size(); ++i)
+        if (!odd_parity(b[i])) bad.push_back(i);
+    if (bad.empty()) return acars_whole(b, crc);
+    if (bad.size() > 2) return false;
+    // A byte with the wrong parity has one bit wrong; try each, and let the checksum decide.
+    const size_t a = bad[0], z = bad.size() == 2 ? bad[1] : bad[0];
+    for (int i = 0; i < 8; ++i)
+        for (int k = 0; k < (bad.size() == 2 ? 8 : 1); ++k) {
+            b[a] ^= static_cast<uint8_t>(1 << i);
+            if (bad.size() == 2) b[z] ^= static_cast<uint8_t>(1 << k);
+            if (acars_whole(b, crc)) return true;
+            b[a] ^= static_cast<uint8_t>(1 << i);
+            if (bad.size() == 2) b[z] ^= static_cast<uint8_t>(1 << k);
+        }
+    return false;
+}
+
+bool AcarsDecoder::parse(const uint8_t* d, size_t n, Report& out) {
+    if (n < 13) return false;
+    auto ch = [&](size_t i) { return static_cast<char>(d[i] & 0x7F); };
+    auto clean = [](std::string s) {
+        for (char& c : s)
+            if (c < 32 || c > 126) c = ' ';
+        size_t a = s.find_first_not_of(" ."), e = s.find_last_not_of(' ');
+        return a == std::string::npos ? std::string() : s.substr(a, e - a + 1);
+    };
+    std::string reg;
+    for (size_t i = 1; i < 8; ++i) reg += ch(i);
+    reg = clean(reg);
+    std::string label{ch(9), ch(10)};
+    if (label[1] == 0x7F) label[1] = 'd';
+    const char block = ch(11);
+    const bool down = block >= '0' && block <= '9';  // aircraft number their blocks, the ground letters them
+    std::string flight, text;
+    if (ch(12) == 0x02) {
+        size_t at = 13;
+        const size_t end = n - 1;  // the closing ETX or ETB
+        if (down && end >= at + 10) {
+            at += 4;  // message number
+            for (size_t i = at; i < at + 6; ++i) flight += ch(i);
+            flight = clean(flight);
+            at += 6;
+        }
+        for (size_t i = at; i < end; ++i) {
+            const char c = ch(i);
+            text += c == '\r' || c == '\n' ? ' ' : c;
+        }
+        text = clean(text);
+        // Runs of spaces from line breaks read badly on a small screen.
+        std::string tight;
+        for (char c : text)
+            if (c != ' ' || tight.empty() || tight.back() != ' ') tight += c;
+        text = tight;
+    }
+    if (label == "SQ") {
+        out.from = "Ground station";
+        out.text = "Beacon" + (text.empty() ? std::string() : ": " + text);
+        return true;
+    }
+    if (reg.empty() && flight.empty()) return false;
+    out.from = flight.empty() ? reg : reg.empty() ? flight : flight + " " + reg;
+    const char* what = acars_label(label);
+    out.text = std::string(down ? "From the plane. " : "To the plane. ") + (what ? what : "Label " + label);
+    if (!text.empty()) out.text += ": " + text;
+    return true;
+}
+
+// ---------------------------------------------------------------- utility meters (wireless M-Bus)
+
+namespace {
+// EN 13757-4: CRC-16 with polynomial 0x3D65, sent inverted, high byte first.
+bool mbus_crc_ok(const uint8_t* d, size_t n) {
+    uint16_t c = 0;
+    for (size_t i = 0; i < n; ++i) {
+        c = static_cast<uint16_t>(c ^ d[i] << 8);
+        for (int k = 0; k < 8; ++k) c = static_cast<uint16_t>(c & 0x8000 ? c << 1 ^ 0x3D65 : c << 1);
+    }
+    c = static_cast<uint16_t>(~c);
+    return d[n] == (c >> 8) && d[n + 1] == (c & 0xFF);
+}
+
+// Mode T sends each half byte as six chips with three ones, so the radio never sits on one tone.
+int from_3of6(int six) {
+    static const int codes[16] = {0x16, 0x0D, 0x0E, 0x0B, 0x1C, 0x19, 0x1A, 0x13, 0x2C, 0x25, 0x26, 0x23, 0x34, 0x31, 0x32, 0x29};
+    for (int i = 0; i < 16; ++i)
+        if (codes[i] == six) return i;
+    return -1;
+}
+
+const char* meter_kind(int type) {
+    switch (type) {
+    case 0x02: return "Electricity meter";
+    case 0x03: return "Gas meter";
+    case 0x04: case 0x0C: return "Heat meter";
+    case 0x06: case 0x15: return "Hot water meter";
+    case 0x07: return "Water meter";
+    case 0x08: return "Heating cost allocator";
+    case 0x0A: case 0x0B: return "Cooling meter";
+    case 0x0D: return "Heat and cooling meter";
+    case 0x16: return "Cold water meter";
+    case 0x1A: return "Smoke alarm";
+    case 0x1B: return "Room sensor";
+    case 0x28: return "Waste water meter";
+    case 0x31: case 0x32: case 0x33: case 0x36: case 0x37: return "Meter radio relay";
+    default: return "Meter";
+    }
+}
+
+const char* meter_maker(const std::string& code) {
+    static const struct { const char* code; const char* name; } makers[] = {
+        {"KAM", "Kamstrup"}, {"DME", "Diehl"}, {"TCH", "Techem"}, {"ITW", "Itron"}, {"SEN", "Sensus"}, {"QDS", "Qundis"},
+        {"APA", "Apator"},   {"ZRI", "Zenner"}, {"LUG", "Landis+Gyr"}, {"ELS", "Elster"}, {"HYD", "Hydrometer"},
+        {"BMT", "B Meters"}, {"EFE", "Engelmann"}, {"SON", "Sontex"}, {"ISK", "Iskraemeco"}, {"MAD", "Maddalena"}, {"AMT", "Aquametro"},
+    };
+    for (const auto& m : makers)
+        if (code == m.code) return m.name;
+    return nullptr;
+}
+
+std::string number(double v, const char* unit) {
+    char b[48];
+    std::snprintf(b, sizeof b, "%.10g %s", v, unit);
+    return b;
+}
+
+// The first current readings in plain data records: energy, volume, or cost allocator units.
+std::string meter_reading(const uint8_t* p, size_t n) {
+    static const int lengths[16] = {0, 1, 2, 3, 4, 4, 6, 8, 0, 1, 2, 3, 4, -1, 6, -1};
+    std::string out;
+    size_t i = 0;
+    int found = 0;
+    while (i < n && found < 2) {
+        const uint8_t dif = p[i++];
+        if (dif == 0x2F) continue;  // filler
+        if ((dif & 0x0F) == 0x0F || lengths[dif & 0x0F] < 0) break;  // maker's own data from here on
+        bool more = dif & 0x80;
+        int storage = dif >> 6 & 1;
+        while (more && i < n) {
+            const uint8_t e = p[i++];
+            storage |= (e & 0x0F) << 1;
+            more = e & 0x80;
+        }
+        if (i >= n) break;
+        const uint8_t vif = p[i++];
+        more = vif & 0x80;
+        while (more && i < n) more = p[i++] & 0x80;
+        const int len = lengths[dif & 0x0F];
+        if (i + static_cast<size_t>(len) > n) break;
+        double v = 0;
+        const bool bcd = (dif & 0x0F) >= 9;
+        for (int k = len - 1; k >= 0; --k) v = bcd ? v * 100 + (p[i + k] >> 4) * 10 + (p[i + k] & 15) : v * 256 + p[i + k];
+        i += static_cast<size_t>(len);
+        if (storage != 0 || (dif >> 4 & 3) != 0 || len == 0) continue;  // only the current value
+        const int base = vif & 0x7F, e = base & 7;
+        std::string r;
+        if (base <= 0x07) r = number(v * std::pow(10.0, e - 3) / 1000, "kWh");
+        else if (base >= 0x10 && base <= 0x17) r = number(v * std::pow(10.0, e - 6), "m3");
+        else if (base == 0x6E) r = number(v, "units");
+        if (r.empty()) continue;
+        add(out, r);
+        ++found;
+    }
+    return out;
+}
+}  // namespace
+
+size_t MeterDecoder::frame_size(uint8_t l, bool b) {
+    if (l < 10) return 0;
+    if (b) return static_cast<size_t>(l) + 1;
+    return static_cast<size_t>(l) + 3 + 2 * ((static_cast<size_t>(l) - 9 + 15) / 16);
+}
+
+bool MeterDecoder::parse(const uint8_t* d, size_t n, bool b, Report& out) {
+    const size_t l = d[0];
+    if (n < frame_size(d[0], b) || frame_size(d[0], b) == 0) return false;
+    std::vector<uint8_t> data;  // everything after the 10-byte header, checksums taken out
+    if (!b) {
+        if (!mbus_crc_ok(d, 10)) return false;
+        size_t at = 12, left = l - 9;
+        while (left > 0) {
+            const size_t k = std::min<size_t>(16, left);
+            if (!mbus_crc_ok(d + at, k)) return false;
+            data.insert(data.end(), d + at + 0, d + at + k);
+            at += k + 2;
+            left -= k;
+        }
+    } else {
+        const size_t k = std::min<size_t>(l - 1, 126);
+        if (!mbus_crc_ok(d, k)) return false;
+        data.assign(d + 10, d + k);
+    }
+    const unsigned m = d[2] | d[3] << 8;
+    const std::string maker{static_cast<char>((m >> 10 & 31) + 64), static_cast<char>((m >> 5 & 31) + 64), static_cast<char>((m & 31) + 64)};
+    char id[12];
+    std::snprintf(id, sizeof id, "%02X%02X%02X%02X", d[7], d[6], d[5], d[4]);
+    out.from = std::string(meter_kind(d[9])) + " " + id;
+    const char* who = meter_maker(maker);
+    out.text = who ? who : "Maker " + maker;
+    if (data.empty()) return true;
+    const uint8_t ci = data[0];
+    size_t at = 0;
+    unsigned config = 0;
+    if (ci == 0x7A && data.size() >= 5) at = 5, config = data[3] | data[4] << 8;
+    else if (ci == 0x72 && data.size() >= 13) at = 13, config = data[11] | data[12] << 8;
+    else if (ci == 0x78) at = 1;
+    if (!at) {
+        out.text += ". Data in a form the app doesn't read";
+        return true;
+    }
+    if (config >> 8 & 0x1F) {
+        out.text += ". The reading is encrypted; only who the meter is goes out in the clear";
+        return true;
+    }
+    const std::string r = meter_reading(data.data() + at, data.size() - at);
+    out.text += r.empty() ? ". No reading the app understands" : ". Reading " + r;
+    return true;
+}
+
+void MeterDecoder::push(const cf* x, size_t n, std::vector<Report>& out) {
+    constexpr double step = 100000.0 / 240000;  // chips a sample: a chip lasts 2.4 samples
+    for (size_t i = 0; i < n; ++i) {
+        ++n_;
+        const cf d = x[i] * std::conj(prev_iq_);
+        prev_iq_ = x[i];
+        const float f = fast_atan2(d.imag(), d.real());
+        // Each chip is judged by how far the phase turned over the whole of it, split exactly at
+        // its edges, which is the least noisy way to tell two tones apart.
+        const int level = f > dc_;
+        if (level != level_) {
+            clock_ += (clock_ < 0.5 ? -clock_ : 1 - clock_) * 0.12;
+            level_ = level;
+        }
+        const double before = clock_;
+        clock_ += step;
+        if (clock_ >= 1) {
+            const float part = static_cast<float>((1 - before) / step);  // share of this sample in the ending chip
+            turn_ += f * part;
+            const float chip = turn_ / static_cast<float>(1 / step);
+            // The meter's own frequency error, learned from the even 0101 of the preamble and then
+            // held, because a run of equal bytes in mode C would drag it along.
+            if (state_ == State::Hunt) dc_ += 0.03f * (chip - dc_);
+            bit(chip > dc_, out);
+            turn_ = f * (1 - part);
+            clock_ -= 1;
+        } else {
+            turn_ += f;
+        }
+    }
+}
+
+void MeterDecoder::bit(int b, std::vector<Report>& out) {
+    b ^= flip_;
+    shift_ = shift_ << 1 | static_cast<uint32_t>(b);
+    switch (state_) {
+    case State::Hunt:
+        // The preamble, 01 repeated, then the sync word 0x543D. Turned over, the tones are the other way round.
+        if ((shift_ & 0xFFFFFF) == 0x55543D) state_ = State::Kind, bits_ = 0;
+        else if ((shift_ & 0xFFFFFF) == 0xAAABC2) flip_ = !flip_, state_ = State::Kind, bits_ = 0;
+        return;
+    case State::Kind:
+        if (++bits_ < 8) return;
+        if ((shift_ & 0xFF) == 0x54) {  // mode C: one more byte says which frame format
+            state_ = State::FormatC, bits_ = 0;
+            return;
+        }
+        three_ = true, b_ = false;  // mode T: these were the first chips of the data
+        raw_.clear();
+        for (int k = 7; k >= 0; --k) raw_.push_back(static_cast<uint8_t>(shift_ >> k & 1));
+        state_ = State::Data;
+        return;
+    case State::FormatC:
+        if (++bits_ < 8) return;
+        three_ = false;
+        raw_.clear();
+        if ((shift_ & 0xFF) == 0xCD) b_ = false, state_ = State::Data;
+        else if ((shift_ & 0xFF) == 0x3D) b_ = true, state_ = State::Data;
+        else state_ = State::Hunt, flip_ = false;
+        return;
+    case State::Data: {
+        raw_.push_back(static_cast<uint8_t>(b));
+        const size_t per = three_ ? 12 : 8;
+        if (raw_.size() < per) return;
+        auto byte_at = [&](size_t k, bool& ok) {
+            int v = 0;
+            if (three_) {
+                int hi = 0, lo = 0;
+                for (int j = 0; j < 6; ++j) hi = hi << 1 | raw_[k * 12 + j], lo = lo << 1 | raw_[k * 12 + 6 + j];
+                hi = from_3of6(hi), lo = from_3of6(lo);
+                if (hi < 0 || lo < 0) ok = false;
+                v = (hi & 15) << 4 | (lo & 15);
+            } else {
+                for (int j = 0; j < 8; ++j) v = v << 1 | raw_[k * 8 + j];
+            }
+            return static_cast<uint8_t>(v);
+        };
+        bool ok = true;
+        const size_t size = frame_size(byte_at(0, ok), b_);
+        if (!ok || size == 0) {
+            state_ = State::Hunt, flip_ = false;
+            return;
+        }
+        if (raw_.size() < size * per) return;
+        std::vector<uint8_t> bytes(size);
+        for (size_t k = 0; k < size && ok; ++k) bytes[k] = byte_at(k, ok);
+        state_ = State::Hunt, flip_ = false;
+        Report r;
+        if (!ok || !parse(bytes.data(), bytes.size(), b_, r)) return;
+        // Meters repeat themselves every few seconds; a reading is shown again only when it changes.
+        const std::string key = r.from + r.text;
+        if (key == last_ && n_ - last_at_ < 240000L * 600) return;
+        last_ = key;
+        last_at_ = n_;
+        out.push_back(r);
+        return;
+    }
+    }
 }
