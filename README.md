@@ -44,6 +44,8 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 | O | Options | T | Waterfall colours |
 | H | Help | R | Record |
 | J | Messages | G | Guide line |
+| Y | The data itself | U | Dual watch |
+| I | About a band | M | Watch for traffic (Discover) |
 
 Esc goes back. Holding it closes the app.
 

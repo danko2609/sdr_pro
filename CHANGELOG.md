@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.0
+
+- Fixed the stuttering, slowed-down sound. The audio now has its own thread and a half-second
+  buffer, so a busy moment no longer punches a hole in it, and the radio sheds picture work
+  before it ever falls behind the sound.
+- Fixed keys acting twice.
+- Dual watch on U: listen to two frequencies at once when they are close enough to share the
+  receiver's window, and take turns between them when they are not.
+- Tuning steps from 1 Hz to 1 MHz.
+- Watch for traffic on M in Discover: the receiver sits on each channel it found in turn and
+  stays wherever someone is talking, tagging what it hears as voice or music.
+- The data view on Y shows the demodulated signal, an eye diagram and the symbols themselves.
+- DMR now reads the link control: talkgroup, the radio calling, emergency and the privacy flag,
+  all of which the system broadcasts in the clear. Encrypted calls say which cipher and key
+  number are in use, and say plainly that without the key nobody can read them.
+- Digital squelch codes (DCS) are decoded and shown.
+- Every band has its own page, on I, explaining what lives there and how it is arranged.
+- A background sweep now waits until the channel is quiet, so it never cuts into what you hear.
+
 ## 0.2.0
 
 - Reads data you can legally receive and shows it as messages: weather sensors and remotes on 433 MHz, amateur

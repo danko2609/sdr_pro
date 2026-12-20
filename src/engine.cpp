@@ -3,12 +3,18 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 #include "bandplan.h"
 
 const float kSquelchDb[kSquelchSteps] = {-100, 4, 7, 10, 15, 20};
 
 namespace {
+double seconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 constexpr double kRate = Source::kRate;
 constexpr double kUsable = 2.0e6;  // the filter edges outside this are too weak
 constexpr float kBase = 240000.f;
@@ -18,6 +24,7 @@ float db(float x) { return 10 * std::log10(x + 1e-20f); }
 
 Engine::Engine(Opener opener, bool audio) : opener_(std::move(opener)), audio_on_(audio) {
     stage1_.init(lowpass(71, 108e3f / static_cast<float>(kRate) + 0.012f), 10);
+    stage1_b_.init(lowpass(31, 108e3f / static_cast<float>(kRate) + 0.03f), 10);
     win_wide_ = hann(kWide);
     win_narrow_ = hann(kNarrow);
     win_scan_ = hann(4096);
@@ -196,7 +203,17 @@ void Engine::background_step() {
         std::lock_guard<std::mutex> g(m_);
         if (!background_ || hits_.empty() || job_ != Job::Listen) return;
         if (snap_.rec_seconds >= 0 || collecting_) return;  // never interrupt a recording or a capture
-        if (++background_at_ % 12) return;
+        // Never while there is something to hear: a sweep takes the tuner away for a moment,
+        // which would cut the sound. It waits until the squelch closes.
+        if (snap_.open && want_.squelch > 0) {
+            background_at_ = 0;
+            return;
+        }
+        if (snap_.open && want_.squelch == 0 && snap_.snr > 10) {  // squelch off, but a real signal is there
+            background_at_ = 0;
+            return;
+        }
+        if (++background_at_ % 8) return;
         lo = scan_lo_;
         hi = scan_hi_;
     }
@@ -298,53 +315,104 @@ void Engine::listen() {
         else wav_.open(rec);
     }
 
+    // Dual watch. Two frequencies close enough to share one window are received together;
+    // further apart, the receiver alternates between them and stays wherever someone talks.
+    const bool watch = t.watch > 0 && std::fabs(t.watch - t.freq) > 1;
+    const double span = t.mode == Mode::WFM || t.watch_mode == Mode::WFM ? 1.4e6 : 1.7e6;
+    const bool together = watch && std::fabs(t.watch - t.freq) < span;
+    double hear = t.freq;  // what the single chain is tuned to
+    Mode hear_mode = t.mode;
+    if (watch && !together) {
+        const double now = seconds();
+        const bool quiet = !snap_.open;
+        if (watch_at_ == 0) watch_at_ = now;
+        if (quiet && now - watch_at_ > 0.5) {
+            watch_side_ = !watch_side_;
+            watch_at_ = now;
+        } else if (!quiet) {
+            watch_at_ = now;  // someone is talking: stay here
+        }
+        if (watch_side_) {
+            hear = t.watch;
+            hear_mode = t.watch_mode;
+        }
+    } else {
+        watch_side_ = false;
+        watch_at_ = 0;
+    }
+
     // Keep the tuned frequency inside the view but away from its centre, where the
     // receiver's own DC spike sits.
-    const double clear = t.mode == Mode::WFM ? 130e3 : 50e3;
-    const double off = t.freq - centre_;
-    if (centre_ == 0 || std::fabs(off) > 900e3 || std::fabs(off) < clear || t.ppm != tuned_ppm_) {
-        const double ahead = t.freq >= last_freq_ ? 400e3 : -400e3;
-        const double c = std::clamp(t.freq + ahead, Source::kMin, Source::kMax);
-        if (!retune(std::fabs(t.freq - c) < clear ? t.freq - ahead : c, t.ppm)) return;
+    const double clear = hear_mode == Mode::WFM ? 130e3 : 50e3;
+    const double off = hear - centre_;
+    const double other_off = together ? t.watch - centre_ : 0;
+    const bool other_out = together && (std::fabs(other_off) > 900e3 || std::fabs(other_off) < clear);
+    if (centre_ == 0 || std::fabs(off) > 900e3 || std::fabs(off) < clear || other_out || t.ppm != tuned_ppm_) {
+        double c;
+        if (together) {
+            // Put the pair either side of the window centre, both clear of the middle spike.
+            const double mid = (hear + t.watch) / 2;
+            c = std::clamp(mid, Source::kMin, Source::kMax);
+            if (std::fabs(hear - c) < clear || std::fabs(t.watch - c) < clear) c = std::min(hear, t.watch) - clear - 20e3;
+        } else {
+            const double ahead = hear >= last_freq_ ? 400e3 : -400e3;
+            c = std::clamp(hear + ahead, Source::kMin, Source::kMax);
+            if (std::fabs(hear - c) < clear) c = hear - ahead;
+        }
+        if (!retune(c, t.ppm)) return;
         std::fill(acc_wide_.begin(), acc_wide_.end(), 0.f);
         std::fill(acc_narrow_.begin(), acc_narrow_.end(), 0.f);
         wide_count_ = narrow_count_ = blocks_ = slow_count_ = 0;
         narrow_buf_.clear();
         demod_.reset();
+        demod_b_.reset();
         sound_.reset();
         collecting_ = false;
     }
-    if (t.mode != mode_ || t.width != width_) {
-        mode_ = t.mode;
+    if (hear_mode != mode_ || t.width != width_) {
+        mode_ = hear_mode;
         width_ = t.width;
         demod_.set(mode_, width_);
         sound_.reset();
-    } else if (t.freq != last_freq_) {
+    } else if (hear != last_freq_) {
         demod_.reset();
         sound_.reset();
         narrow_buf_.clear();
         collecting_ = false;
     }
-    if (t.freq != last_freq_) hang_ = 0;
-    last_freq_ = t.freq;
+    if (hear != last_freq_) hang_ = 0;
+    last_freq_ = hear;
+    if (together && watch_mode_b_ != t.watch_mode) {
+        watch_mode_b_ = t.watch_mode;
+        demod_b_.set(t.watch_mode, 1);
+        demod_b_.reset();
+    }
 
     if (!next_block(block_)) return;
 
-    for (size_t at = 0; at + kWide <= block_.size(); at += block_.size() / 2) {
-        power_spectrum(&block_[at], kWide, fft_wide_, win_wide_, acc_wide_);
-        ++wide_count_;
-    }
+    // The picture of the whole window is the most expensive thing here, so it is the first
+    // thing to go when the computer cannot keep up with the sound.
+    const size_t stride = thin_ >= 1 ? block_.size() : block_.size() / 2;
+    if (thin_ < 3 || (blocks_ & 1) == 0)
+        for (size_t at = 0; at + kWide <= block_.size(); at += stride) {
+            power_spectrum(&block_[at], kWide, fft_wide_, win_wide_, acc_wide_);
+            ++wide_count_;
+        }
 
     shifted_ = block_;
-    mixer_.set(-(t.freq - centre_) / kRate);
+    mixer_.set(-(hear - centre_) / kRate);
     mixer_.run(shifted_.data(), shifted_.size());
     stage1_.run(shifted_.data(), shifted_.size(), base_);
 
     narrow_buf_.insert(narrow_buf_.end(), base_.begin(), base_.end());
     size_t used = 0;
     for (; used + kNarrow <= narrow_buf_.size(); used += kNarrow) {
-        power_spectrum(&narrow_buf_[used], kNarrow, fft_narrow_, win_narrow_, acc_narrow_);
-        ++narrow_count_;
+        if (thin_ < 2 || (narrow_count_ & 1) == 0) {
+            power_spectrum(&narrow_buf_[used], kNarrow, fft_narrow_, win_narrow_, acc_narrow_);
+            ++narrow_count_;
+        } else {
+            ++narrow_count_;
+        }
     }
     narrow_buf_.erase(narrow_buf_.begin(), narrow_buf_.begin() + static_cast<long>(used));
 
@@ -379,6 +447,34 @@ void Engine::listen() {
     }
 
     demod_.run(base_.data(), base_.size(), left_, right_);
+
+    // The second frequency, when both fit in one window: its own mixer, filter and demodulator.
+    float watch_snr = 0;
+    bool watch_open = false;
+    if (together) {
+        shifted_b_ = block_;
+        mixer_b_.set(-(t.watch - centre_) / kRate);
+        mixer_b_.run(shifted_b_.data(), shifted_b_.size());
+        stage1_b_.run(shifted_b_.data(), shifted_b_.size(), base_b_);
+        demod_b_.run(base_b_.data(), base_b_.size(), left_b_, right_b_);
+        float power = 0;
+        for (float v : left_b_) power += v * v;
+        power = left_b_.empty() ? 0 : power / static_cast<float>(left_b_.size());
+        watch_snr = 10 * std::log10(std::max(power, 1e-9f)) + 60;
+        watch_open = t.squelch == 0 || watch_snr > kSquelchDb[t.squelch] + 25;
+        // Both voices come through together, each a little quieter so the pair does not clip.
+        const float target = watch_open ? 0.75f : 0.f;
+        mix_l_ = left_b_;
+        mix_r_ = right_b_;
+        const size_t n = std::min(left_.size(), mix_l_.size());
+        for (size_t i = 0; i < n; ++i) {
+            watch_gain_ += 0.004f * (target - watch_gain_);
+            left_[i] = left_[i] * 0.75f + mix_l_[i] * watch_gain_;
+            right_[i] = right_[i] * 0.75f + mix_r_[i] * watch_gain_;
+        }
+    } else {
+        watch_gain_ = 0;
+    }
     decoders_.select(t.freq, mode_);
     decoders_.push(base_.data(), base_.size(), demod_.discriminator(), left_, messages_);
     // Only listen to the sound when there is really something there, so noise is not labelled.
@@ -390,10 +486,52 @@ void Engine::listen() {
         left_[i] *= squelch_gain_;
         right_[i] *= squelch_gain_;
     }
+    watch_ = watch;
+    watch_together_ = together;
+    watch_open_ = watch_open;
+    watch_snr_ = watch_snr;
     if (wav_.active()) wav_.write(left_, right_);
     if (audio_on_) audio_.write(left_, right_, t.mute ? 0.f : t.gain);
 
+    keeping_up(block_.size());
     if (++blocks_ >= 3) publish_spectrum();
+    rate_log(block_.size(), left_.size());
+}
+
+// How much of real time the radio thread is managing to process. Below one, the sound would
+// arrive slower than it is played, which is heard as stuttering and a dragging pitch, so the
+// loop drops work until it keeps up again.
+void Engine::keeping_up(size_t samples) {
+    const double t = seconds();
+    if (keep_at_ == 0) {
+        keep_at_ = t;
+        keep_samples_ = 0;
+        return;
+    }
+    keep_samples_ += static_cast<double>(samples);
+    if (t - keep_at_ < 0.5) return;
+    const double ratio = keep_samples_ / ((t - keep_at_) * kRate);
+    keep_ = static_cast<float>(keep_ * 0.5 + ratio * 0.5);
+    keep_samples_ = 0;
+    keep_at_ = t;
+    if (keep_ < 0.97f && thin_ < 3) ++thin_;
+    else if (keep_ > 0.995f && thin_ > 0) --thin_;
+}
+
+// A one-second tally of what came in and what went out, so a stutter can be traced to its cause.
+void Engine::rate_log(size_t iq, size_t audio) {
+    static const bool on = std::getenv("SDR_RATE_LOG") != nullptr;
+    if (!on) return;
+    log_iq_ += iq;
+    log_audio_ += audio;
+    const double t = seconds();
+    if (log_at_ == 0) log_at_ = t;
+    if (t - log_at_ < 1.0) return;
+    std::fprintf(stderr, "rate: keep %.3f thin %d iq %.0f/s audio %.0f/s lost %llu dropped %ld slowest %.0f ms\n", static_cast<double>(keep_), thin_, log_iq_ / (t - log_at_), log_audio_ / (t - log_at_),
+                 static_cast<unsigned long long>(src_->lost()), audio_.dropped(), log_worst_ * 1000);
+    log_iq_ = log_audio_ = 0;
+    log_worst_ = 0;
+    log_at_ = t;
 }
 
 void Engine::publish_spectrum() {
@@ -447,7 +585,21 @@ void Engine::publish_spectrum() {
     snap_.rds = demod_.rds();
     snap_.ctcss = demod_.ctcss();
     snap_.tag = sound_.now();
+    snap_.watching = watch_;
+    snap_.together = watch_together_;
+    snap_.on_watch = watch_side_;
+    snap_.watch_open = watch_open_;
+    snap_.watch_snr = watch_snr_;
     snap_.decoded = decoders_.status();
+    snap_.detail = decoders_.detail();
+    snap_.dcs = decoders_.dcs();
+    // A slice of the demodulated signal, so the data view can draw what the bits look like.
+    const std::vector<float>& disc = demod_.discriminator();
+    if (!disc.empty()) {
+        const size_t want = 1440;  // 30 ms at 48 kHz
+        snap_.wave.assign(disc.end() - static_cast<long>(std::min(want, disc.size())), disc.end());
+        snap_.wave_rate = 48000;
+    }
     snap_.waiting = decoders_.waiting();
     if (!messages_.empty()) {
         snap_.messages.insert(snap_.messages.end(), messages_.begin(), messages_.end());

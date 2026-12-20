@@ -24,7 +24,7 @@ public:
     void finish();  // saves everything
 
 private:
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Messages };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Messages, Data, About };
     enum class Entry { None, Frequency, Name };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
@@ -58,6 +58,16 @@ private:
     void draw_messages(Canvas& c);
     void draw_guide(Canvas& c);  // what lives at this frequency, under the waterfall
     void draw_identify(Canvas& c);
+    void draw_detail(Canvas& c);
+    void draw_data(Canvas& c);
+    void draw_about(Canvas& c);
+    const Band* about_{nullptr};
+    int data_view_{0};
+    float last_symbols_{0};
+    bool monitor_{false};
+    size_t monitor_at_{0};
+    long monitor_until_{0};
+    bool detail_{false};
     void draw_entry(Canvas& c);
     void draw_missing(Canvas& c);
     void title(Canvas& c, const std::string& left, const std::string& right);

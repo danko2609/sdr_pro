@@ -41,7 +41,8 @@ private:
     bool fn_{false}, shift_{false};
     int held_{0};
     KeyPress held_key_{};
-    long next_repeat_{0}, down_at_{0};
+    long next_repeat_{0}, down_at_{0}, last_up_{0};
+    int last_code_{0};
 };
 
 long millis();

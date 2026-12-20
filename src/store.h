@@ -48,6 +48,8 @@ struct Settings {
     bool peaks{false};
     bool guide{true};
     bool keep_scan{true};  // keep sweeping in the background
+    double watch{0};       // dual watch: the second frequency, 0 for off
+    Mode watch_mode{Mode::NFM};
 };
 
 class Store {
