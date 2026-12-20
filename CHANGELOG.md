@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0
+
+- Dual watch is yours to set up. Two taps of U turn it on and off, one tap moves the tuning
+  between the two frequencies, and everything else works as usual on whichever one you are
+  on. A sensible second frequency is offered to start from: the other half of the pair on a
+  repeater channel, otherwise the nearest signal the last sweep found.
+- Each half gets a picture of its own. The screen splits into two panes, each 240 kHz across
+  and centred on its own frequency, so you can see both at once. Received together, both are
+  live; taking turns, each pane keeps what the receiver saw on its last visit and says so.
+- Saving a bookmark while dual watch is on asks whether to keep both frequencies under the
+  one name. Opening that bookmark brings the pair back and turns dual watch on again.
+- One more source of bangs is gone: changing frequency steps the demodulator, which arrived
+  as a crack however hard the limiter worked. The sound is now cut across the step and eased
+  back. Measured over three retunes and turning dual watch on, the loudest sample fell from
+  0.96 to 0.50 and nothing jumps.
+- The guide line saying what lives at a frequency is gone, along with the G key and its
+  option. The waterfall is taller for it, and the signal level has moved up next to the mode.
+
 ## 0.3.1
 
 - Nothing hits your ear any more. The sound is levelled and limited on the way out, so a

@@ -25,6 +25,9 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
   only after a second sweep sees them. Eight or more bare lines in one view are treated as local interference.
 - `identify` scores a capture against the band plan, width, modulation, symbol rate and tones.
 - `bandplan` holds the European bands.
+- In a dual watch the second chain keeps its own narrow spectrum, so each frequency has a
+  picture of its own. Received together both are live; taking turns, the engine keeps the
+  last picture from each side and hands both to the screen.
 - `audio` also levels and limits what leaves for the speaker: a slow stage evens out how loud
   stations are and a fast one catches peaks in about a millisecond, so a data channel buzzing
   at full strength cannot arrive as a bang.

@@ -38,6 +38,7 @@ class AudioOut {
 public:
     ~AudioOut() { stop(); }
     void write(std::vector<float>& l, std::vector<float>& r, float gain);
+    void hush(int ms);  // silence, then ease back in: for retunes and mode changes
     void write(std::vector<float>& l, std::vector<float>& r, float gain, bool wanted);
     Leveller& leveller() { return level_; }
     void stop();
@@ -55,6 +56,7 @@ private:
     long written_{0};
     long retry_{0};
     long opened_{0};  // frames since the player started, for the fade in
+    std::atomic<long> hush_{0};
     std::atomic<long> dropped_{0};
     std::vector<int16_t> block_;
     Leveller level_;

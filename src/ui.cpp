@@ -105,12 +105,11 @@ void meter(Canvas& c, int x, int y, int w, int h, float snr) {  // 0..40 dB
 const char* kSortNames[] = {"strongest first", "by frequency", "new first", "busiest first"};
 const char* kSquelchNames[] = {"Off", "1", "2", "3", "4", "5"};
 const char* kWidthNames[] = {"Narrow", "Normal", "Wide"};
-constexpr int kOptions = 12;
+constexpr int kOptions = 11;
 
 }  // namespace
 
 Ui::Ui(Engine& e, Store& s) : eng_(e), store_(s), set_(s.settings) {
-    guide_ = set_.guide;
     // Pick up the last sweep, so Discover opens with what was already found.
     if (!store_.scan.hits.empty()) {
         std::vector<ScanHit> hits;
@@ -187,38 +186,72 @@ void Ui::tune(double f, bool follow_band) {
         toast("This receiver covers 50 to 948 MHz");
         return;
     }
-    if (follow_band && &band_at(f) != &band_at(set_.freq)) {
-        set_.mode = band_at(f).mode;
+    if (follow_band && &band_at(f) != &band_at(focused())) {
+        focused_mode() = band_at(f).mode;
         set_.step = std::min(band_at(f).step, 1e6);
         set_.width = 1;
     }
-    set_.freq = std::round(f);
+    focused() = std::round(f);
     eng_.cancel_seek();
     stop_identify();
     apply();
 }
 
 void Ui::set_mode(Mode m) {
-    set_.mode = m;
+    focused_mode() = m;
     set_.width = 1;
     apply();
 }
 
+void Ui::dual_toggle() {
+    if (dual()) {
+        set_.watch = 0;
+        watch_focus_ = 0;
+        toast("Dual watch off");
+    } else if (const double pair = paired_freq(set_.freq)) {
+        // Repeaters and duplex channels: the other half of the pair is known, so
+        // listening to both sides of the conversation takes one key.
+        set_.watch = pair;
+        set_.watch_mode = set_.mode;
+        watch_focus_ = 1;
+        toast("Also " + mhz(pair) + ", the other half of the pair", 2800);
+    } else {
+        // Nothing paired here, so start from the nearest thing worth hearing and let a tap
+        // of U move the tuning over to it.
+        double second = set_.freq + band_at(set_.freq).channel;
+        for (const Detection& d : snap_.signals)
+            if (std::fabs(d.freq - set_.freq) > band_at(set_.freq).channel * 0.5) { second = d.freq; break; }
+        set_.watch = std::clamp(second, Source::kMin, Source::kMax);
+        set_.watch_mode = set_.mode;
+        watch_focus_ = 1;
+        toast("Dual watch on. U moves between the two.", 2600);
+    }
+}
+
+bool Ui::dual() const { return set_.watch > 0; }
+
+double& Ui::focused() { return dual() && watch_focus_ ? set_.watch : set_.freq; }
+
+Mode& Ui::focused_mode() { return dual() && watch_focus_ ? set_.watch_mode : set_.mode; }
+
 void Ui::step_by(int dir) {
-    double f = set_.freq + dir * set_.step;
+    double f = focused() + dir * set_.step;
     // Snap to whole steps where the band works that way.
-    const Band& b = band_at(set_.freq);
+    const Band& b = band_at(focused());
     if (b.raster > 0 && std::fabs(set_.step - b.step) < 1) f = std::round(f / b.raster) * b.raster;
     tune(std::clamp(f, Source::kMin, Source::kMax), false);
 }
 
-void Ui::save_bookmark(double f, Mode m, const std::string& suggestion) {
+void Ui::save_bookmark(double f, Mode m, const std::string& suggestion, double pair, Mode pair_mode) {
     int i = store_.find_bookmark(f, 1e3);
     if (i < 0) {
-        store_.bookmarks.push_back({f, m, suggestion});
+        store_.bookmarks.push_back({f, m, suggestion, pair, pair_mode});
         std::sort(store_.bookmarks.begin(), store_.bookmarks.end(), [](const Bookmark& a, const Bookmark& b) { return a.freq < b.freq; });
         i = store_.find_bookmark(f, 1e3);
         if (!store_.save_bookmarks()) toast("Couldn't save the bookmark");
+    } else if (pair > 0) {
+        store_.bookmarks[i].pair = pair;
+        store_.bookmarks[i].pair_mode = pair_mode;
     }
     rename(i);
 }
@@ -490,6 +523,7 @@ void Ui::key_explore(const KeyPress& k) {
         case Key::Right: return step_by(1);
         case Key::Up:
         case Key::Down:
+            watch_focus_ = 0;  // seeking moves the first frequency
             if (!k.repeat && snap_.connected) eng_.seek(k.key == Key::Up ? 1 : -1), snap_.seeking = true;
             return;
         case Key::Enter:
@@ -517,19 +551,17 @@ void Ui::key_explore(const KeyPress& k) {
     switch (ch) {
         case 'y': return go(View::Data);
         case 'u': {
-            if (set_.watch > 0) {
-                set_.watch = 0;
-                toast("Dual watch off");
-            } else if (const double pair = paired_freq(set_.freq)) {
-                // Repeaters and duplex channels: the other half of the pair is known, so
-                // listening to both sides of the conversation takes one key.
-                set_.watch = pair;
-                set_.watch_mode = set_.mode;
-                toast("Also on " + mhz(pair) + ", the other half of the pair", 2800);
+            const long now = millis();
+            if (std::getenv("SDR_KEY_DEBUG")) std::fprintf(stderr, "U gap %ld ms\n", now - u_tapped_);
+            const bool again = now - u_tapped_ < 500;
+            u_tapped_ = again ? 0 : now;
+            if (again) {
+                dual_toggle();
+            } else if (dual()) {
+                watch_focus_ = 1 - watch_focus_;
+                toast(std::string("Tuning the ") + (watch_focus_ ? "second" : "first") + " one, " + mhz(focused()), 1600);
             } else {
-                set_.watch = set_.freq;
-                set_.watch_mode = set_.mode;
-                toast("Watching " + mhz(set_.freq) + ". Tune to the other one.", 2600);
+                toast("Tap U again for dual watch", 1200);
             }
             apply();
             break;
@@ -582,16 +614,19 @@ void Ui::key_explore(const KeyPress& k) {
             toast(std::string(kPalettes[set_.palette].name) + " colours", 900);
             break;
         case 'r': toggle_record(); break;
-        case 'k': save_bookmark(set_.freq, set_.mode, station_label()); break;
+        case 'k':
+            if (dual()) {
+                entry_ = Entry::Pair;  // one bookmark for both, or just this one
+                text_.clear();
+            } else {
+                save_bookmark(set_.freq, set_.mode, station_label());
+            }
+            break;
         case 'l':
             history_ = false;
             go(View::Saved);
             break;
         case 'n': go(View::Bands); break;
-        case 'g':
-            guide_ = !guide_;
-            toast(guide_ ? "Showing what lives here" : "Guide off", 1000);
-            break;
         case 'j':
             message_row_ = 0;
             unread_ = 0;
@@ -712,10 +747,16 @@ void Ui::key_saved(const KeyPress& k) {
         const double f = history_ ? recent_[saved_row_].freq : store_.bookmarks[saved_row_].freq;
         const Mode m = history_ ? band_at(f).mode : store_.bookmarks[saved_row_].mode;
         go(View::Explore);
+        // A bookmark saved from a dual watch brings both halves back with it.
+        const double pair = history_ ? 0 : store_.bookmarks[saved_row_].pair;
+        set_.watch = pair;
+        if (pair > 0) set_.watch_mode = store_.bookmarks[saved_row_].pair_mode;
+        watch_focus_ = 0;
         set_.mode = m;
         set_.step = std::min(band_at(f).step, 1e6);
         set_.width = 1;
         tune(f, false);
+        if (pair > 0) toast("Both: " + mhz(f) + " and " + mhz(pair), 2200);
     } else if (ch == 'k' && history_) {
         const LogEntry e = recent_[saved_row_];
         save_bookmark(e.freq, band_at(e.freq).mode, quick_label(e.freq, e.bandwidth));
@@ -755,12 +796,8 @@ void Ui::option(int row, int dir) {
             set_.keep_scan = !set_.keep_scan;
             eng_.background_scan(set_.keep_scan && !hits_.empty());
             break;
-        case 9:
-            set_.guide = !set_.guide;
-            guide_ = set_.guide;
-            break;
-        case 10: set_.ppm = std::clamp(set_.ppm + static_cast<float>(dir), -200.f, 200.f); break;
-        case 11:
+        case 9: set_.ppm = std::clamp(set_.ppm + static_cast<float>(dir), -200.f, 200.f); break;
+        case 10:
             if (set_.mode != Mode::WFM || !snap_.stereo || snap_.snr < 15) {
                 toast("Tune to a strong FM radio station first", 2500);
             } else {
@@ -786,8 +823,7 @@ std::string Ui::option_value(int row) const {
         case 6: return set_.peaks ? "On" : "Off";
         case 7: return set_.level ? "On" : "Off";
         case 8: return set_.keep_scan ? "On" : "Off";
-        case 9: return set_.guide ? "On" : "Off";
-        case 10: return fmt("%.1f ppm", set_.ppm);
+        case 9: return fmt("%.1f ppm", set_.ppm);
         default: return "press " I_ENTER;
     }
 }
@@ -811,13 +847,24 @@ void Ui::key_messages(const KeyPress& k) {
 void Ui::key_options(const KeyPress& k) {
     if (k.key == Key::Up) option_row_ = (option_row_ + kOptions - 1) % kOptions;
     else if (k.key == Key::Down) option_row_ = (option_row_ + 1) % kOptions;
-    else if (option_row_ == 11 && k.key == Key::Enter) option(11, 1);
-    else if (option_row_ != 11 && (k.key == Key::Right || k.key == Key::Enter)) option(option_row_, 1);
-    else if (option_row_ != 11 && k.key == Key::Left) option(option_row_, -1);
+    else if (option_row_ == 10 && k.key == Key::Enter) option(10, 1);
+    else if (option_row_ != 10 && (k.key == Key::Right || k.key == Key::Enter)) option(option_row_, 1);
+    else if (option_row_ != 10 && k.key == Key::Left) option(option_row_, -1);
     else if (k.key == Key::Char && (k.ch == 'o' || k.ch == 'O')) go(View::Explore);
 }
 
 void Ui::key_entry(const KeyPress& k) {
+    if (entry_ == Entry::Pair) {
+        if (k.key == Key::Esc) entry_ = Entry::None;
+        else if (k.key == Key::Enter) {
+            entry_ = Entry::None;
+            save_bookmark(set_.freq, set_.mode, station_label(), set_.watch, set_.watch_mode);
+        } else if (k.key == Key::Char && (k.ch == '1' || k.ch == 'n')) {
+            entry_ = Entry::None;
+            save_bookmark(focused(), focused_mode(), station_label());
+        }
+        return;
+    }
     if (k.key == Key::Esc) {
         entry_ = Entry::None;
         return;
@@ -954,7 +1001,79 @@ void Ui::draw(Canvas& c) {
     }
 }
 
+// A picture of its own for each half of a dual watch: the top pane is the first
+// frequency, the bottom the second, and the one the keys are working on is lit.
+void Ui::pane(Canvas& c, int y, int h, double freq, Mode m, const std::vector<float>& data, bool focus, bool open, bool live) {
+    const Rgb ink = focus ? kAmber : kText;
+    if (focus) c.rect(0, y, 2, 16 + h, kAmber);
+    const std::string f = fmt("%.4f", freq / 1e6);
+    int x = c.text(font_body, 6, y + 1, f, ink) + 3;
+    x = c.text(font_small, x, y + 4, "MHz", kDim) + 8;
+    x = c.text(font_small, x, y + 4, mode_name(m), kDim) + 8;
+    const Band& b = band_at(freq);
+    const KnownFreq* kn = known_near(freq, std::max(2e3, b.channel * 0.4));
+    const std::string state = open ? (live ? "talking" : "was talking") : live ? "" : "last look";
+    c.text(font_small, x, y + 4, Canvas::fit(font_small, kn ? kn->name : b.name, Canvas::W - 14 - x - Canvas::width(font_small, state)), kDim);
+    c.text_right(font_small, Canvas::W - 6, y + 4, state, open ? kMint : kDim);
+
+    const int top = y + 16;
+    c.rect(0, top, Canvas::W, h, kInk);
+    if (data.empty()) {
+        c.text_centre(font_small, Canvas::W / 2, top + h / 2 - 5, "listening", kDim);
+        return;
+    }
+    // 240 kHz across, so a channel and its neighbours are all in view.
+    const double span = 240e3, lo = freq - span / 2, per = span / Canvas::W;
+    const double bin = span / static_cast<double>(data.size());
+    std::vector<float> v(Canvas::W);
+    float peak = 0;
+    for (int i = 0; i < Canvas::W; ++i) {
+        const int a = static_cast<int>((lo + i * per - (freq - span / 2)) / bin), e = std::max(a + 1, static_cast<int>((lo + (i + 1) * per - (freq - span / 2)) / bin));
+        float mx = -200;
+        for (int k = std::max(0, a); k < std::min<int>(e, static_cast<int>(data.size())); ++k) mx = std::max(mx, data[k]);
+        v[i] = std::max(-5.f, mx - snap_.floor);
+        peak = std::max(peak, v[i]);
+    }
+    const float scale = std::max(24.f, peak + 5);
+    auto y_of = [&](float db) { return top + h - 1 - static_cast<int>(std::clamp((db + 5) / (scale + 5), 0.f, 1.f) * (h - 1)); };
+    for (int db = 0; db < static_cast<int>(scale); db += 20) c.rect(0, y_of(static_cast<float>(db)), Canvas::W, 1, kPanel);
+
+    const float bw = mode_bandwidth(m, set_.width);
+    const int bx = static_cast<int>((freq - bw / 2 - lo) / per), bwp = std::max(1, static_cast<int>(bw / per));
+    c.rect(bx, top, bwp, h, kAmber, focus ? 50 : 28);
+    int last = y_of(v[0]);
+    for (int i = 0; i < Canvas::W; ++i) {
+        const int yy = y_of(v[i]);
+        const uint16_t col = heat(set_.palette, 0.22f + 0.5f * v[i] / scale);
+        for (int j = yy; j < top + h; ++j) c.px[j * Canvas::W + i] = col;
+        const int a = std::min(yy, last), e = std::max(yy, last);
+        c.rect(i, a, 1, e - a + 1, focus ? kText : kDim);
+        last = yy;
+    }
+    // Bookmarks and found signals, so the pane is a place to tune from as well as watch.
+    for (const Detection& d : snap_.signals)
+        if (d.freq > lo && d.freq < lo + span) c.rect(static_cast<int>((d.freq - lo) / per) - 1, top, 3, 2, kSky);
+    for (const Bookmark& bm : store_.bookmarks)
+        if (bm.freq > lo && bm.freq < lo + span) c.rect(static_cast<int>((bm.freq - lo) / per) - 1, top + h - 3, 3, 3, kMint);
+    c.rect(Canvas::W / 2, top, 1, h, open ? kMint : ink);
+}
+
+void Ui::draw_dual(Canvas& c) {
+    const bool together = snap_.together;
+    pane(c, 0, 53, set_.freq, set_.mode, snap_.narrow, watch_focus_ == 0, snap_.open, together || !snap_.on_watch);
+    // A strip between the panes: how the receiver is sharing itself, and how wide each
+    // picture is, said once instead of in both.
+    c.rect(0, 69, Canvas::W, 12, kPanel);
+    c.text(font_small, 6, 70, "240 kHz across", kDim);
+    c.text_centre(font_small, Canvas::W / 2, 70, together ? "both at once" : "taking turns", kSky);
+    c.text_right(font_small, Canvas::W - 6, 70, fmt("%.0f dB", std::max(0.f, snap_.snr)), kDim);
+    pane(c, 82, 53, set_.watch, set_.watch_mode, snap_.narrow_b, watch_focus_ == 1, snap_.watch_open, together || snap_.on_watch);
+    hints(c, I_LEFT I_RIGHT " Tune|" I_UP I_DOWN " Seek|U Swap|UU Off|K Save|H Help");
+}
+
 void Ui::draw_explore(Canvas& c) {
+    if (dual()) return draw_dual(c);
+
     // Frequency, kHz digits large and the rest small.
     const std::string f = fmt("%.6f", set_.freq / 1e6);
     const size_t cut = f.find('.') + 4;
@@ -964,7 +1083,7 @@ void Ui::draw_explore(Canvas& c) {
 
     // Build the chips first, then lay them out so the row always ends at the right edge.
     struct Chip { std::string text; uint32_t bg, fg; };
-    std::vector<Chip> chips{{mode_name(set_.mode), kLine, kText}};
+    std::vector<Chip> chips{{fmt("%.0f dB", std::max(0.f, snap_.snr)), kInk, kDim}, {mode_name(set_.mode), kLine, kText}};
     if (snap_.stereo && snap_.rec_seconds < 0 && set_.mode == Mode::WFM) chips.push_back({"ST", kLine, kMint});
     if (snap_.rec_seconds >= 0) chips.push_back({fmt("REC %.0fs", snap_.rec_seconds), kRose, kInk});
     else if (mute_) chips.push_back({"MUTE", kRose, kInk});
@@ -1062,7 +1181,7 @@ void Ui::draw_explore(Canvas& c) {
         c.rect(vx, kSpecTop, 1, kSpecH, kAmber);
 
         const float scale = 1 / std::max(20.f, top_db_);
-        const int fall_h = kFallH + (guide_ ? 0 : 12);
+        const int fall_h = kFallH + 12;
         for (int j = 0; j < static_cast<int>(rows_.size()) && j < fall_h; ++j) {
             const Row& w = rows_[j];
             const auto& d = narrow ? w.narrow : w.wide;
@@ -1100,7 +1219,6 @@ void Ui::draw_explore(Canvas& c) {
         c.text_centre(font_body, 160, 53, "Seeking", kText);
         c.text_centre(font_mono, 160, 67, fmt("%.1f MHz", snap_.scan_at / 1e6), kAmber);
     }
-    if (guide_) draw_guide(c);
     else c.text_right(font_small, Canvas::W - 6, kFallTop + kFallH + 13, fmt("%.0f dB", std::max(0.f, snap_.snr)), kDim);
     if (quit_hold_ > 0) {
         const int w = static_cast<int>(quit_hold_ * 150);
@@ -1108,24 +1226,10 @@ void Ui::draw_explore(Canvas& c) {
         c.round_rect(85, 128, w, 20, 4, kRose);
         c.text_centre(font_small, 160, 132, "Hold Esc to close", quit_hold_ > 0.5f ? kInk : kText);
     }
-    hints(c, I_LEFT I_RIGHT " Tune|" I_UP I_DOWN " Seek|" I_ENTER " Identify|D Discover|N Bands|H Help");
+    hints(c, I_LEFT I_RIGHT " Tune|" I_UP I_DOWN " Seek|" I_ENTER " Identify|U Dual|D Discover|H Help");
 }
 
 // A line under the waterfall saying what this frequency is for, and what to expect.
-void Ui::draw_guide(Canvas& c) {
-    const Band& b = band_at(set_.freq);
-    const KnownFreq* k = known_near(set_.freq, std::max(2e3, b.channel * 0.4));
-    c.rect(0, kFallTop + kFallH, Canvas::W, kHintY - kFallTop - kFallH, kPanel);
-    const int y = kFallTop + kFallH + 1;
-    int x = c.text(font_small, 6, y, k ? k->name : b.name, k ? kMint : kAmber) + 8;
-    const std::string db = fmt("%.0f dB", std::max(0.f, snap_.snr));
-    c.text_right(font_small, Canvas::W - 6, y, db, kDim);
-    const int room = Canvas::W - 12 - x - Canvas::width(font_small, db);
-    std::string note = k ? std::string(b.name) + ": " + b.note : b.note;
-    if (snap_.waiting && !snap_.decoded.empty()) note = snap_.decoded;
-    c.text(font_small, x, y, Canvas::fit(font_small, note, room), kDim);
-}
-
 void Ui::draw_messages(Canvas& c) {
     title(c, "Messages", messages_.empty() ? "nothing yet" : std::to_string(messages_.size()) + " decoded");
     if (messages_.empty()) {
@@ -1263,15 +1367,17 @@ void Ui::draw_saved(Canvas& c) {
             std::strftime(when, sizeof when, "%d %b %H:%M", std::localtime(&t));
             c.text_right(font_small, 312, y + 3, when, kDim);
         } else {
-            c.text(font_body, 88, y + 1, Canvas::fit(font_body, store_.bookmarks[i].name, 180), kText);
-            c.text_right(font_small, 312, y + 3, mode_name(store_.bookmarks[i].mode), kDim);
+            const Bookmark& bm = store_.bookmarks[i];
+            const std::string tail = bm.pair > 0 ? "+" + mhz(bm.pair) + " " + mode_name(bm.mode) : std::string(mode_name(bm.mode));
+            c.text(font_body, 88, y + 1, Canvas::fit(font_body, bm.name, 180 - (bm.pair > 0 ? 44 : 0)), kText);
+            c.text_right(font_small, 312, y + 3, tail, bm.pair > 0 ? kSky : kDim);
         }
     }
     hints(c, history_ ? I_ENTER " Listen|K Save|" I_LEFT I_RIGHT " Bookmarks|Esc Back" : I_ENTER " Listen|R Rename|D Delete|" I_LEFT I_RIGHT " History|Esc Back");
 }
 
 void Ui::draw_options(Canvas& c) {
-    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "Keep sweeping", "Frequency guide", "Frequency correction", "Correct from this station"};
+    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "Keep sweeping", "Frequency correction", "Correct from this station"};
     static const char* notes[kOptions] = {
         "WFM for radio stations, NFM for two-way radio, AM for aircraft, USB, LSB and CW for amateurs.",
         "Narrow cuts neighbours and noise, wide sounds fuller.",
@@ -1282,7 +1388,6 @@ void Ui::draw_options(Canvas& c) {
         "Keeps a trace of the highest level, to catch short signals.",
         "Brings loud stations down and quiet ones up, so nothing hits your ear. A limiter stays on either way.",
         "Carries on sweeping quietly while you listen, so the list in Discover stays fresh.",
-        "The line under the waterfall saying what lives at this frequency.",
         "Error of the crystal inside the receiver.",
         "Measures the error on a strong FM radio station and corrects it.",
     };
@@ -1294,7 +1399,7 @@ void Ui::draw_options(Canvas& c) {
         if (i == option_row_) c.round_rect(2, y, 316, row_h - 1, 3, kLine);
         c.text(font_body, 8, y, names[i], kText);
         const std::string v = option_value(i);
-        c.text_right(font_body, 312, y, i == option_row_ && i != 11 ? I_LEFT " " + v + " " I_RIGHT : v, kAmber);
+        c.text_right(font_body, 312, y, i == option_row_ && i != 10 ? I_LEFT " " + v + " " I_RIGHT : v, kAmber);
     }
     c.rect(0, 125, Canvas::W, 1, kLine);
     c.paragraph(font_small, 8, 128, 306, 13, 2, notes[option_row_], kDim);
@@ -1307,7 +1412,7 @@ void Ui::draw_help(Canvas& c) {
          {"D", "Discover: sweep a band, list signals"}, {"N", "Bands and what lives there"}, {"L", "Bookmarks and history"}, {"K", "Save a bookmark"}, {"O", "Options"}},
         {{"M", "Mode: WFM NFM AM USB LSB CW"}, {"A", "Filter width"}, {"S", "Tuning step"}, {"W E", "Zoom out, zoom in"}, {"V B", "Volume down, up"}, {"Space", "Mute"},
          {"Q", "Squelch: silence the noise"}, {"P", "Peak hold"}, {"R", "Record to a WAV file"}},
-        {{"J", "Messages decoded from data"}, {"Y", "See the data itself"}, {"U", "Dual watch: two frequencies"}, {"G", "Guide line on and off"}, {"I", "About a band, or a channel"},
+        {{"J", "Messages decoded from data"}, {"Y", "See the data itself"}, {"U U", "Dual watch on and off"}, {"U", "Move between the two"}, {"I", "About a band, or a channel"},
          {"M", "In Discover: watch for traffic"}, {"Esc", "Hold it to close the app"}, {"K", "Save a bookmark"}, {"T", "Waterfall colours"}},
         {{"433.92", "Weather sensors and remotes"}, {"144.800", "Amateur positions (APRS)"}, {"162.025", "Ships (AIS)"}, {"403", "Weather balloons"}, {"466", "Pagers with text"},
          {"118-137", "Aircraft, in AM"}, {"156.800", "Marine channel 16"}, {"145.800", "The space station"}, {"868.1", "LoRa gadgets"}},
@@ -1487,6 +1592,13 @@ void Ui::draw_entry(Canvas& c) {
     c.rect(0, 0, Canvas::W, Canvas::H, kInk, 150);
     c.round_rect(19, 44, 282, 80, 7, kLine);
     c.round_rect(20, 45, 280, 78, 6, kPanel);
+    if (entry_ == Entry::Pair) {
+        c.text(font_small, 32, 51, "You are listening to two frequencies", kDim);
+        c.text(font_body, 32, 64, "Save both under one bookmark?", kText);
+        c.text(font_small, 32, 84, mhz(set_.freq) + " and " + mhz(set_.watch) + " MHz", kAmber);
+        c.text(font_small, 32, 104, I_ENTER " Both   1 Just this one   Esc Cancel", kDim);
+        return;
+    }
     const bool freq = entry_ == Entry::Frequency;
     c.text(font_small, 32, 51, freq ? "Go to frequency, 50 to 948 MHz" : "Name this bookmark", kDim);
     const bool blink = millis() / 400 % 2;

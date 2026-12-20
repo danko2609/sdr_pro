@@ -151,6 +151,11 @@ long AudioOut::buffered() const {
     return static_cast<long>((head_ + kRing - tail_) % kRing) / 2;
 }
 
+void AudioOut::hush(int ms) {
+    hush_ = ms * 48L;
+    level_.reset();
+}
+
 void AudioOut::write(std::vector<float>& l, std::vector<float>& r, float gain, bool wanted) {
     level_.run(l, r, gain, wanted);
     write(l, r, 1.f);
@@ -171,6 +176,14 @@ void AudioOut::write(std::vector<float>& l, std::vector<float>& r, float gain) {
             }
             return;
         }
+    }
+    // Retuning steps the demodulator's output, which arrives as a crack however hard the
+    // limiter works, so the sound is cut across the step and eased back afterwards.
+    if (hush_ > 0) {
+        const long n = std::min<long>(hush_, static_cast<long>(l.size()));
+        for (long i = 0; i < n; ++i) l[static_cast<size_t>(i)] = r[static_cast<size_t>(i)] = 0;
+        hush_ -= n;
+        if (hush_ == 0) opened_ = 0;  // the fade in takes it from here
     }
     block_.resize(l.size() * 2);
     // Ease the first tenth of a second in, so starting the player is never heard as a thump.

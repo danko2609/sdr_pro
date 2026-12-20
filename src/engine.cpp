@@ -233,6 +233,7 @@ void Engine::background_step() {
 }
 
 bool Engine::retune(double centre, float ppm) {
+    audio_.hush(60);
     // The crystal runs fast or slow by ppm, so ask for a slightly different frequency.
     if (!src_->tune(centre / (1 + ppm * 1e-6))) {
         lose_source("The SDR stopped answering.");
@@ -362,8 +363,10 @@ void Engine::listen() {
         if (!retune(c, t.ppm)) return;
         std::fill(acc_wide_.begin(), acc_wide_.end(), 0.f);
         std::fill(acc_narrow_.begin(), acc_narrow_.end(), 0.f);
-        wide_count_ = narrow_count_ = blocks_ = slow_count_ = 0;
+        std::fill(acc_narrow_b_.begin(), acc_narrow_b_.end(), 0.f);
+        wide_count_ = narrow_count_ = narrow_count_b_ = blocks_ = slow_count_ = 0;
         narrow_buf_.clear();
+        narrow_buf_b_.clear();
         demod_.reset();
         demod_b_.reset();
         sound_.reset();
@@ -375,6 +378,7 @@ void Engine::listen() {
         demod_.set(mode_, width_);
         sound_.reset();
     } else if (hear != last_freq_) {
+        audio_.hush(50);  // a step within the window cracks just the same
         demod_.reset();
         sound_.reset();
         narrow_buf_.clear();
@@ -456,6 +460,13 @@ void Engine::listen() {
         mixer_b_.set(-(t.watch - centre_) / kRate);
         mixer_b_.run(shifted_b_.data(), shifted_b_.size());
         stage1_b_.run(shifted_b_.data(), shifted_b_.size(), base_b_);
+        narrow_buf_b_.insert(narrow_buf_b_.end(), base_b_.begin(), base_b_.end());
+        size_t at_b = 0;
+        for (; at_b + kNarrow <= narrow_buf_b_.size(); at_b += kNarrow) {
+            if (thin_ < 2 || (narrow_count_b_ & 1) == 0) power_spectrum(&narrow_buf_b_[at_b], kNarrow, fft_narrow_b_, win_narrow_, acc_narrow_b_);
+            ++narrow_count_b_;
+        }
+        narrow_buf_b_.erase(narrow_buf_b_.begin(), narrow_buf_b_.begin() + static_cast<long>(at_b));
         demod_b_.run(base_b_.data(), base_b_.size(), left_b_, right_b_);
         float power = 0;
         for (float v : left_b_) power += v * v;
@@ -538,6 +549,8 @@ void Engine::publish_spectrum() {
     const float kw = 1.f / static_cast<float>(std::max(1, wide_count_)), kn = 1.f / static_cast<float>(std::max(1, narrow_count_));
     for (float& v : acc_wide_) v *= kw;
     for (float& v : acc_narrow_) v *= kn;
+    const float knb = 1.f / static_cast<float>(std::max(1, narrow_count_b_));
+    for (float& v : acc_narrow_b_) v *= knb;
     const int mid = kWide / 2;
     flatten_centre(acc_wide_, kRate);
 
@@ -578,6 +591,20 @@ void Engine::publish_spectrum() {
     snap_.narrow.resize(kNarrow);
     for (int i = 0; i < kWide; ++i) snap_.wide[i] = db(acc_wide_[i]);
     for (int i = 0; i < kNarrow && i < static_cast<int>(acc_narrow_.size()); ++i) snap_.narrow[i] = db(acc_narrow_[i]);
+    // Each half of a dual watch keeps its own picture. Received together, both are live;
+    // alternating, each half keeps what the receiver saw on its last visit there.
+    if (!watch_) {
+        snap_.narrow_b.clear();
+        keep_a_.clear();
+        keep_b_.clear();
+    } else if (watch_together_) {
+        snap_.narrow_b.resize(kNarrow);
+        for (int i = 0; i < kNarrow && i < static_cast<int>(acc_narrow_b_.size()); ++i) snap_.narrow_b[i] = db(acc_narrow_b_[i]);
+    } else {
+        (watch_side_ ? keep_b_ : keep_a_) = snap_.narrow;
+        if (!keep_a_.empty()) snap_.narrow = keep_a_;
+        snap_.narrow_b = keep_b_;
+    }
     snap_.floor = db(floor);
     snap_.snr = snr;
     snap_.open = hang_ > 0 || t.squelch == 0;
