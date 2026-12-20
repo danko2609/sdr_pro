@@ -30,6 +30,10 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 - **Bands**: what lives where in Europe, in plain words.
 - **Listen**: FM stereo with station names (RDS), narrow FM with CTCSS tones, AM, USB, LSB and CW. Record to WAV.
 - **Bookmarks and history** of everything it found.
+- **Scan your bookmarks** like a scanner: M in Bookmarks goes round them and stops wherever someone talks. P makes
+  one the priority channel, checked every second or so between the others; S leaves one out.
+- **Busy hours**: B on a bookmark, a found signal or a history entry shows a 24-hour picture of when that channel is
+  on the air, filled in by sweeps, watching, the scan and listening.
 - **Stays on frequency by itself**: it measures the receiver's crystal error on a GSM phone mast when it opens and
   now and then after, never while something plays, so narrow channels stay centred as the stick warms up.
 - **Find a transmitter**: I opens a finder with one big reading, the best so far, the last 12 seconds, and beeps
@@ -52,6 +56,9 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 | J | Messages | U U | Dual watch on and off |
 | Y | The data itself | U | Move between the two |
 | I | Find where a signal comes from | M | Watch for traffic (Discover) |
+
+In Bookmarks: M scans them, P sets the priority channel, S leaves one out of the scan, and B shows its busy hours.
+B shows busy hours in Discover and History too.
 
 Dual watch: tap U twice to turn it on, once to move between the two frequencies. On a
 repeater or duplex channel the other half is filled in for you. Each frequency gets its own

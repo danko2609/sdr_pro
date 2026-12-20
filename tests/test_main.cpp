@@ -172,6 +172,25 @@ static void test_store() {
     r.load();
     CHECK(r.bookmarks.size() == 2 && r.bookmarks[0].name == "Sim FM" && r.bookmarks[1].mode == Mode::NFM, "bookmarks survive a restart");
     CHECK(r.settings.palette == 2, "settings survive a restart");
+
+    // Busy hours, the scan list and the phone mast that worked.
+    s.activity.clear();
+    for (int i = 0; i < 10; ++i) s.note_activity(153.165e6, i < 3);
+    s.note_activity(153.1655e6, true);  // the same channel, a little off
+    s.scan_list.skip = {96.5e6};
+    s.scan_list.priority = 446.03125e6;
+    s.settings.gsm = 942.4e6;
+    s.save_activity();
+    s.save_scan_list();
+    s.save_settings();
+    Store q(".test-data");
+    q.load();
+    const Activity* a = q.activity_at(153.165e6);
+    int looks = 0, busy = 0;
+    for (int h = 0; a && h < 24; ++h) looks += a->looks[h], busy += a->busy[h];
+    CHECK(q.activity.size() == 1 && looks == 11 && busy == 4, "busy hours are counted and kept (%d looks, %d busy)", looks, busy);
+    CHECK(q.skipped(96.5e6) && !q.skipped(446.03125e6) && q.scan_list.priority == 446.03125e6, "the scan list is kept");
+    CHECK(q.settings.gsm == 942.4e6 && q.settings.auto_ppm, "the phone mast that worked is remembered");
 }
 
 // ---------------------------------------------------------------- decoders

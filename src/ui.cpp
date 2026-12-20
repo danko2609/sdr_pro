@@ -149,6 +149,7 @@ void Ui::finish() {
     save_scan();
     store_.save_settings();
     store_.save_log();
+    store_.save_activity();
 }
 
 void Ui::apply() {
@@ -160,12 +161,12 @@ void Ui::apply() {
     t.gain = v * v * 1.4f;
     t.mute = mute_;
     // Going round the found channels, empty ones would be a string of chopped-up hiss.
-    t.squelch = monitor_ ? std::max(set_.squelch, 2) : set_.squelch;
+    t.squelch = monitor_ || scanner_ ? std::max(set_.squelch, 2) : set_.squelch;
     t.ppm = set_.ppm;
     t.level = set_.level;
     t.watch = set_.watch;
     t.watch_mode = set_.watch_mode;
-    t.skip_dmr = set_.skip_dmr && (dual() || monitor_);
+    t.skip_dmr = set_.skip_dmr && (dual() || monitor_ || scanner_);
     if (view_ == View::Hunt) {
         t.hunt = hunt_sound_;
         t.squelch = 0;  // the finder has to hear the weakest trace
@@ -203,6 +204,7 @@ void Ui::tune(double f, bool follow_band) {
         set_.step = std::min(band_at(f).step, 1e6);
         set_.width = 1;
     }
+    if (scanner_) scanner_stop();
     focused() = std::round(f);
     eng_.cancel_seek();
     stop_identify();
@@ -281,6 +283,7 @@ std::vector<Ui::PairGuess> Ui::pair_guesses(double hz) const {
 }
 
 void Ui::dual_toggle() {
+    if (scanner_) scanner_stop();
     if (dual()) {
         set_.watch = 0;
         watch_focus_ = 0;
@@ -453,6 +456,7 @@ bool Ui::update() {
         const bool talking = snap_.open && snap_.snr > 8 && !dmr;
         if (dmr) monitor_until_ = 0;  // nothing to hear: on to the next one
         if (talking) {
+            visit_busy_ = true;
             monitor_until_ = now + 2600;  // long enough to tell speech from music
             if (hit_id_ != hits_[std::min(monitor_at_, hits_.size() - 1)].id) dirty_ = true;
         }
@@ -467,6 +471,7 @@ bool Ui::update() {
                 return true;
             }
             const ScanHit& h = hits_[monitor_at_];
+            note_visit(std::round(h.freq));
             hit_id_ = h.id;
             set_.mode = h.wide ? Mode::WFM : band_at(h.freq).mode;
             set_.freq = std::round(h.freq);
@@ -479,6 +484,8 @@ bool Ui::update() {
         apply();
     }
     check_tuning(now);
+    if (scanner_) scanner_step(now);
+    note_activity(now);
     if (view_ == View::Messages) message_row_ = std::min(message_row_, std::max(0, static_cast<int>(messages_.size()) - 1));
     double f;
     if (eng_.seek_result(f)) {
@@ -530,6 +537,7 @@ bool Ui::update() {
     if (now > log_at_) {
         log_at_ = now + 20000;
         store_.save_log();
+        store_.save_activity();
     }
     if (toast_until_ && now > toast_until_) {
         toast_until_ = 0;
@@ -576,6 +584,10 @@ void Ui::key(const KeyPress& k) {
     if (k.repeat && k.key == Key::Esc && view_ != View::Explore) return;
     if (entry_ != Entry::None) return key_entry(k);
     if (identifying_) return key_identify(k);
+    if (busy_card_) {
+        busy_card_ = false;
+        return;
+    }
     const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
     if (view_ == View::About && (k.key == Key::Esc || k.key == Key::Backspace)) return go(View::Bands);
     if (view_ != View::Explore && (k.key == Key::Esc || k.key == Key::Backspace)) return go(View::Explore);
@@ -634,6 +646,7 @@ void Ui::key_explore(const KeyPress& k) {
         case Key::Up:
         case Key::Down:
             watch_focus_ = 0;  // seeking moves the first frequency
+            if (scanner_) scanner_stop();
             if (!k.repeat && snap_.connected) eng_.seek(k.key == Key::Up ? 1 : -1), snap_.seeking = true;
             return;
         case Key::Enter:
@@ -814,6 +827,9 @@ void Ui::key_discover(const KeyPress& k) {
         start_discover(scan_band_, false);
     } else if (ch == 'w') {
         start_discover(nullptr, false);
+    } else if (ch == 'b' && !hits_.empty()) {
+        const int bm = store_.find_bookmark(hits_[at].freq, 2e3);
+        show_busy(hits_[at].freq, bm >= 0 ? store_.bookmarks[bm].name : quick_label(hits_[at].freq, hits_[at].bandwidth));
     } else if (ch == 'k' && !hits_.empty()) {
         save_bookmark(hits_[at].freq, band_at(hits_[at].freq).mode, quick_label(hits_[at].freq, hits_[at].bandwidth));
     } else if (ch == 'n' || k.key == Key::Tab) {
@@ -878,6 +894,54 @@ void Ui::key_saved(const KeyPress& k) {
         set_.width = 1;
         tune(f, false);
         if (pair > 0) toast("Both: " + mhz(f) + " and " + mhz(pair), 2200);
+    } else if (ch == 'b') {
+        const double f = history_ ? recent_[saved_row_].freq : store_.bookmarks[saved_row_].freq;
+        show_busy(f, history_ ? quick_label(f, recent_[saved_row_].bandwidth) : store_.bookmarks[saved_row_].name);
+    } else if (ch == 'm' && !history_) {
+        if (scanner_) {
+            scanner_stop();
+            toast("Stopped scanning");
+        } else {
+            int n = 0;
+            for (const Bookmark& b : store_.bookmarks) n += !store_.skipped(b.freq);
+            if (!n) return toast("Every bookmark is left out. S puts one back.", 2400);
+            if (dual()) dual_toggle();
+            monitor_ = false;
+            eng_.cancel_seek();
+            scanner_ = true;
+            scanner_until_ = 0;
+            scanner_at_ = (static_cast<size_t>(saved_row_) + store_.bookmarks.size() - 1) % store_.bookmarks.size();  // start on the one picked
+            scanner_hops_ = 0;
+            on_priority_ = false;
+            visit_freq_ = 0;
+            apply();
+            toast("Scanning " + std::to_string(n) + " bookmarks", 1800);
+        }
+    } else if (ch == 's' && !history_) {
+        const double f = store_.bookmarks[saved_row_].freq;
+        auto& skip = store_.scan_list.skip;
+        if (store_.skipped(f)) {
+            skip.erase(std::remove_if(skip.begin(), skip.end(), [&](double x) { return std::fabs(x - f) < 1; }), skip.end());
+            toast("In the scan again", 1200);
+        } else {
+            skip.push_back(f);
+            if (std::fabs(store_.scan_list.priority - f) < 1) store_.scan_list.priority = 0;
+            toast("Left out of the scan", 1200);
+        }
+        store_.save_scan_list();
+    } else if (ch == 'p' && !history_) {
+        const double f = store_.bookmarks[saved_row_].freq;
+        double& prio = store_.scan_list.priority;
+        if (std::fabs(prio - f) < 1) {
+            prio = 0;
+            toast("No priority channel", 1200);
+        } else {
+            prio = f;
+            auto& skip = store_.scan_list.skip;
+            skip.erase(std::remove_if(skip.begin(), skip.end(), [&](double x) { return std::fabs(x - f) < 1; }), skip.end());
+            toast("Priority: the scan checks this one every second or so", 2400);
+        }
+        store_.save_scan_list();
     } else if (ch == 'k' && history_) {
         const LogEntry e = recent_[saved_row_];
         save_bookmark(e.freq, band_at(e.freq).mode, quick_label(e.freq, e.bandwidth));
@@ -1127,6 +1191,7 @@ void Ui::draw(Canvas& c) {
     }
     if (!snap_.connected && (view_ == View::Explore || view_ == View::Discover || view_ == View::Hunt)) draw_missing(c);
     if (identifying_ && snap_.connected) draw_identify(c);
+    if (busy_card_) draw_busy(c);
     if (entry_ != Entry::None) draw_entry(c);
     if (toast_until_) {
         const std::string t = Canvas::fit(font_body, toast_, 290);
@@ -1232,6 +1297,7 @@ void Ui::draw_explore(Canvas& c) {
     if (snap_.tag != Tag::None && snap_.open)
         chips.push_back({tag_name(snap_.tag), kLine, snap_.tag == Tag::Voice ? kMint : snap_.tag == Tag::Music ? kSky : kDim});
     if (snap_.watching) chips.push_back({snap_.together ? "DUAL" : "SWAP", kLine, snap_.watch_open ? kMint : kDim});
+    if (scanner_) chips.push_back({on_priority_ ? "PRIORITY" : "SCAN", kLine, snap_.open && snap_.snr > 8 ? kMint : kSky});
     int wide = 0;
     for (const Chip& ch : chips) wide += Canvas::width(font_small, ch.text) + 8 + 4;
     int r = std::max(150, Canvas::W - 4 - wide);
@@ -1365,7 +1431,8 @@ void Ui::draw_explore(Canvas& c) {
         c.round_rect(85, 128, w, 20, 4, kRose);
         c.text_centre(font_small, 160, 132, "Hold Esc to close", quit_hold_ > 0.5f ? kInk : kText);
     }
-    hints(c, I_LEFT I_RIGHT " Tune|" I_UP I_DOWN " Seek|" I_ENTER " Identify|U Dual|D Discover|H Help");
+    if (scanner_) hints(c, I_LEFT I_RIGHT " Stop and tune|L Bookmarks|K Save|R Record|H Help");
+    else hints(c, I_LEFT I_RIGHT " Tune|" I_UP I_DOWN " Seek|" I_ENTER " Identify|U Dual|D Discover|H Help");
 }
 
 // A line under the waterfall saying what this frequency is for, and what to expect.
@@ -1463,7 +1530,7 @@ void Ui::draw_discover(Canvas& c) {
             c.text_centre(font_small, 160, 55, age > 86400 ? "Found " + std::to_string(age / 86400) + " days ago. Press R for a fresh sweep." : "Found " + std::to_string(age / 3600) + " hours ago. Press R for a fresh sweep.", kDim);
     }
     if (monitor_) hints(c, "M Stop watching|" I_ENTER " Listen|K Save|Esc Back");
-    else hints(c, I_UP I_DOWN " Pick|" I_ENTER " Listen|M Watch|K Save|R Resweep|S Sort|W Whole range");
+    else hints(c, I_UP I_DOWN " Pick|" I_ENTER " Listen|M Watch|K Save|B Busy hours|R Resweep|S Sort|W Whole range");
 }
 
 void Ui::draw_bands(Canvas& c) {
@@ -1507,12 +1574,17 @@ void Ui::draw_saved(Canvas& c) {
             c.text_right(font_small, 312, y + 3, when, kDim);
         } else {
             const Bookmark& bm = store_.bookmarks[i];
-            const std::string tail = bm.pair > 0 ? "+" + mhz(bm.pair) + " " + mode_name(bm.mode) : std::string(mode_name(bm.mode));
-            c.text(font_body, 88, y + 1, Canvas::fit(font_body, bm.name, 180 - (bm.pair > 0 ? 44 : 0)), kText);
-            c.text_right(font_small, 312, y + 3, tail, bm.pair > 0 ? kSky : kDim);
+            const bool prio = std::fabs(store_.scan_list.priority - bm.freq) < 1, skip = store_.skipped(bm.freq);
+            std::string tail = bm.pair > 0 ? "+" + mhz(bm.pair) + " " + mode_name(bm.mode) : std::string(mode_name(bm.mode));
+            if (prio) tail = "priority " + tail;
+            else if (skip) tail = "left out " + tail;
+            c.text(font_body, 88, y + 1, Canvas::fit(font_body, bm.name, 180 - (bm.pair > 0 ? 44 : 0) - (prio || skip ? 44 : 0)), skip ? kDim : kText);
+            c.text_right(font_small, 312, y + 3, tail, prio ? kAmber : bm.pair > 0 ? kSky : kDim);
+            if (scanner_ && std::fabs(visit_freq_ - bm.freq) < 1) c.rect(0, y + 2, 2, row_h - 5, snap_.open && snap_.snr > 8 ? kMint : kAmber);
         }
     }
-    hints(c, history_ ? I_ENTER " Listen|K Save|" I_LEFT I_RIGHT " Bookmarks|Esc Back" : I_ENTER " Listen|R Rename|D Delete|" I_LEFT I_RIGHT " History|Esc Back");
+    if (history_) hints(c, I_ENTER " Listen|K Save|B Busy hours|" I_LEFT I_RIGHT " Bookmarks|Esc Back");
+    else hints(c, std::string(scanner_ ? "M Stop" : "M Scan") + "|P Priority|S Skip|B Busy hours|R Rename|D Delete|Esc Back");
 }
 
 void Ui::draw_options(Canvas& c) {
@@ -1883,4 +1955,148 @@ void Ui::draw_hunt(Canvas& c) {
     else tip = "Hold it to your chest and turn slowly: it is weakest when your back faces the transmitter.";
     c.paragraph(font_small, 6, 131, 308, 12, 2, tip, tip_ink);
     hints(c, I_LEFT I_RIGHT " Tune|" I_ENTER " New best|T " + std::string(hunt_sound_ == 1 ? "Sound" : "Beeps") + "|V B Volume|Esc Back");
+}
+
+// ---------------------------------------------------------------- bookmark scan and busy hours
+
+void Ui::scanner_stop() {
+    if (visit_freq_ > 0) note_visit(0);
+    scanner_ = false;
+    on_priority_ = false;
+    apply();
+}
+
+// The watch or the scan is moving on: what the channel it sat on did counts towards its busy hours.
+void Ui::note_visit(double next) {
+    if (visit_freq_ > 0) store_.note_activity(visit_freq_, visit_busy_);
+    visit_freq_ = next;
+    visit_busy_ = false;
+}
+
+// Round the bookmarks, stopping wherever someone talks. The priority channel gets a look every
+// few hops and first thing after each transmission ends, but never while something is heard:
+// leaving a voice mid-sentence would be a cutout.
+void Ui::scanner_step(long now) {
+    if (view_ == View::Discover || view_ == View::Hunt || dual()) return scanner_stop();
+    std::vector<size_t> list;
+    for (size_t i = 0; i < store_.bookmarks.size(); ++i)
+        if (!store_.skipped(store_.bookmarks[i].freq)) list.push_back(i);
+    if (list.empty()) {
+        scanner_stop();
+        return toast("No bookmarks left to scan", 2000);
+    }
+    const bool dmr = set_.skip_dmr && snap_.dmr > 0 && std::fabs(snap_.dmr - set_.freq) < 1;
+    const bool talking = snap_.open && snap_.snr > 8 && !dmr && std::fabs(visit_freq_ - set_.freq) < 1;
+    if (talking) {
+        visit_busy_ = true;
+        scanner_until_ = now + 2600;  // stay through the pauses between replies
+    }
+    if (now < scanner_until_) return;
+
+    const double prio = store_.scan_list.priority;
+    const int prio_at = prio > 0 ? store_.find_bookmark(prio, 1) : -1;
+    size_t pick;
+    const bool check = prio_at >= 0 && !on_priority_ && list.size() > 1 && (visit_busy_ || ++scanner_hops_ % 4 == 0);
+    if (check) {
+        pick = static_cast<size_t>(prio_at);
+        on_priority_ = true;
+    } else {
+        on_priority_ = false;
+        size_t at = 0;
+        for (size_t i = 0; i < list.size(); ++i)
+            if (list[i] > scanner_at_) {
+                at = i;
+                break;
+            }
+        // The next one after where the scan was, skipping the priority channel, which has its own turn.
+        if (list[at] == static_cast<size_t>(prio_at) && list.size() > 1) at = (at + 1) % list.size();
+        pick = list[at];
+        scanner_at_ = pick;
+    }
+    const Bookmark& b = store_.bookmarks[pick];
+    note_visit(b.freq);
+    set_.freq = b.freq;
+    set_.mode = b.mode;
+    apply();
+    scanner_until_ = now + 320;  // long enough for the tuner to settle and the squelch to open
+    dirty_ = true;
+}
+
+// Fills in the busy hours as the app goes: each finished sweep, and each minute spent listening
+// to a bookmark or a channel already being followed.
+void Ui::note_activity(long now) {
+    if (view_ == View::Discover && snap_.scanning && seen_pass_ != snap_.scan_pass) {
+        const int done = snap_.scan_pass - 1;
+        if (seen_pass_ >= 0 && done >= 0) {
+            for (const ScanHit& h : hits_)
+                if (!h.wide && (h.best >= 10 || h.seen >= 2)) store_.note_activity(h.freq, h.last_pass == done);
+            for (const Bookmark& b : store_.bookmarks) {
+                if (b.freq < snap_.scan_lo || b.freq > snap_.scan_hi) continue;
+                const bool near = std::any_of(hits_.begin(), hits_.end(), [&](const ScanHit& h) { return std::fabs(h.freq - b.freq) < 3e3; });
+                if (!near) store_.note_activity(b.freq, false);
+            }
+        }
+        seen_pass_ = snap_.scan_pass;
+    } else if (view_ != View::Discover) {
+        seen_pass_ = -1;
+    }
+    const bool plain = view_ != View::Discover && view_ != View::Hunt && !scanner_ && !monitor_ && !dual() && snap_.connected && !snap_.seeking && !snap_.calibrating;
+    if (!plain || set_.freq != minute_freq_) {
+        minute_freq_ = plain ? set_.freq : 0;
+        minute_at_ = now;
+        minute_heard_ = false;
+        return;
+    }
+    minute_heard_ |= snap_.snr > 8 && (set_.squelch == 0 || snap_.open);
+    if (now - minute_at_ < 60000) return;
+    if (store_.find_bookmark(set_.freq, 2e3) >= 0 || store_.activity_at(set_.freq)) store_.note_activity(set_.freq, minute_heard_);
+    minute_at_ = now;
+    minute_heard_ = false;
+}
+
+void Ui::show_busy(double freq, const std::string& name) {
+    busy_card_ = true;
+    busy_freq_ = freq;
+    busy_name_ = name;
+}
+
+// A day in 24 columns: how much of the time something was on the channel at each hour.
+void Ui::draw_busy(Canvas& c) {
+    c.round_rect(4, 4, 312, 150, 6, kPanel);
+    c.text(font_title, 12, 6, "Busy hours", kText);
+    c.text_right(font_mono, 308, 9, mhz(busy_freq_), kAmber);
+    c.text(font_small, 12, 25, Canvas::fit(font_small, busy_name_, 296), kDim);
+    const Activity* a = store_.activity_at(busy_freq_);
+    constexpr int x0 = 16, col = 12, base = 112, tall = 70;
+    const std::time_t t = std::time(nullptr);
+    const int hour = std::localtime(&t)->tm_hour;
+    int best = -1;
+    float best_share = 0;
+    int looks = 0, quiet_hours = 0, known = 0;
+    for (int h = 0; h < 24; ++h) {
+        const int x = x0 + h * col;
+        c.rect(x, base - tall, col - 2, tall, kInk);
+        const int n = a ? a->looks[h] : 0;
+        looks += n;
+        if (!n) {
+            c.rect(x + col / 2 - 2, base - 2, 2, 2, kLine);
+            continue;
+        }
+        const float share = static_cast<float>(a->busy[h]) / static_cast<float>(n);
+        const int hh = std::max(2, static_cast<int>(share * tall));
+        c.rect(x, base - hh, col - 2, hh, share > 0.5f ? kMint : kAmber, n >= 3 ? 255 : 130);
+        if (n >= 2) {
+            ++known;
+            if (share < 0.05f) ++quiet_hours;
+            if (share > best_share) best_share = share, best = h;
+        }
+    }
+    for (int i = 0; i < 3; ++i) c.rect(x0 + hour * col + col / 2 - 1 - i, base - tall - 6 + i, 2 * i + 1, 1, kText);
+    for (int h = 0; h < 24; h += 6) c.text(font_small, x0 + h * col, base + 1, fmt("%02.0f", h), kDim);
+    c.text_right(font_small, x0 + 24 * col - 2, base + 1, "hour", kDim);
+    std::string say;
+    if (!looks) say = "Not looked at yet. Discover's sweeps and watch, the bookmark scan and listening fill this in as they go.";
+    else if (best < 0 || best_share < 0.02f) say = "Quiet at every hour looked at so far, from " + std::to_string(looks) + " looks.";
+    else say = "Busiest around " + fmt("%02.0f:00", best) + ", on the air " + fmt("%.0f%%", best_share * 100) + " of the time then. " + std::to_string(looks) + " looks so far" + (known < 24 ? "; grey hours not yet seen." : ".");
+    c.paragraph(font_small, 12, 126, 296, 12, 2, say, kText);
 }

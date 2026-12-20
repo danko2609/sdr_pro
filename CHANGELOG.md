@@ -11,6 +11,11 @@
 - Find a transmitter: I opens a finder with one big reading, how it compares with the best so
   far, the last 12 seconds as a graph, and beeps that climb in pitch and come faster as you get
   closer. T swaps the beeps for the signal's own sound, Enter starts the best over.
+- Scan your bookmarks: M in Bookmarks goes round them and stops wherever someone talks. P makes
+  one the priority channel: the scan looks at it every few channels and first after each
+  transmission ends, but never cuts away from someone talking. S leaves a bookmark out.
+- Busy hours: B on a bookmark, a found signal or a history entry shows when that channel is on
+  the air across the day. Sweeps, Discover's watch, the scan and listening fill it in as they go.
 
 ## 0.4.1
 

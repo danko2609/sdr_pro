@@ -161,6 +161,28 @@ private:
     long cal_quiet_{0};      // since when nothing has been heard
     long cal_at_{0};         // when the last one worked
 
+    // Going round the bookmarks, and noting what each channel does at each hour
+    bool scanner_{false};
+    size_t scanner_at_{0};
+    long scanner_until_{0};
+    int scanner_hops_{0};
+    bool on_priority_{false};
+    double visit_freq_{0};  // the channel the scan or watch is sitting on
+    bool visit_busy_{false};
+    void scanner_step(long now);
+    void scanner_stop();
+    void note_visit(double next);
+    int seen_pass_{-1};
+    long minute_at_{0};
+    double minute_freq_{0};
+    bool minute_heard_{false};
+    void note_activity(long now);
+    bool busy_card_{false};
+    double busy_freq_{0};
+    std::string busy_name_;
+    void show_busy(double freq, const std::string& name);
+    void draw_busy(Canvas& c);
+
     // Signal finder
     int hunt_sound_{1};  // 1 beeps, 2 the signal itself
     float hunt_level_{0}, hunt_peak_{0};

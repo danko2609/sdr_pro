@@ -57,6 +57,10 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
   as a job of its own: at start, while Discover sweeps, or after a quiet minute, never while something plays.
 - The signal finder replaces the sound with beeps whose pitch and pace follow the signal's strength, and turns
   the levelling off for them so only the pitch carries the news.
+- Busy hours keep, for each channel, looks and busy looks in 24 hourly bins (`activity.csv`). A look is a finished
+  sweep, one stop of the watch or the scan, or a minute of listening.
+- The bookmark scan stops on speech and stays 2.6 s after it. The priority channel gets every fourth hop and the
+  first hop after a transmission, never a hop away from one.
 - The sound goes through PipeWire (`pw-cat`), falling back to `aplay`.
 
 Settings, bookmarks, history and recordings live in `$SPKG_DATA_DIR`.
