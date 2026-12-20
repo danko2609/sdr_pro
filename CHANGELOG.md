@@ -11,6 +11,19 @@
   live; taking turns, each pane keeps what the receiver saw on its last visit and says so.
 - Saving a bookmark while dual watch is on asks whether to keep both frequencies under the
   one name. Opening that bookmark brings the pair back and turns dual watch on again.
+- The hammering on busy two-way channels is gone. Two things caused it. The levelling
+  followed the average, so it crept the volume up through the gaps between digital bursts
+  and then let the next burst through four times too loud; it now follows the loudest
+  recent moment instead. And the limiter worked on samples already past, so the start of a
+  transmission arrived before anything could hold it; it now looks 1.3 ms ahead and the
+  volume is eased down before the burst is heard, never stepped. Measured on 153.165, where
+  the old build ran at three and a half times the loudness of an FM station with bursts on
+  top: FM, 153.165, 153.600 and the DMR channel now all arrive within a whisker of each
+  other, and nothing in a 44-second recording came near the ceiling.
+- Dual watch works out the other half of a two-way channel properly. It knows the offsets
+  two-way radio really uses and prefers a frequency the receiver has already heard
+  something on, from your last sweep, your history or a live signal. It says why it chose
+  one, and G steps through the other likely partners.
 - One more source of bangs is gone: changing frequency steps the demodulator, which arrived
   as a crack however hard the limiter worked. The sound is now cut across the step and eased
   back. Measured over three retunes and turning dual watch on, the loudest sample fell from

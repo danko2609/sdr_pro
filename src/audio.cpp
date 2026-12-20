@@ -18,29 +18,55 @@ constexpr size_t kLate = 48000 / 4 * 2;     // more than a quarter of a second b
 
 // The slow part keeps an average loudness; the fast part pulls back the moment a peak would
 // clip. Both only move while there is something worth hearing, so silence is not amplified.
-void Leveller::run(std::vector<float>& l, std::vector<float>& r, float gain, bool wanted) {
-    constexpr float kTarget = 0.16f;   // a comfortable average
-    constexpr float kCeiling = 0.82f;  // nothing louder than this leaves here
+void Leveller::run(std::vector<float>& l, std::vector<float>& r, float gain, bool level, bool signal) {
+    constexpr float kTarget = 0.2f;    // a comfortable level for the loudest moments
+    constexpr float kCeiling = 0.5f;   // nothing louder than this leaves here
     const size_t n = l.size();
     if (!n) return;
+    if (look_l_.size() != kLook) {
+        look_l_.assign(kLook, 0.f);
+        look_r_.assign(kLook, 0.f);
+    }
     float sum = 0;
     for (size_t i = 0; i < n; ++i) sum += l[i] * l[i];
     const float rms = std::sqrt(sum / static_cast<float>(n));
-    loud_ += (rms - loud_) * 0.25f;
-    if (!wanted) auto_ += (1.f - auto_) * 0.002f;  // drift back to plain volume when it is off
-    if (wanted && loud_ > 0.004f) {
-        const float want = std::clamp(kTarget / loud_, 0.25f, 6.f);
-        // Falls quickly when a station is too loud, rises slowly when it is quiet.
-        auto_ += (want - auto_) * (want < auto_ ? 0.25f : 0.03f);
+    // Follow the loudest recent moment, not the average. Digital traffic comes in bursts
+    // with gaps between them, and an average would creep up through the gaps and then let
+    // the next burst through four times too loud, which is the hammering.
+    loud_ = rms > loud_ ? rms : loud_ + (rms - loud_) * 0.02f;
+    float aim = auto_;
+    if (level && loud_ > 0.004f) {
+        const float want = std::clamp(kTarget / loud_, 0.2f, 6.f);
+        // Come down from something too loud within this block, which is where a
+        // transmission starting would otherwise arrive at full height. Only go up where
+        // there is a signal worth hearing, so an empty channel is not turned into hiss.
+        if (want < auto_) aim = auto_ + (want - auto_) * 0.6f;
+        else if (signal) aim = auto_ + (want - auto_) * 0.03f;
+    } else if (!level) {
+        aim = auto_ + (1.f - auto_) * 0.002f;
     }
+    const float slide = (aim - auto_) / static_cast<float>(n);  // eased across the block, never stepped
     for (size_t i = 0; i < n; ++i) {
+        auto_ += slide;
         const float a = l[i] * auto_ * gain, b = r[i] * auto_ * gain;
-        const float peak = std::max(std::fabs(a), std::fabs(b));
-        const float need = peak > kCeiling ? kCeiling / peak : 1.f;
-        // Attack in about a millisecond, release over a fifth of a second.
-        duck_ += (need - duck_) * (need < duck_ ? 0.05f : 0.00012f);
-        l[i] = std::clamp(a * duck_, -0.98f, 0.98f);
-        r[i] = std::clamp(b * duck_, -0.98f, 0.98f);
+        // The sample leaving the lookahead is held back by a gain that already knows about
+        // the loudest sample still to come, so a burst can never arrive at full height.
+        const float out_l = look_l_[at_], out_r = look_r_[at_];
+        look_l_[at_] = a;
+        look_r_[at_] = b;
+        at_ = (at_ + 1) % kLook;
+        if (--since_ <= 0) {
+            since_ = 16;
+            peak_ = 0;
+            for (size_t k = 0; k < kLook; ++k) peak_ = std::max(peak_, std::max(std::fabs(look_l_[k]), std::fabs(look_r_[k])));
+        } else {
+            peak_ = std::max(peak_, std::max(std::fabs(a), std::fabs(b)));
+        }
+        const float want = peak_ > kCeiling ? kCeiling / peak_ : 1.f;
+        // Down within the lookahead, back up over about a fifth of a second.
+        duck_ += (want - duck_) * (want < duck_ ? 0.08f : 0.00012f);
+        l[i] = std::clamp(out_l * duck_, -0.8f, 0.8f);
+        r[i] = std::clamp(out_r * duck_, -0.8f, 0.8f);
     }
 }
 
@@ -156,8 +182,8 @@ void AudioOut::hush(int ms) {
     level_.reset();
 }
 
-void AudioOut::write(std::vector<float>& l, std::vector<float>& r, float gain, bool wanted) {
-    level_.run(l, r, gain, wanted);
+void AudioOut::write(std::vector<float>& l, std::vector<float>& r, float gain, bool level, bool signal) {
+    level_.run(l, r, gain, level, signal);
     write(l, r, 1.f);
 }
 

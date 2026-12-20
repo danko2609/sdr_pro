@@ -502,7 +502,7 @@ void Engine::listen() {
     watch_open_ = watch_open;
     watch_snr_ = watch_snr;
     if (wav_.active()) wav_.write(left_, right_);
-    if (audio_on_) audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level && snap_.open && snap_.snr > 8);
+    if (audio_on_) audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level, snap_.open && snap_.snr > 8);
 
     keeping_up(block_.size());
     if (++blocks_ >= 3) publish_spectrum();

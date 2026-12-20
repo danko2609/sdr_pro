@@ -203,29 +203,103 @@ void Ui::set_mode(Mode m) {
     apply();
 }
 
+// Working out the other half of a two-way channel. A repeater or a duplex channel sends on
+// one frequency and listens on another a fixed distance away, so the partner is looked for
+// at the offsets really used, and whichever one the receiver has already heard something on
+// wins. The list is ordered best first; G steps through it.
+std::vector<Ui::PairGuess> Ui::pair_guesses(double hz) const {
+    const Band& b = band_at(hz);
+    std::vector<PairGuess> out;
+    auto add = [&](double f, int score, const std::string& why) {
+        if (f < Source::kMin || f > Source::kMax || std::fabs(f - hz) < 1e3) return;
+        for (PairGuess& g : out)
+            if (std::fabs(g.freq - f) < 1e3) {
+                if (score > g.score) g.score = score, g.why = why;
+                return;
+            }
+        out.push_back({f, why, score});
+    };
+
+    // What the band plan knows is the strongest clue there is.
+    if (const double plan = paired_freq(hz))
+        add(plan, 60, "the pair, " + hertz(std::fabs(plan - hz)) + (plan > hz ? " up" : " down"));
+
+    // The offsets two-way radio really uses, both ways round.
+    static const double kOffsets[] = {600e3, 1.6e6, 2.5e6, 3.0e6, 3.1e6, 4.6e6, 5.0e6, 6.0e6, 7.6e6, 9.4e6, 10e6};
+    for (double off : kOffsets)
+        for (int sign = -1; sign <= 1; sign += 2) {
+            const double f = hz + sign * off;
+            const Band& other = band_at(f);
+            if (other.mode != b.mode) continue;  // a partner is the same sort of signal
+            int score = 4;
+            if (b.duplex > 0 && std::fabs(off - b.duplex) < 1e3) score += 20;  // the usual one here
+            if (&other == &b) score += 6;
+            add(f, score, "a " + hertz(off) + " offset");
+        }
+
+    // Evidence beats guesswork: something the receiver has actually heard there.
+    const double near = std::max(6e3, b.channel * 0.6);
+    for (PairGuess& g : out) {
+        for (const SavedHit& h : store_.scan.hits)
+            if (std::fabs(h.freq - g.freq) < near) {
+                g.score += 40 + std::min(15, h.seen * 3);
+                g.why = "found by your sweep, " + hertz(std::fabs(g.freq - hz)) + " off";
+            }
+        for (const LogEntry& e : store_.log)
+            if (std::fabs(e.freq - g.freq) < near && e.count > 1) {
+                g.score += 22;
+                if (g.score < 60) g.why = "heard here before";
+            }
+        for (const Bookmark& bm : store_.bookmarks)
+            if (std::fabs(bm.freq - g.freq) < near) g.score += 18;
+        for (const Detection& d : snap_.signals)
+            if (std::fabs(d.freq - g.freq) < near) {
+                g.score += 35;
+                g.why = "live now, " + hertz(std::fabs(g.freq - hz)) + " off";
+            }
+    }
+
+    // Nothing at a sensible offset: fall back to the strongest other signal around.
+    for (const Detection& d : snap_.signals)
+        if (std::fabs(d.freq - hz) > near && band_at(d.freq).mode == b.mode) add(d.freq, 12, "a signal in the band");
+
+    std::stable_sort(out.begin(), out.end(), [](const PairGuess& x, const PairGuess& y) { return x.score > y.score; });
+    if (out.size() > 8) out.resize(8);
+    return out;
+}
+
 void Ui::dual_toggle() {
     if (dual()) {
         set_.watch = 0;
         watch_focus_ = 0;
         toast("Dual watch off");
-    } else if (const double pair = paired_freq(set_.freq)) {
-        // Repeaters and duplex channels: the other half of the pair is known, so
-        // listening to both sides of the conversation takes one key.
-        set_.watch = pair;
-        set_.watch_mode = set_.mode;
-        watch_focus_ = 1;
-        toast("Also " + mhz(pair) + ", the other half of the pair", 2800);
-    } else {
-        // Nothing paired here, so start from the nearest thing worth hearing and let a tap
-        // of U move the tuning over to it.
-        double second = set_.freq + band_at(set_.freq).channel;
-        for (const Detection& d : snap_.signals)
-            if (std::fabs(d.freq - set_.freq) > band_at(set_.freq).channel * 0.5) { second = d.freq; break; }
-        set_.watch = std::clamp(second, Source::kMin, Source::kMax);
-        set_.watch_mode = set_.mode;
-        watch_focus_ = 1;
-        toast("Dual watch on. U moves between the two.", 2600);
+        return;
     }
+    const std::vector<PairGuess> guesses = pair_guesses(set_.freq);
+    pair_at_ = 0;
+    set_.watch_mode = set_.mode;
+    watch_focus_ = 1;
+    if (guesses.empty()) {
+        set_.watch = std::clamp(set_.freq + band_at(set_.freq).channel, Source::kMin, Source::kMax);
+        toast("Dual watch on. Tune this one, U moves between them.", 2800);
+    } else {
+        set_.watch = guesses[0].freq;
+        toast(mhz(set_.watch) + ": " + guesses[0].why, 2800);
+    }
+}
+
+// G: the guess was wrong, so try the next most likely partner.
+void Ui::next_pair() {
+    const std::vector<PairGuess> guesses = pair_guesses(set_.freq);
+    if (guesses.empty()) {
+        toast("Nothing else looks like a partner for this one", 2200);
+        return;
+    }
+    pair_at_ = (pair_at_ + 1) % static_cast<int>(guesses.size());
+    set_.watch = guesses[pair_at_].freq;
+    set_.watch_mode = set_.mode;
+    toast(mhz(set_.watch) + ": " + guesses[pair_at_].why, 2800);
+    apply();
 }
 
 bool Ui::dual() const { return set_.watch > 0; }
@@ -566,6 +640,10 @@ void Ui::key_explore(const KeyPress& k) {
             apply();
             break;
         }
+        case 'g':
+            if (dual()) next_pair();
+            else toast("Dual watch first: tap U twice", 1800);
+            break;
         case 'm': set_mode(static_cast<Mode>((static_cast<int>(set_.mode) + 1) % static_cast<int>(Mode::Count))); break;
         case 'a':
             set_.width = (set_.width + 1) % 3;
@@ -1060,15 +1138,19 @@ void Ui::pane(Canvas& c, int y, int h, double freq, Mode m, const std::vector<fl
 
 void Ui::draw_dual(Canvas& c) {
     const bool together = snap_.together;
-    pane(c, 0, 53, set_.freq, set_.mode, snap_.narrow, watch_focus_ == 0, snap_.open, together || !snap_.on_watch);
+    // With the squelch off every channel counts as open, which is no use as a label, so
+    // the panes go by how far the signal is above the noise.
+    const bool a_live = set_.squelch > 0 ? snap_.open : snap_.snr > 15;
+    const bool b_live = set_.squelch > 0 ? snap_.watch_open : snap_.watch_snr > 15;
+    pane(c, 0, 53, set_.freq, set_.mode, snap_.narrow, watch_focus_ == 0, a_live, together || !snap_.on_watch);
     // A strip between the panes: how the receiver is sharing itself, and how wide each
     // picture is, said once instead of in both.
     c.rect(0, 69, Canvas::W, 12, kPanel);
     c.text(font_small, 6, 70, "240 kHz across", kDim);
     c.text_centre(font_small, Canvas::W / 2, 70, together ? "both at once" : "taking turns", kSky);
     c.text_right(font_small, Canvas::W - 6, 70, fmt("%.0f dB", std::max(0.f, snap_.snr)), kDim);
-    pane(c, 82, 53, set_.watch, set_.watch_mode, snap_.narrow_b, watch_focus_ == 1, snap_.watch_open, together || snap_.on_watch);
-    hints(c, I_LEFT I_RIGHT " Tune|" I_UP I_DOWN " Seek|U Swap|UU Off|K Save|H Help");
+    pane(c, 82, 53, set_.watch, set_.watch_mode, snap_.narrow_b, watch_focus_ == 1, b_live, together || snap_.on_watch);
+    hints(c, I_LEFT I_RIGHT " Tune|" I_UP I_DOWN " Seek|U Swap|G Pair|UU Off|K Save");
 }
 
 void Ui::draw_explore(Canvas& c) {
@@ -1412,8 +1494,8 @@ void Ui::draw_help(Canvas& c) {
          {"D", "Discover: sweep a band, list signals"}, {"N", "Bands and what lives there"}, {"L", "Bookmarks and history"}, {"K", "Save a bookmark"}, {"O", "Options"}},
         {{"M", "Mode: WFM NFM AM USB LSB CW"}, {"A", "Filter width"}, {"S", "Tuning step"}, {"W E", "Zoom out, zoom in"}, {"V B", "Volume down, up"}, {"Space", "Mute"},
          {"Q", "Squelch: silence the noise"}, {"P", "Peak hold"}, {"R", "Record to a WAV file"}},
-        {{"J", "Messages decoded from data"}, {"Y", "See the data itself"}, {"U U", "Dual watch on and off"}, {"U", "Move between the two"}, {"I", "About a band, or a channel"},
-         {"M", "In Discover: watch for traffic"}, {"Esc", "Hold it to close the app"}, {"K", "Save a bookmark"}, {"T", "Waterfall colours"}},
+        {{"J", "Messages decoded from data"}, {"Y", "See the data itself"}, {"U U", "Dual watch on and off"}, {"U", "Move between the two"}, {"G", "Try the next likely partner"}, {"I", "About a band, or a channel"},
+         {"M", "In Discover: watch for traffic"}, {"Esc", "Hold it to close the app"}, {"T", "Waterfall colours"}},
         {{"433.92", "Weather sensors and remotes"}, {"144.800", "Amateur positions (APRS)"}, {"162.025", "Ships (AIS)"}, {"403", "Weather balloons"}, {"466", "Pagers with text"},
          {"118-137", "Aircraft, in AM"}, {"156.800", "Marine channel 16"}, {"145.800", "The space station"}, {"868.1", "LoRa gadgets"}},
         {{"Blue", "Mark above a signal found"}, {"Green", "Mark below: your bookmark"}, {"Amber", "The slice you hear"}, {"NEW", "Never heard before here"}, {"75%", "How often sweeps found it"},

@@ -21,17 +21,30 @@
 // arrives as a bang.
 class Leveller {
 public:
-    void run(std::vector<float>& l, std::vector<float>& r, float gain, bool wanted);
+    // level: even out how loud stations are. signal: something worth hearing is there, so
+    // the levelling may raise the volume as well as lower it. The limiter runs either way.
+    void run(std::vector<float>& l, std::vector<float>& r, float gain, bool level, bool signal);
     float level() const { return auto_; }  // what the levelling is doing, for the display
     void reset() {
         auto_ = 1;
         duck_ = 1;
+        loud_ = 0;
+        peak_ = 0;
+        since_ = 0;
+        look_l_.assign(kLook, 0.f);
+        look_r_.assign(kLook, 0.f);
+        at_ = 0;
     }
 
 private:
-    float auto_{1};  // slow, to even out loud and quiet stations
-    float duck_{1};  // fast, to catch peaks before they are heard
+    static constexpr size_t kLook = 64;  // 1.3 ms of lookahead, so a burst is caught before it is heard
+    float auto_{1};                      // slow, to even out loud and quiet stations
+    float duck_{1};                      // fast, to hold the loudest moments down
     float loud_{0};
+    float peak_{0};
+    int since_{0};
+    size_t at_{0};
+    std::vector<float> look_l_, look_r_;
 };
 
 class AudioOut {
@@ -39,7 +52,7 @@ public:
     ~AudioOut() { stop(); }
     void write(std::vector<float>& l, std::vector<float>& r, float gain);
     void hush(int ms);  // silence, then ease back in: for retunes and mode changes
-    void write(std::vector<float>& l, std::vector<float>& r, float gain, bool wanted);
+    void write(std::vector<float>& l, std::vector<float>& r, float gain, bool level, bool signal);
     Leveller& leveller() { return level_; }
     void stop();
     bool working() const { return pid_ > 0; }

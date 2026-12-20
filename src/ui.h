@@ -65,7 +65,15 @@ private:
     float last_symbols_{0};
     void draw_dual(Canvas& c);
     void pane(Canvas& c, int y, int h, double freq, Mode m, const std::vector<float>& data, bool focus, bool open, bool live);
+    struct PairGuess {
+        double freq;
+        std::string why;
+        int score;
+    };
+    std::vector<PairGuess> pair_guesses(double hz) const;
     void dual_toggle();
+    void next_pair();
+    int pair_at_{0};  // which guess is in use, for G
     double& focused();        // the frequency the keys are working on
     Mode& focused_mode();
     bool dual() const;
