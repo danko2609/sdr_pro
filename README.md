@@ -28,7 +28,9 @@ Screenshots are from a Cardputer Zero with its antenna connected.
   modes), drawn as they come in and saved in the app's pictures folder.
 - **Airband**: aircraft and towers in AM, with the sound trimmed to the voice band so there is less hiss. Type
   a channel as charts print it (118.010) and the app tunes the frequency it means (118.0083).
-- **DMR speech**: unencrypted DMR calls are played as speech, with the caller's callsign, name and town from the
+- **DMR speech**: unencrypted DMR calls are played as speech from the first burst received, also when the signal is
+  weak or a little off frequency. Each channel's colour code, tuning and openness are remembered. *Identify*, then I,
+  explains what the channel says about itself. Calls are played with the caller's callsign, name and town from the
   public RadioID.net list. Encrypted calls stay silent. Each call is noted in Messages.
 - **Voice cleaner**: takes hiss, clicks and steady whistles out of narrow FM, AM and SSB voices. C changes how much.
 - **Transmission log**: keeps what is said while you are away, to play back with X.
@@ -74,8 +76,8 @@ Dual watch: tap U twice to turn it on, once to move between the two frequencies.
 repeater or duplex channel the other half is filled in for you. Each frequency gets its own
 pane, and K offers to save both under one bookmark.
 
-DMR is digital voice that the app can't turn into speech, so dual watch and Discover's watch stay silent on it. Options has
-a switch, *DMR while watching*, to hear it anyway.
+Dual watch and Discover's watch stay silent on DMR, because its repeaters send idle filler and data most of the time.
+Options has a switch, *DMR while watching*, to include it.
 
 Esc goes back. Holding it closes the app.
 

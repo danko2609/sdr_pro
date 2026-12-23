@@ -19,6 +19,16 @@
   when the pass ends. It needs a 137 MHz antenna outdoors.
 - Busy hours: B on a bookmark, a found signal or a history entry shows when that channel is on
   the air across the day. Sweeps, Discover's watch, the scan and listening fill it in as they go.
+- DMR voice is far more reliable. The app now cuts out exactly the DMR channel, centres it by
+  itself, and repairs more errors. In a test with a weakened recording, 19 of 22 seconds of voice
+  came through where there were 4 before.
+- Calls joined in the middle are heard from the first burst received, not a second later, and each
+  DMR channel's colour code, tuning and whether its calls are open are remembered.
+- DMR explained: press Enter on a DMR signal, then I. Colour code, time slots, talkgroups, who is
+  talking, and why a strong signal can be silent, each in plain words.
+- A DMR channel you know stays silent between calls instead of hissing or buzzing.
+- Fixed: correcting from a phone mast could be fooled by interference and pull every frequency a
+  few kHz off, which silenced DMR.
 - Voice cleaner. Hiss, clicks and steady whistles are taken out of narrow FM, AM and SSB voices,
   by a small neural network (RNNoise) after narrow notches that find the whistles by themselves.
   C steps through off, light, medium and strong while you listen. It starts at medium; music and

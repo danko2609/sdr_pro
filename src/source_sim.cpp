@@ -4,7 +4,10 @@
 #include <chrono>
 #include <cmath>
 #include <complex>
+#include <cstdio>
+#include <cstdlib>
 #include <random>
+#include <string>
 #include <thread>
 
 #include "dsp.h"
@@ -272,6 +275,53 @@ private:
     float pulse_[kPulse * 8]{};
 };
 
+// Plays a raw recording (8-bit I/Q at 2.4 MS/s) as if it came from the receiver, round and round:
+// SDR_REPLAY=file:172900000 with the frequency it was recorded on. For working on a decoder.
+class ReplaySource final : public Source {
+public:
+    ReplaySource(std::FILE* f, double at) : file_(f), at_(at) {}
+    ~ReplaySource() override { std::fclose(file_); }
+    bool tune(double hz) override {
+        mix_.set((at_ - hz) / kRate);
+        return true;
+    }
+    bool read(std::vector<uint8_t>& iq, bool& timed_out) override {
+        timed_out = false;
+        iq.resize(65536);
+        if (std::fread(iq.data(), 1, iq.size(), file_) != iq.size()) {
+            std::rewind(file_);
+            if (std::fread(iq.data(), 1, iq.size(), file_) != iq.size()) return false;
+        }
+        std::vector<cf> x(iq.size() / 2);
+        for (size_t i = 0; i < x.size(); ++i) x[i] = {static_cast<float>(iq[2 * i]) - 127.5f, static_cast<float>(iq[2 * i + 1]) - 127.5f};
+        mix_.run(x.data(), x.size());
+        for (size_t i = 0; i < x.size(); ++i) {
+            iq[2 * i] = static_cast<uint8_t>(std::clamp(x[i].real() + 128.f, 0.f, 255.f));
+            iq[2 * i + 1] = static_cast<uint8_t>(std::clamp(x[i].imag() + 128.f, 0.f, 255.f));
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (next_ < now - std::chrono::seconds(1)) next_ = now;
+        next_ += std::chrono::nanoseconds(static_cast<long long>(static_cast<double>(x.size()) / kRate * 1e9));
+        std::this_thread::sleep_until(next_);
+        return true;
+    }
+    std::string name() const override { return "Recording"; }
+
+private:
+    std::FILE* file_;
+    double at_;
+    Mixer mix_;
+    std::chrono::steady_clock::time_point next_{};
+};
+
 }  // namespace
 
-std::unique_ptr<Source> make_sim_source(bool realtime, float ppm) { return std::make_unique<SimSource>(realtime, ppm); }
+std::unique_ptr<Source> make_sim_source(bool realtime, float ppm) {
+    if (const char* replay = std::getenv("SDR_REPLAY")) {
+        const std::string s = replay;
+        const size_t colon = s.rfind(':');
+        if (colon != std::string::npos)
+            if (std::FILE* f = std::fopen(s.substr(0, colon).c_str(), "rb")) return std::make_unique<ReplaySource>(f, std::atof(s.c_str() + colon + 1));
+    }
+    return std::make_unique<SimSource>(realtime, ppm);
+}

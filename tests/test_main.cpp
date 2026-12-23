@@ -1182,6 +1182,16 @@ static void test_fcch() {
     }
     const gsm::Measure m = gsm::combine(gsm::fcch_offsets(x));
     CHECK(m.ok && std::fabs(m.offset - 300) < 15 && m.bursts >= 10, "correction bursts are found and measured: %d bursts, %.1f Hz off", m.bursts, static_cast<double>(m.offset));
+    std::vector<double> at;
+    const std::vector<float> all = gsm::fcch_offsets(x, 60000.f, &at);
+    CHECK(gsm::in_rhythm(all, at, 0.6).size() >= 10, "they come in a mast's rhythm");
+    std::vector<float> many;
+    std::vector<double> when;
+    for (int i = 0; i < 67; ++i) many.push_back(18900), when.push_back(i * 0.00895);
+    CHECK(gsm::in_rhythm(many, when, 0.6).empty(), "interference that imitates the tone is not a mast");
+    many.resize(12), when.resize(12);
+    for (int i = 0; i < 12; ++i) when[static_cast<size_t>(i)] = i * 0.0487;
+    CHECK(!gsm::combine(gsm::in_rhythm(many, when, 0.6)).ok, "nor is it at a mast's pace but in the wrong rhythm");
     std::vector<cf> tone(180000);
     for (int i = 0; i < 180000; ++i) tone[i] = std::polar(1.f, static_cast<float>(2 * M_PI * gsm::kFcchTone * i / gsm::kRate));
     CHECK(gsm::fcch_offsets(tone).empty(), "a steady carrier is not taken for correction bursts");

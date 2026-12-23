@@ -1099,7 +1099,9 @@ bool Engine::measure_fcch(double freq, float ppm, float& offset, int& bursts) {
         down.run(block_.data(), block_.size(), part);
         all.insert(all.end(), part.begin(), part.end());
     }
-    const gsm::Measure m = gsm::combine(gsm::fcch_offsets(all));
+    std::vector<double> at;
+    const std::vector<float> heard = gsm::fcch_offsets(all, 60000.f, &at);
+    const gsm::Measure m = gsm::combine(gsm::in_rhythm(heard, at, static_cast<double>(all.size()) / gsm::kRate));
     bursts = m.bursts;
     offset = m.ok ? m.offset : 0;
     if (!m.ok) bursts = 0;

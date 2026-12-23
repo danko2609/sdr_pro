@@ -31,7 +31,7 @@ std::vector<std::pair<double, float>> strong_channels(const std::vector<float>& 
     return out;
 }
 
-std::vector<float> fcch_offsets(const std::vector<cf>& x, float search) {
+std::vector<float> fcch_offsets(const std::vector<cf>& x, float search, std::vector<double>* at) {
     std::vector<float> out;
     constexpr int kWin = 96;          // 0.32 ms, well inside the 0.55 ms burst
     constexpr int kShortest = 30;     // a burst gives about 68 windows in a row
@@ -76,7 +76,10 @@ std::vector<float> fcch_offsets(const std::vector<cf>& x, float search) {
                 r += now * std::conj(then);
             }
             const double f = rough + std::arg(r) / (2 * M_PI * 64) * kRate;
-            if (f > lo && f < hi) out.push_back(static_cast<float>(f - kFcchTone));
+            if (f > lo && f < hi) {
+                out.push_back(static_cast<float>(f - kFcchTone));
+                if (at) at->push_back(static_cast<double>(mid) / kRate);
+            }
         }
         run = 0;
     };
@@ -106,6 +109,24 @@ std::vector<float> fcch_offsets(const std::vector<cf>& x, float search) {
     return out;
 }
 
+std::vector<float> in_rhythm(const std::vector<float>& v, const std::vector<double>& at, double seconds) {
+    constexpr double kFrame = 0.12 / 26;
+    // A mast sends under 22 a second. Far more than that is something else.
+    if (static_cast<double>(v.size()) > seconds * 22 * 1.6 + 2) return {};
+    std::vector<float> best;
+    for (size_t i = 0; i < v.size(); ++i) {
+        std::vector<float> chain{v[i]};
+        double last = at[i];
+        for (size_t k = i + 1; k < v.size(); ++k) {
+            const double frames = (at[k] - last) / kFrame, whole = std::round(frames);
+            const bool turn = whole == 10 || whole == 11 || (whole >= 20 && whole <= 22);  // one may be missed
+            if (turn && std::fabs(frames - whole) < 0.025) chain.push_back(v[k]), last = at[k];
+        }
+        if (chain.size() > best.size()) best = chain;
+    }
+    return best;
+}
+
 Measure combine(std::vector<float> v) {
     Measure r;
     if (v.empty()) return r;
@@ -120,7 +141,7 @@ Measure combine(std::vector<float> v) {
     r.offset = static_cast<float>(sum / k);
     r.spread = static_cast<float>(std::sqrt(std::max(0.0, sq / k - (sum / k) * (sum / k))));
     // Several bursts that agree to well under a tenth of a part per million.
-    r.ok = k >= 4 && r.spread < 60;
+    r.ok = k >= 5 && r.spread < 60;
     return r;
 }
 

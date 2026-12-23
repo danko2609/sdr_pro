@@ -1528,8 +1528,14 @@ void Ui::draw_explore(Canvas& c) {
         chips.push_back({tag_name(snap_.tag), kLine, snap_.tag == Tag::Voice ? kMint : snap_.tag == Tag::Music ? kSky : kDim});
     if (snap_.watching) chips.push_back({snap_.together ? "DUAL" : "SWAP", kLine, snap_.watch_open ? kMint : kDim});
     if (scanner_) chips.push_back({on_priority_ ? "PRIORITY" : "SCAN", kLine, snap_.open && snap_.snr > 8 ? kMint : kSky});
-    int wide = 0;
-    for (const Chip& ch : chips) wide += Canvas::width(font_small, ch.text) + 8 + 4;
+    auto width = [&] {
+        int w = 0;
+        for (const Chip& ch : chips) w += Canvas::width(font_small, ch.text) + 8 + 4;
+        return w;
+    };
+    // The number for the strength makes way for the messages badge: the bar below shows it too.
+    if (unread_ && Canvas::W - 4 - width() < 164 + Canvas::width(font_small, "J " + std::to_string(unread_)) + 8) chips.erase(chips.begin());
+    const int wide = width();
     int r = std::max(150, Canvas::W - 4 - wide);
     for (const Chip& ch : chips) r = chip(c, r, 4, ch.text, ch.bg, ch.fg);
     // What is waiting to be looked at, as far as there is room between the frequency and the chips.
@@ -1872,7 +1878,7 @@ void Ui::draw_options(Canvas& c) {
         "Colours of the spectrum and waterfall.",
         "Keeps a trace of the highest level, to catch short signals.",
         "Brings loud stations down and quiet ones up, so nothing hits your ear. A limiter stays on either way.",
-        "DMR is digital voice that can't be turned into speech here. Left out, dual watch and Discover's watch stay silent on it.",
+        "Digital voice. Left out, dual watch and Discover's watch skip it. Tuned to directly, unencrypted DMR is always played as speech.",
         "Error of the crystal inside the receiver. It drifts as the receiver warms up.",
         "Checks on a phone mast when the app opens, while Discover sweeps, and after a quiet minute. Never while something plays.",
         "Measures the error now on the strongest GSM phone mast between 935 and 948 MHz. Takes about two seconds.",
@@ -2063,7 +2069,8 @@ void Ui::draw_identify(Canvas& c) {
         c.text(font_title, x + 12, y + 4, Canvas::fit(font_title, g.name, w - 90), kAmber);
         c.text(font_small, x + 12, y + 23, Canvas::fit(font_small, g.why, w - 24), kDim);
         const std::string about = g.open == Openness::Plain ? g.about : std::string(g.listen[0] ? g.listen : openness_note(g.open));
-        c.paragraph(font_small, x + 12, y + 38, w - 24, 13, 2, g.about + (snap_.tag != Tag::None ? std::string(" ") + tag_about(snap_.tag) : std::string()), kText);
+        if (snap_.brief.here && !snap_.detail.empty()) c.paragraph(font_small, x + 12, y + 38, w - 24, 13, 2, snap_.detail[0].title, kText);
+        else c.paragraph(font_small, x + 12, y + 38, w - 24, 13, 2, g.about + (snap_.tag != Tag::None ? std::string(" ") + tag_about(snap_.tag) : std::string()), kText);
         c.rect(x + 12, y + 67, w - 24, 1, kLine);
         auto fact = [&](int col, const char* name, const std::string& v) {
             c.text(font_small, x + 12 + (col ? 10 : 0) + col * 68, y + 70, name, kDim);
@@ -2076,16 +2083,17 @@ void Ui::draw_identify(Canvas& c) {
             fact(2, "Talking", Canvas::fit(font_small, d.from, 62));
             fact(3, "Now", d.now);
         } else {
-        fact(0, "Type", kind_name(f.kind));
-        fact(1, "Width", (f.kind == Kind::Wide && f.bandwidth > 1.5e6f ? "over " : "") + hertz(std::round(f.bandwidth / (f.bandwidth > 20e3f ? 1000 : 100)) * (f.bandwidth > 20e3f ? 1000 : 100)));
-        fact(2, "On air", fmt("%.0f%%", f.activity * 100));
-        if (f.symbol_rate > 0) fact(3, "Symbols", fmt("%.0f Bd", f.symbol_rate));
-        else if (snap_.ctcss > 0 && set_.mode == Mode::NFM) fact(3, "Tone", fmt("%.1f Hz", snap_.ctcss));
-        else if (snap_.dcs >= 0 && set_.mode == Mode::NFM) fact(3, "Squelch", fmt("D%03d", snap_.dcs));
-        else if (f.pilot) fact(3, "Pilot", "19 kHz");
-        else fact(3, "Strength", fmt("%.0f dB", f.snr));
+            fact(0, "Type", kind_name(f.kind));
+            fact(1, "Width", (f.kind == Kind::Wide && f.bandwidth > 1.5e6f ? "over " : "") + hertz(std::round(f.bandwidth / (f.bandwidth > 20e3f ? 1000 : 100)) * (f.bandwidth > 20e3f ? 1000 : 100)));
+            fact(2, "On air", fmt("%.0f%%", f.activity * 100));
+            if (f.symbol_rate > 0) fact(3, "Symbols", fmt("%.0f Bd", f.symbol_rate));
+            else if (snap_.ctcss > 0 && set_.mode == Mode::NFM) fact(3, "Tone", fmt("%.1f Hz", snap_.ctcss));
+            else if (snap_.dcs >= 0 && set_.mode == Mode::NFM) fact(3, "Squelch", fmt("D%03d", snap_.dcs));
+            else if (f.pilot) fact(3, "Pilot", "19 kHz");
+            else fact(3, "Strength", fmt("%.0f dB", f.snr));
         }
-        if (g.open != Openness::Plain) c.text(font_small, x + 12, y + 94, Canvas::fit(font_small, about, w - 24), g.open == Openness::Encrypted ? kRose : kDim);
+        if (snap_.brief.here) c.text(font_small, x + 12, y + 94, "Press I to learn what all of this means.", kSky);
+        else if (g.open != Openness::Plain) c.text(font_small, x + 12, y + 94, Canvas::fit(font_small, about, w - 24), g.open == Openness::Encrypted ? kRose : kDim);
         else if (finding_.guesses.size() > 1) c.text(font_small, x + 12, y + 94, Canvas::fit(font_small, "or: " + finding_.guesses[1].name, w - 24), kDim);
     }
     if (finding_.guesses.empty()) hints(c, I_LEFT I_RIGHT " Tune|Esc Close");

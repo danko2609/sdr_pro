@@ -25,7 +25,12 @@ std::vector<std::pair<double, float>> strong_channels(const std::vector<float>& 
 // Finds the correction bursts in complex samples at kRate, mixed so the channel sits at 0 Hz.
 // Returns the measured tone of each burst minus 67.708 kHz, in Hz. `search` limits how far
 // off the tone may be.
-std::vector<float> fcch_offsets(const std::vector<cf>& x, float search = 60000.f);
+// at: when each one came, in seconds.
+std::vector<float> fcch_offsets(const std::vector<cf>& x, float search = 60000.f, std::vector<double>* at = nullptr);
+
+// Keeps only bursts that come in a mast's own rhythm: every 10 frames of 4.615 ms, and 11 once
+// in five. Interference can imitate the tone, even many times a second, but not the rhythm.
+std::vector<float> in_rhythm(const std::vector<float>& offsets, const std::vector<double>& at, double seconds);
 
 struct Measure {
     bool ok{false};
