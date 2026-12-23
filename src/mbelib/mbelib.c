@@ -29,7 +29,46 @@
 static float
 mbe_rand()
 {
-  return ((float) rand () / (float) RAND_MAX);
+  // SDR Pro: a small generator of its own. rand() takes a lock on every call, and the loops
+  // below ask for hundreds of thousands of numbers a second.
+  static unsigned int x = 2463534242u;
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  return ((float) (x >> 8) / (float) 16777216);
+}
+
+/* SDR Pro: cosine from a table, straight lines between 4096 points. It is off by less than
+ * 0.0000003, far below anything audible, and several times faster on the Cardputer. */
+#define MBE_COS_SIZE 4096
+static float mbe_cos_table[MBE_COS_SIZE + 1];
+
+static void
+mbe_cos_init()
+{
+  int i;
+  if (mbe_cos_table[0] != 0)
+    {
+      return;
+    }
+  for (i = MBE_COS_SIZE; i >= 0; i--)
+    {
+      mbe_cos_table[i] = (float) cos (2.0 * M_PI * i / MBE_COS_SIZE);
+    }
+}
+
+static inline float
+mbe_cosf (float x)
+{
+  float t = x * (float) (MBE_COS_SIZE / (2.0 * M_PI));
+  int i = (int) t;
+  if (t < (float) i)
+    {
+      i--;
+    }
+  t -= (float) i;
+  i &= MBE_COS_SIZE - 1;
+  return mbe_cos_table[i] + t * (mbe_cos_table[i + 1] - mbe_cos_table[i]);
 }
 
 /**
@@ -272,6 +311,8 @@ mbe_synthesizeSpeechf (float *aout_buf, mbe_parms * cur_mp, mbe_parms * prev_mp,
   cw0 = cur_mp->w0;
   pw0 = prev_mp->w0;
 
+  mbe_cos_init ();
+
   // init aout_buf
   Ss = aout_buf;
   for (n = 0; n < N; n++)
@@ -304,6 +345,9 @@ mbe_synthesizeSpeechf (float *aout_buf, mbe_parms * cur_mp, mbe_parms * prev_mp,
   for (l = 1; l <= 56; l++)
     {
       cur_mp->PSIl[l] = prev_mp->PSIl[l] + ((pw0 + cw0) * ((float) (l * N) / (float) 2));
+      // SDR Pro: keep the phase within one turn. Left to grow it runs out of digits, and a
+      // long call turns rougher and rougher.
+      cur_mp->PSIl[l] -= (float) (2.0 * M_PI) * floorf (cur_mp->PSIl[l] / (float) (2.0 * M_PI));
       if (l <= (int) (cur_mp->L / 4))
         {
           cur_mp->PHIl[l] = cur_mp->PSIl[l];
@@ -330,12 +374,12 @@ mbe_synthesizeSpeechf (float *aout_buf, mbe_parms * cur_mp, mbe_parms * prev_mp,
             {
               C1 = 0;
               // eq 131
-              C1 = Ws[n + N] * prev_mp->Ml[l] * cosf ((pw0l * (float) n) + prev_mp->PHIl[l]);
+              C1 = Ws[n + N] * prev_mp->Ml[l] * mbe_cosf ((pw0l * (float) n) + prev_mp->PHIl[l]);
               C3 = 0;
               // unvoiced multisine mix
               for (i = 0; i < uvquality; i++)
                 {
-                  C3 = C3 + cosf ((cw0 * (float) n * ((float) l + ((float) i * uvstep) - uvoffset)) + rphase[i]);
+                  C3 = C3 + mbe_cosf ((cw0 * (float) n * ((float) l + ((float) i * uvstep) - uvoffset)) + rphase[i]);
                   if (cw0l > uvthreshold)
                     {
                       C3 = C3 + ((cw0l - uvthreshold) * uvrand * mbe_rand());
@@ -358,12 +402,12 @@ mbe_synthesizeSpeechf (float *aout_buf, mbe_parms * cur_mp, mbe_parms * prev_mp,
             {
               C1 = 0;
               // eq 132
-              C1 = Ws[n] * cur_mp->Ml[l] * cosf ((cw0l * (float) (n - N)) + cur_mp->PHIl[l]);
+              C1 = Ws[n] * cur_mp->Ml[l] * mbe_cosf ((cw0l * (float) (n - N)) + cur_mp->PHIl[l]);
               C3 = 0;
               // unvoiced multisine mix
               for (i = 0; i < uvquality; i++)
                 {
-                  C3 = C3 + cosf ((pw0 * (float) n * ((float) l + ((float) i * uvstep) - uvoffset)) + rphase[i]);
+                  C3 = C3 + mbe_cosf ((pw0 * (float) n * ((float) l + ((float) i * uvstep) - uvoffset)) + rphase[i]);
                   if (pw0l > uvthreshold)
                     {
                       C3 = C3 + ((pw0l - uvthreshold) * uvrand * mbe_rand());
@@ -374,31 +418,30 @@ mbe_synthesizeSpeechf (float *aout_buf, mbe_parms * cur_mp, mbe_parms * prev_mp,
               Ss++;
             }
         }
-//      else if (((cur_mp->Vl[l] == 1) || (prev_mp->Vl[l] == 1)) && ((l >= 8) || (fabsf (cw0 - pw0) >= ((float) 0.1 * cw0))))
-      else if ((cur_mp->Vl[l] == 1) || (prev_mp->Vl[l] == 1))
+      else if (((cur_mp->Vl[l] == 1) || (prev_mp->Vl[l] == 1)) && ((l >= 8) || (fabsf (cw0 - pw0) >= ((float) 0.1 * cw0)) || prev_mp->Ml[l] == 0 || cur_mp->Ml[l] == 0))
         {
           Ss = aout_buf;
           for (n = 0; n < N; n++)
             {
               C1 = 0;
               // eq 133-1
-              C1 = Ws[n + N] * prev_mp->Ml[l] * cosf ((pw0l * (float) n) + prev_mp->PHIl[l]);
+              C1 = Ws[n + N] * prev_mp->Ml[l] * mbe_cosf ((pw0l * (float) n) + prev_mp->PHIl[l]);
               C2 = 0;
               // eq 133-2
-              C2 = Ws[n] * cur_mp->Ml[l] * cosf ((cw0l * (float) (n - N)) + cur_mp->PHIl[l]);
+              C2 = Ws[n] * cur_mp->Ml[l] * mbe_cosf ((cw0l * (float) (n - N)) + cur_mp->PHIl[l]);
               *Ss = *Ss + C1 + C2;
               Ss++;
             }
         }
-/*
-      // expensive and unnecessary?
+      // SDR Pro: the standard's way for the lowest harmonics of a steady voice. They glide from
+      // one pitch to the next instead of being faded across, which keeps the voice fuller.
       else if ((cur_mp->Vl[l] == 1) || (prev_mp->Vl[l] == 1))
         {
           Ss = aout_buf;
           // eq 137
           deltaphil = cur_mp->PHIl[l] - prev_mp->PHIl[l] - (((pw0 + cw0) * (float) (l * N)) / (float) 2);
           // eq 138
-          deltawl = ((float) 1 / (float) N) * (deltaphil - ((float) 2 * M_PI * (int) ((deltaphil + M_PI) / (M_PI * (float) 2))));
+          deltawl = ((float) 1 / (float) N) * (deltaphil - ((float) (2.0 * M_PI) * floorf ((deltaphil + (float) M_PI) / (float) (2.0 * M_PI))));
           for (n = 0; n < N; n++)
             {
               // eq 136
@@ -406,11 +449,10 @@ mbe_synthesizeSpeechf (float *aout_buf, mbe_parms * cur_mp, mbe_parms * prev_mp,
               // eq 135
               aln = prev_mp->Ml[l] + (((float) n / (float) N) * (cur_mp->Ml[l] - prev_mp->Ml[l]));
               // eq 134
-              *Ss = *Ss + (aln * cosf (thetaln));
+              *Ss = *Ss + (aln * mbe_cosf (thetaln));
               Ss++;
             }
         }
-*/
       else
         {
           Ss = aout_buf;
@@ -430,7 +472,7 @@ mbe_synthesizeSpeechf (float *aout_buf, mbe_parms * cur_mp, mbe_parms * prev_mp,
               // unvoiced multisine mix
               for (i = 0; i < uvquality; i++)
                 {
-                  C3 = C3 + cosf ((pw0 * (float) n * ((float) l + ((float) i * uvstep) - uvoffset)) + rphase[i]);
+                  C3 = C3 + mbe_cosf ((pw0 * (float) n * ((float) l + ((float) i * uvstep) - uvoffset)) + rphase[i]);
                   if (pw0l > uvthreshold)
                     {
                       C3 = C3 + ((pw0l - uvthreshold) * uvrand * mbe_rand());
@@ -441,7 +483,7 @@ mbe_synthesizeSpeechf (float *aout_buf, mbe_parms * cur_mp, mbe_parms * prev_mp,
               // unvoiced multisine mix
               for (i = 0; i < uvquality; i++)
                 {
-                  C4 = C4 + cosf ((cw0 * (float) n * ((float) l + ((float) i * uvstep) - uvoffset)) + rphase2[i]);
+                  C4 = C4 + mbe_cosf ((cw0 * (float) n * ((float) l + ((float) i * uvstep) - uvoffset)) + rphase2[i]);
                   if (cw0l > uvthreshold)
                     {
                       C4 = C4 + ((cw0l - uvthreshold) * uvrand * mbe_rand());

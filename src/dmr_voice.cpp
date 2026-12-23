@@ -54,10 +54,12 @@ void DmrVoice::deinterleave(const uint8_t* d, char fr[4][24]) {
     }
 }
 
-void DmrVoice::restart() { mbe_initMbeParms(&p_->cur, &p_->prev, &p_->enhanced); }
+void DmrVoice::restart() { first_ = true; }
 
 void DmrVoice::reset() {
     restart();
+    mbe_initMbeParms(&p_->cur, &p_->prev, &p_->enhanced);
+    todo_.clear();
     pcm_.clear();
     std::fill(hist_, hist_ + kTaps, 0.f);
     phase_ = 0;
@@ -124,8 +126,7 @@ void DmrVoice::burst(const float* levels) {
 
 void DmrVoice::gap() {
     errors_ = 0;
-    char d[49]{};
-    for (int f = 0; f < 3; ++f) sound(d, false);
+    for (int f = 0; f < 3; ++f) todo_.push_back({{}, false, first_}), first_ = false;
 }
 
 void DmrVoice::frame(const float* v) {
@@ -149,29 +150,38 @@ void DmrVoice::frame(const float* v) {
         c1[j] = pr >> 15 ? -fr[1][j] : fr[1][j];
     }
     const int d1 = golay_best(c1, false, e1);
-    char d[49];
+    Frame out{};
+    char* d = out.d;
     for (int i = 0; i < 12; ++i) d[i] = static_cast<char>(d0 >> (11 - i) & 1), d[12 + i] = static_cast<char>(d1 >> (11 - i) & 1);
     for (int i = 0; i < 11; ++i) d[24 + i] = fr[2][10 - i] > 0;
     for (int i = 0; i < 14; ++i) d[35 + i] = fr[3][13 - i] > 0;
     errors_ += e0 + e1;
     // Noise still lands within about seven bits of some pair of code words. Past six, what
     // comes out is more likely a squawk than speech.
-    sound(d, e0 + e1 <= 6);
+    out.good = e0 + e1 <= 6;
+    out.first = first_;
+    first_ = false;
+    todo_.push_back(out);
+    // A call joined late starts with what was said before it was noticed, so up to a second and
+    // a half may wait here.
+    while (todo_.size() > 75) todo_.pop_front();
 }
 
-void DmrVoice::sound(char ambe[49], bool good) {
+void DmrVoice::sound(const Frame& f) {
+    const bool good = f.good;
+    if (f.first) mbe_initMbeParms(&p_->cur, &p_->prev, &p_->enhanced), bad_ = 4;
     float out[160]{};
     char why[128];
     int errs = 0, errs2 = 0;
     if (good) {
-        std::copy(ambe, ambe + 49, last_);
+        std::copy(f.d, f.d + 49, last_);
         bad_ = 0;
     } else {
         ++bad_;
         errs2 = 4;  // mbelib then goes on with the last sound, three times at most
     }
     if (good || bad_ <= 3) mbe_processAmbe2450Dataf(out, &errs, &errs2, why, last_, &p_->cur, &p_->prev, &p_->enhanced, 3);
-    else if (bad_ == 4) restart();
+    else if (bad_ == 4) mbe_initMbeParms(&p_->cur, &p_->prev, &p_->enhanced);
     if (!good)
         for (int i = 0; i < 160; ++i) out[i] *= std::max(0.f, 1 - (static_cast<float>(bad_ - 1) + static_cast<float>(i) / 160) / 3);
     ++frames_;
@@ -185,14 +195,16 @@ void DmrVoice::sound(char ambe[49], bool good) {
     const float want = 0.45f / std::max(peak_, 1500.f);
     gain_ = want < gain_ || gain_ == 0 ? want : gain_ + 0.05f * (want - gain_);
     for (float v : out) pcm_.push_back(v * gain_);
-    // A call joined late starts with what was said before it was noticed, so up to a second and
-    // a half may wait here.
-    while (pcm_.size() > 12000) pcm_.pop_front();
 }
 
 bool DmrVoice::take(float* out, size_t n) {
     // Start once 120 ms is waiting: bursts come every 60 ms, so a late one never empties it.
-    if (!playing_ && pcm_.size() >= 960) playing_ = true;
+    if (!playing_ && waiting() >= 960) playing_ = true;
+    if (playing_)
+        while (!todo_.empty() && pcm_.size() < n / kUp + 2) {
+            sound(todo_.front());
+            todo_.pop_front();
+        }
     for (size_t i = 0; i < n; ++i) {
         if (!playing_) {
             out[i] = 0;

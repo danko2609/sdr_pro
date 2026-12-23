@@ -22,6 +22,7 @@
 - DMR voice is far more reliable. The app now cuts out exactly the DMR channel, centres it by
   itself, and repairs more errors. In a test with a weakened recording, 19 of 22 seconds of voice
   came through where there were 4 before.
+- DMR voices are drawn more smoothly, stay clear in long calls, and take half the work.
 - Calls joined in the middle are heard from the first burst received, not a second later, and each
   DMR channel's colour code, tuning and whether its calls are open are remembered.
 - DMR explained: press Enter on a DMR signal, then I. Colour code, time slots, talkgroups, who is

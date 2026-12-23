@@ -38,9 +38,18 @@ public:
 
 private:
     void frame(const float* levels36);
-    void sound(char ambe[49], bool good);
+    // One frame of 20 ms, its errors repaired, waiting to become sound. That is the costly part,
+    // so it is done a little at a time, as the sound is needed.
+    struct Frame {
+        char d[49];
+        bool good, first;
+    };
+    void sound(const Frame& f);
+    size_t waiting() const { return pcm_.size() + 160 * todo_.size(); }
     struct Parms;
     std::unique_ptr<Parms> p_;
+    std::deque<Frame> todo_;
+    bool first_{true};
     std::deque<float> pcm_;  // 8 kHz, levelled
     float hist_[32]{};       // the last few 8 kHz samples, for the interpolator
     int phase_{0};
