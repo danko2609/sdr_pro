@@ -6,7 +6,7 @@
 set -eu
 cd "$(dirname "$0")"
 FLAGS="-std=c++17 -O3 -ffast-math -Wall -Wextra"
-APP="src/analysis.cpp src/calibrate.cpp src/decode.cpp src/sstv.cpp src/dmr_voice.cpp src/radio_ids.cpp src/sound.cpp src/audio.cpp src/bandplan.cpp src/cleaner.cpp src/cliplog.cpp src/dsp.cpp src/engine.cpp src/meteor.cpp src/source_sim.cpp src/source_v4l2.cpp src/store.cpp"
+APP="src/analysis.cpp src/calibrate.cpp src/decode.cpp src/sstv.cpp src/dmr.cpp src/dmr_voice.cpp src/radio_ids.cpp src/sound.cpp src/audio.cpp src/bandplan.cpp src/cleaner.cpp src/cliplog.cpp src/dsp.cpp src/engine.cpp src/meteor.cpp src/source_sim.cpp src/source_v4l2.cpp src/store.cpp"
 # mbelib, the AMBE+2 speech decoder, is C (ISC licence; see src/mbelib/COPYRIGHT).
 MBE="src/mbelib/mbelib.c src/mbelib/ambe3600x2450.c src/mbelib/ecc.c"
 # meteor_demod and meteor_decode, for weather satellite pictures, are C too (MIT; see src/meteor).

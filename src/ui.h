@@ -94,6 +94,7 @@ private:
     size_t monitor_at_{0};
     long monitor_until_{0};
     bool detail_{false};
+    int detail_row_{0};
     void draw_entry(Canvas& c);
     void draw_missing(Canvas& c);
     void title(Canvas& c, const std::string& left, const std::string& right);

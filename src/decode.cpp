@@ -480,323 +480,6 @@ bool BalloonDecoder::parse(const uint8_t* f, Report& out) {
     return true;
 }
 
-// ---------------------------------------------------------------- DMR
-
-namespace {
-
-// DMR packs 96 bits of link control into 196 bits, interleaved and protected by Hamming codes
-// across rows and columns (ETSI TS 102 361-1, annex B). Undoing that gives the call details the
-// radio broadcasts in the clear.
-bool bptc_196_96(const uint8_t* bits, uint8_t* out96) {
-    uint8_t d[196];
-    for (int i = 1; i < 196; ++i) d[i] = bits[(i * 181) % 196];
-    d[0] = bits[0];
-    auto row = [&](int r, int c) -> uint8_t& { return d[1 + r * 15 + c]; };
-    // Rows: Hamming(15,11,3). Columns: Hamming(13,9,3). One wrong bit in either is repaired.
-    for (int r = 0; r < 13; ++r) {
-        const uint8_t* b = &row(r, 0);
-        const int s0 = b[0] ^ b[1] ^ b[2] ^ b[3] ^ b[5] ^ b[7] ^ b[8] ^ b[11];
-        const int s1 = b[1] ^ b[2] ^ b[3] ^ b[4] ^ b[6] ^ b[8] ^ b[9] ^ b[12];
-        const int s2 = b[2] ^ b[3] ^ b[4] ^ b[5] ^ b[7] ^ b[9] ^ b[10] ^ b[13];
-        const int s3 = b[0] ^ b[1] ^ b[2] ^ b[4] ^ b[6] ^ b[7] ^ b[10] ^ b[14];
-        const int syn = s0 << 3 | s1 << 2 | s2 << 1 | s3;
-        if (!syn) continue;
-        static const int where[16] = {-1, 14, 13, 10, 12, 7, 9, 3, 11, 0, 6, 2, 8, 1, 5, 4};
-        const int at = where[syn];
-        if (at < 0) return false;
-        row(r, at) ^= 1;
-    }
-    for (int c = 0; c < 15; ++c) {
-        int s0 = 0, s1 = 0, s2 = 0;
-        static const int t0[] = {0, 1, 2, 3, 5, 7, 8}, t1[] = {1, 2, 3, 4, 6, 8, 9}, t2[] = {2, 3, 4, 5, 7, 9, 10};
-        for (int i : t0) s0 ^= row(i, c);
-        s0 ^= row(11, c);
-        for (int i : t1) s1 ^= row(i, c);
-        s1 ^= row(12, c);
-        for (int i : t2) s2 ^= row(i, c);
-        if (s0 | s1 | s2) return false;  // a column still wrong: throw the burst away
-    }
-    int at = 0;
-    for (int r = 0; r < 9; ++r)
-        for (int c = 0; c < 11; ++c) {
-            const int k = r * 11 + c;
-            if (k >= 3) out96[at++] = row(r, c);  // the first three bits are reserved
-            if (at == 96) return true;
-        }
-    return at == 96;
-}
-
-constexpr long kBurstGap = 2880;  // 60 ms at 48 kHz: one burst of the same time slot to the next
-
-uint32_t take_bits(const uint8_t* b, int at, int n) {
-    uint32_t v = 0;
-    for (int i = 0; i < n; ++i) v = v << 1 | b[at + i];
-    return v;
-}
-
-}  // namespace
-
-// One burst's two halves of payload, already turned into dibits.
-void DmrDecoder::burst(const uint8_t* dibits, int type) {
-    uint8_t bits[196];
-    for (int i = 0; i < 98; ++i) {
-        bits[2 * i] = static_cast<uint8_t>(dibits[i] >> 1 & 1);
-        bits[2 * i + 1] = static_cast<uint8_t>(dibits[i] & 1);
-    }
-    uint8_t lc[96];
-    if (!bptc_196_96(bits, lc)) return;
-    DmrCall c;
-    if (type == 1 || type == 2) {  // voice header, or the end of a call: both carry the full LC
-        const uint32_t flco = take_bits(lc, 2, 6);
-        if (flco != 0 && flco != 3) return;  // only group and private voice calls
-        c.group = flco == 0;
-        c.feature = static_cast<int>(take_bits(lc, 8, 8));
-        const uint32_t options = take_bits(lc, 16, 8);
-        c.emergency = (options & 0x80) != 0;
-        c.encrypted = (options & 0x40) != 0;
-        c.target = take_bits(lc, 24, 24);
-        c.source = take_bits(lc, 48, 24);
-        c.valid = true;
-    } else if (type == 0) {  // privacy header: says which cipher and which key, never the key
-        c = call_;
-        c.encrypted = true;
-        c.algorithm = static_cast<int>(take_bits(lc, 0, 8));
-        c.key = static_cast<int>(take_bits(lc, 8, 8));
-        c.valid = true;
-    } else {
-        return;
-    }
-    // Only believe it once the same details arrive twice: there is no checksum here that
-    // tells a good decode from a bad one.
-    if (pending_.valid && pending_.target == c.target && pending_.source == c.source && pending_.encrypted == c.encrypted) {
-        if (!call_.valid || call_.target != c.target || call_.source != c.source || n_ - call_at_ > 48000 * 4) ++calls_;
-        call_ = c;
-        call_at_ = n_;
-    }
-    pending_ = c;
-}
-
-void DmrDecoder::push(const std::vector<float>& hz) {
-    // The data patterns of repeaters, hand radios, and hand radios talking directly in either
-    // time slot, as frequency levels (only the outer ones are used). Voice is each one inverted.
-    static const auto patterns = [] {
-        std::array<std::array<float, 24>, 4> v{};
-        const uint64_t data[4] = {0xDFF57D75DF5D, 0xD5D7F77FD757, 0xF7FDD5DDFD55, 0xD7557F5FF7F5};
-        for (size_t p = 0; p < 4; ++p)
-            for (size_t i = 0; i < 24; ++i) v[p][i] = (data[p] >> (46 - 2 * i) & 3) == 1 ? 1.f : -1.f;
-        return v;
-    }();
-    buf_.insert(buf_.end(), hz.begin(), hz.end());
-    constexpr size_t pre = 56 * 10, span = 24 * 10, post = 82 * 10;
-    size_t at = pre;
-    for (; at + span + post < buf_.size(); ++at) {
-        float m = 0, e = 1e-6f, v[24];
-        for (size_t i = 0; i < 24; ++i) m += buf_[at + i * 10] / 24;
-        for (size_t i = 0; i < 24; ++i) {
-            v[i] = buf_[at + i * 10] - m;
-            e += v[i] * v[i];
-        }
-        if (e / 24 < 600.f * 600.f) continue;
-        float match[4]{};
-        for (size_t p = 0; p < 4; ++p)
-            for (size_t i = 0; i < 24; ++i) match[p] += v[i] * patterns[p][i];
-        size_t which = 0;
-        float most = std::fabs(match[0]);
-        for (size_t p = 1; p < 4; ++p)
-            if (const float s = std::fabs(match[p]); s > most) most = s, which = p;
-        const float c = match[which];
-        const auto& pattern = patterns[which];
-        const float fit = c / std::sqrt(e * 24);
-        if (std::fabs(fit) < 0.93f) continue;
-        size_t best = at;
-        float top = std::fabs(c);
-        for (size_t k = at + 1; k < at + 7; ++k) {
-            float s = 0;
-            for (size_t i = 0; i < 24; ++i) s += (buf_[k + i * 10] - m) * pattern[i];
-            if (std::fabs(s) > top) top = std::fabs(s), best = k;
-        }
-        const long when = n_ + static_cast<long>(best);
-        if (voice_on_) catch_up(when);
-        if (when - sync_at_ > 48000 * 3) syncs_ = 0, std::fill(colours_, colours_ + 16, 0);
-        sync_at_ = when;
-        ++syncs_;
-        if (fit > 0) {
-            // Five symbols each side of the sync: colour code and burst type.
-            const float level = top / 24;
-            auto dibit = [&](size_t i) {
-                const float v = (buf_[i] - m) / level;
-                return v > 0.667f ? 1 : v > 0 ? 0 : v > -0.667f ? 2 : 3;
-            };
-            unsigned v = 0;
-            for (size_t i = 5; i >= 1; --i) v = v << 2 | static_cast<unsigned>(dibit(best - i * 10));
-            ++colours_[v >> 6 & 15];
-            type_ = static_cast<int>(v >> 2 & 15);
-            data_at_ = type_ == 9 ? data_at_ : when;
-            // The two halves of payload either side of the sync and its slot type.
-            if (best >= 54 * 10 && best + 78 * 10 + 10 < buf_.size()) {
-                uint8_t d[98];
-                for (int i = 0; i < 49; ++i) d[i] = static_cast<uint8_t>(dibit(best - (54 - i) * 10));
-                for (int i = 0; i < 49; ++i) d[49 + i] = static_cast<uint8_t>(dibit(best + (29 + i) * 10));
-                burst(d, type_);
-            }
-            // Data in a slot that was carrying speech: the call is over.
-            for (Slot& s : slots_) {
-                const long off = (when - s.last) % kBurstGap;
-                if (s.left > 0 && (off < 40 || off > kBurstGap - 40)) s.left = 0;
-            }
-        } else {
-            voice_at_ = when;
-            if (voice_on_) {
-                // The first burst of a superframe of speech. Five more follow, 60 ms apart,
-                // without a sync: their places are counted from this one.
-                const int slot = slot_for(when);
-                Slot& s = slots_[slot];
-                s.m = m;
-                s.level = top / 24;
-                voice_burst(slot, when);
-                s.next = when + kBurstGap;
-                s.left = 5;
-            }
-        }
-        at = best + 200;
-    }
-    if (voice_on_) catch_up(n_ + static_cast<long>(buf_.size()));
-    const size_t drop = at - pre;
-    n_ += static_cast<long>(drop);
-    buf_.erase(buf_.begin(), buf_.begin() + static_cast<long>(drop));
-}
-
-// Bursts of one time slot are 60 ms apart; the other slot sits halfway between.
-int DmrDecoder::slot_for(long when) {
-    for (int i = 0; i < 2; ++i) {
-        const Slot& s = slots_[i];
-        if (when - s.last > kBurstGap * 8) continue;
-        const long off = (when - s.last) % kBurstGap;
-        if (off < 40 || off > kBurstGap - 40) return i;
-    }
-    // A slot not heard from lately is free.
-    for (int i = 0; i < 2; ++i)
-        if (when - slots_[i].last > kBurstGap * 8) return i;
-    return slots_[0].last < slots_[1].last ? 0 : 1;
-}
-
-void DmrDecoder::voice_burst(int slot, long at) {
-    Slot& s = slots_[slot];
-    s.last = at;
-    // Only one slot is played: the first one to speak keeps it until it has been quiet.
-    if (owner_ < 0 || at - slots_[owner_].last > kBurstGap * 6) {
-        if (owner_ != slot) fresh_ = true;
-        owner_ = slot;
-    }
-    if (owner_ != slot) return;
-    const long i = at - n_;
-    if (i < 54 * 10 + 1 || i + 78 * 10 + 2 > static_cast<long>(buf_.size())) return;
-    auto dibit = [&](long k) {
-        const float v = (buf_[static_cast<size_t>(k)] - s.m) / s.level;
-        return static_cast<uint8_t>(v > 0.667f ? 1 : v > 0 ? 0 : v > -0.667f ? 2 : 3);
-    };
-    VoiceBurst b{};
-    for (int k = 0; k < 54; ++k) b.dibits[k] = dibit(i - (54 - k) * 10);
-    for (int k = 0; k < 54; ++k) b.dibits[54 + k] = dibit(i + (24 + k) * 10);
-    b.fresh = fresh_;
-    fresh_ = false;
-    voice_.push_back(b);
-    if (voice_.size() > 32) voice_.erase(voice_.begin());
-}
-
-// The bursts without a sync whose turn has come, up to a given sample.
-void DmrDecoder::catch_up(long upto) {
-    const long end = std::min(upto, n_ + static_cast<long>(buf_.size()) - 78 * 10 - 2);
-    for (;;) {
-        int pick = -1;
-        for (int i = 0; i < 2; ++i)
-            if (slots_[i].left > 0 && slots_[i].next <= end && (pick < 0 || slots_[i].next < slots_[pick].next)) pick = i;
-        if (pick < 0) return;
-        Slot& s = slots_[pick];
-        if (s.next - n_ < 54 * 10 + 1) {  // already gone: give up on this superframe
-            s.left = 0;
-            continue;
-        }
-        voice_burst(pick, s.next);
-        s.next += kBurstGap;
-        --s.left;
-    }
-}
-
-void DmrDecoder::take_voice(std::vector<VoiceBurst>& out) {
-    out.insert(out.end(), voice_.begin(), voice_.end());
-    voice_.clear();
-}
-
-// A radio by its callsign when the list knows it, else by its number.
-std::string DmrDecoder::who(uint32_t id, bool full) {
-    const RadioId r = radio_ids::lookup(id);
-    if (!r.found()) return "radio " + std::to_string(id);
-    std::string s = r.call;
-    if (!r.name.empty()) s += " " + r.name;
-    if (full) {
-        if (!r.city.empty()) s += ", " + r.city;
-        s += " (radio " + std::to_string(id) + ")";
-    }
-    return s;
-}
-
-bool DmrDecoder::encrypted_now() const { return call_.valid && call_.encrypted && n_ + static_cast<long>(buf_.size()) - call_at_ < 48000 * 8; }
-
-bool DmrDecoder::active() const { return syncs_ >= 3 && n_ + static_cast<long>(buf_.size()) - sync_at_ < 48000; }
-
-std::string DmrDecoder::status() const {
-    const long now = n_ + static_cast<long>(buf_.size());
-    if (syncs_ < 3 || now - sync_at_ > 48000 * 3) return "";
-    std::string s = "DMR";
-    const int* c = std::max_element(colours_, colours_ + 16);
-    if (*c >= 2) s += " colour " + std::to_string(c - colours_);
-    if (call_.valid && now - call_at_ < 48000 * 8) {
-        s += call_.group ? ", group " : ", call to ";
-        s += std::to_string(call_.target);
-        if (call_.source) s += " from " + who(call_.source, false);
-        if (call_.encrypted) s += ", encrypted";
-        if (call_.emergency) s += ", emergency";
-    } else if (now - voice_at_ < 48000) {
-        s += ", voice call";
-    } else if (now - data_at_ < 24000) {
-        s += ", busy";
-    } else {
-        s += ", idle";
-    }
-    return s;
-}
-
-// Everything the channel says about itself, for the identify card.
-std::vector<std::string> DmrDecoder::detail() const {
-    std::vector<std::string> out;
-    const long now = n_ + static_cast<long>(buf_.size());
-    if (syncs_ < 3 || now - sync_at_ > 48000 * 3) return out;
-    const int* c = std::max_element(colours_, colours_ + 16);
-    if (*c >= 2) out.push_back("Colour code " + std::to_string(c - colours_) + ", two time slots of 30 ms");
-    if (!call_.valid || now - call_at_ > 48000 * 20) {
-        out.push_back("No call heard yet: the details come with the next transmission");
-        return out;
-    }
-    out.push_back(call_.group ? "Talkgroup " + std::to_string(call_.target) : "Private call to radio " + std::to_string(call_.target));
-    if (call_.source) out.push_back("From " + who(call_.source, true));
-    if (call_.feature) out.push_back("System maker code " + std::to_string(call_.feature));
-    if (call_.emergency) out.push_back("Marked as an emergency call");
-    if (call_.encrypted) {
-        std::string s = "Encrypted";
-        if (call_.algorithm >= 0) {
-            const char* name = call_.algorithm == 0x21 ? "ARC4 40-bit" : call_.algorithm == 0x25 ? "AES-256" : call_.algorithm == 0x24 ? "AES-128" : nullptr;
-            s += name ? std::string(" with ") + name : ", cipher code " + std::to_string(call_.algorithm);
-            if (call_.key >= 0) s += ", key number " + std::to_string(call_.key);
-        }
-        out.push_back(s);
-        out.push_back("The key is never sent, so the speech cannot be read by anyone without it");
-    } else {
-        out.push_back("Not encrypted: the speech is played");
-    }
-    return out;
-}
-
 // ---------------------------------------------------------------- DCS
 
 namespace {
@@ -940,6 +623,7 @@ bool Decoders::acars_channel() const {
 
 void Decoders::select(double f, Mode m) {
     if (f == freq_ && m == mode_) return;
+    remember_dmr();
     freq_ = f;
     mode_ = m;
     const bool fm = m == Mode::NFM;
@@ -967,9 +651,25 @@ void Decoders::select(double f, Mode m) {
     dmr_.reset();
     calls_seen_ = 0;
     dmr_.set_voice(dmr_on_);
+    dmr_known_ = {};
+    dmr_before_ = dmr_on_ && dmr_memory::find(f, dmr_known_) && dmr_known_.colour >= 0;
+    dmr_known_.freq = f;
+    if (dmr_before_) dmr_.expect(dmr_known_);
+    dmr_front_.reset(dmr_known_.offset);
     voice_.reset();
     morse_.reset();
     dcs_.reset();
+}
+
+// What this channel taught, for the next time it is tuned.
+void Decoders::remember_dmr() {
+    if (!dmr_on_ || !dmr_.heard()) return;
+    DmrKnown k = dmr_known_;
+    dmr_.learned(k);
+    if (k.colour < 0) return;
+    k.offset = dmr_front_.offset();
+    k.heard = static_cast<long>(std::time(nullptr));
+    dmr_memory::put(k);
 }
 
 void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const std::vector<float>& audio, std::vector<Message>& out) {
@@ -988,7 +688,10 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
     if (sstv_on_)
         if (auto p = sstv_.push(fm)) out.push_back({static_cast<long>(std::time(nullptr)), freq_, "Picture", p->mode + " picture", "", p});
     if (dmr_on_) {
-        dmr_.push(fm);
+        dmr_.push(dmr_front_.run(iq, n));
+        if (float hz; dmr_.take_offset(hz)) dmr_front_.off_by(hz);
+        dmr_samples_ += n;
+        if (dmr_samples_ > 240000L * 20) dmr_samples_ = 0, remember_dmr();
         bursts_.clear();
         dmr_.take_voice(bursts_);
         // Each new call goes into Messages: who spoke, to whom.
@@ -1001,9 +704,10 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
             out.push_back({static_cast<long>(std::time(nullptr)), freq_, "DMR", DmrDecoder::who(c.source, false), text});
         }
         for (const auto& b : bursts_) {
+            // Nothing of an encrypted call gets this far.
             if (b.fresh) voice_.restart();
-            // An encrypted call cannot be understood without its key: play nothing of it.
-            if (!dmr_.encrypted_now()) voice_.burst(b.dibits);
+            if (b.lost) voice_.gap();
+            else voice_.burst(b.level);
         }
     }
     if (dcs_on_) dcs_.push(fm);

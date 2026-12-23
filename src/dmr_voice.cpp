@@ -17,13 +17,13 @@ constexpr int kX[36] = {23, 10, 22, 9, 21, 8, 20, 7, 19, 6, 18, 5, 17, 4, 16, 3,
 constexpr int kY[36] = {0, 2, 0, 2, 0, 2, 0, 2, 0, 3, 0, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3};
 constexpr int kZ[36] = {5, 3, 4, 2, 3, 1, 2, 0, 1, 13, 0, 12, 22, 11, 21, 10, 20, 9, 19, 8, 18, 7, 17, 6, 16, 5, 15, 4, 14, 3, 13, 2, 12, 1, 11, 0};
 
-constexpr int kUp = 6, kTaps = 8;  // 8 kHz to 48 kHz, eight input samples per output
+constexpr int kUp = 6, kTaps = 32;  // 8 kHz to 48 kHz, eight input samples per output
 
 // Low-pass for the interpolator: passes speech to 3.4 kHz, stops the images above 4 kHz.
 const std::array<float, kUp * kTaps> kFir = [] {
     std::array<float, kUp * kTaps> h{};
     const int n = kUp * kTaps;
-    const double fc = 3700.0 / 48000.0;
+    const double fc = 3750.0 / 48000.0;
     double sum = 0;
     for (int i = 0; i < n; ++i) {
         const double t = i - (n - 1) / 2.0;
@@ -65,29 +65,115 @@ void DmrVoice::reset() {
     peak_ = 0;
     gain_ = 0;
     errors_ = 0;
+    bad_ = 4;
+    std::fill(last_, last_ + 49, static_cast<char>(0));
 }
+
+namespace {
+
+// Finds the Golay code word that fits the received bits best, weighing each bit by how clearly
+// it arrived. soft: positive for a one; index 22 down to 0 are the code word, high bit first,
+// and index 23 its parity bit when there is one. Returns the twelve data bits.
+int golay_best(const float* soft, bool parity, int& wrong) {
+    static const std::array<uint32_t, 4096> words = [] {
+        std::array<uint32_t, 4096> w{};
+        for (uint32_t d = 0; d < 4096; ++d) {
+            uint32_t r = d << 11;
+            for (int i = 22; i >= 11; --i)
+                if (r >> i & 1) r ^= 0xC75u << (i - 11);
+            w[d] = d << 11 | r;
+            w[d] |= static_cast<uint32_t>(__builtin_popcount(w[d]) & 1) << 23;
+        }
+        return w;
+    }();
+    // The score of every byte value, so each code word costs three additions.
+    float part[3][256];
+    for (int b = 0; b < 3; ++b)
+        for (int v = 0; v < 256; ++v) {
+            float s = 0;
+            for (int i = 0; i < 8; ++i)
+                if (b * 8 + i < (parity ? 24 : 23)) s += v >> i & 1 ? soft[b * 8 + i] : -soft[b * 8 + i];
+            part[b][v] = s;
+        }
+    int best = 0;
+    float top = -1e9f;
+    for (int d = 0; d < 4096; ++d) {
+        const uint32_t w = words[static_cast<size_t>(d)];
+        const float s = part[0][w & 255] + part[1][w >> 8 & 255] + part[2][w >> 16];
+        if (s > top) top = s, best = d;
+    }
+    wrong = 0;
+    for (int i = 0; i < (parity ? 24 : 23); ++i) wrong += (soft[i] > 0) != (words[static_cast<size_t>(best)] >> i & 1);
+    return best;
+}
+
+}  // namespace
 
 void DmrVoice::burst(const uint8_t* dibits) {
-    // Frame one, frame two either side of the sync, frame three.
-    uint8_t a[36], b[36], c[36];
-    std::copy(dibits, dibits + 36, a);
-    std::copy(dibits + 36, dibits + 72, b);
-    std::copy(dibits + 72, dibits + 108, c);
-    errors_ = 0;
-    char fr[4][24];
-    for (const uint8_t* f : {a, b, c}) {
-        deinterleave(f, fr);
-        frame(fr);
-    }
+    static const float level[4] = {1, 3, -1, -3};
+    float v[108];
+    for (int i = 0; i < 108; ++i) v[i] = level[dibits[i] & 3];
+    burst(v);
 }
 
-void DmrVoice::frame(char fr[4][24]) {
-    float out[160];
-    char ambe[49];
+void DmrVoice::burst(const float* levels) {
+    // Frame one, frame two either side of the sync, frame three.
+    errors_ = 0;
+    for (int f = 0; f < 3; ++f) frame(levels + 36 * f);
+}
+
+void DmrVoice::gap() {
+    errors_ = 0;
+    char d[49]{};
+    for (int f = 0; f < 3; ++f) sound(d, false);
+}
+
+void DmrVoice::frame(const float* v) {
+    float fr[4][24]{};
+    for (int s = 0; s < 36; ++s) {
+        const float x = std::clamp(v[s], -4.f, 4.f);
+        fr[kW[s]][kX[s]] = -x;                // the first bit is the sign,
+        fr[kY[s]][kZ[s]] = std::fabs(x) - 2;  // the second says outer or inner
+    }
+    // The first vector: bits 23 to 1 are the code word, bit 0 its parity.
+    float c0[24];
+    for (int i = 0; i < 23; ++i) c0[i] = fr[0][i + 1];
+    c0[23] = fr[0][0];
+    int e0 = 0, e1 = 0;
+    const int d0 = golay_best(c0, true, e0);
+    // The second is scrambled with a sequence that starts from the first.
+    unsigned pr = 16u * static_cast<unsigned>(d0);
+    float c1[24]{};
+    for (int j = 22; j >= 0; --j) {
+        pr = (173 * pr + 13849) & 65535;
+        c1[j] = pr >> 15 ? -fr[1][j] : fr[1][j];
+    }
+    const int d1 = golay_best(c1, false, e1);
+    char d[49];
+    for (int i = 0; i < 12; ++i) d[i] = static_cast<char>(d0 >> (11 - i) & 1), d[12 + i] = static_cast<char>(d1 >> (11 - i) & 1);
+    for (int i = 0; i < 11; ++i) d[24 + i] = fr[2][10 - i] > 0;
+    for (int i = 0; i < 14; ++i) d[35 + i] = fr[3][13 - i] > 0;
+    errors_ += e0 + e1;
+    // Noise still lands within about seven bits of some pair of code words. Past six, what
+    // comes out is more likely a squawk than speech.
+    sound(d, e0 + e1 <= 6);
+}
+
+void DmrVoice::sound(char ambe[49], bool good) {
+    float out[160]{};
     char why[128];
     int errs = 0, errs2 = 0;
-    mbe_processAmbe3600x2450Framef(out, &errs, &errs2, why, fr, ambe, &p_->cur, &p_->prev, &p_->enhanced, 3);
-    errors_ += errs2;
+    if (good) {
+        std::copy(ambe, ambe + 49, last_);
+        bad_ = 0;
+    } else {
+        ++bad_;
+        errs2 = 4;  // mbelib then goes on with the last sound, three times at most
+    }
+    if (good || bad_ <= 3) mbe_processAmbe2450Dataf(out, &errs, &errs2, why, last_, &p_->cur, &p_->prev, &p_->enhanced, 3);
+    else if (bad_ == 4) restart();
+    if (!good)
+        for (int i = 0; i < 160; ++i) out[i] *= std::max(0.f, 1 - (static_cast<float>(bad_ - 1) + static_cast<float>(i) / 160) / 3);
     ++frames_;
     // Even out the level: mbelib's output follows whatever level the talker's radio used. The
     // gain follows the loudest recent frame, falls at once and rises slowly, so a word never
@@ -99,8 +185,9 @@ void DmrVoice::frame(char fr[4][24]) {
     const float want = 0.45f / std::max(peak_, 1500.f);
     gain_ = want < gain_ || gain_ == 0 ? want : gain_ + 0.05f * (want - gain_);
     for (float v : out) pcm_.push_back(v * gain_);
-    // Never more than half a second behind the air.
-    while (pcm_.size() > 4000) pcm_.pop_front();
+    // A call joined late starts with what was said before it was noticed, so up to a second and
+    // a half may wait here.
+    while (pcm_.size() > 12000) pcm_.pop_front();
 }
 
 bool DmrVoice::take(float* out, size_t n) {

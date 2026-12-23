@@ -51,6 +51,7 @@ int main(int argc, char** argv) {
     Store store(dir && *dir ? dir : "data");
     store.load();
     radio_ids::load_async(store.dir());
+    dmr_memory::load(store.dir() + "/dmr.tsv");
 
     // What happened last time, for when something goes wrong on the device.
     std::FILE* log = std::fopen((store.dir() + "/app.log").c_str(), "w");
@@ -73,6 +74,9 @@ int main(int argc, char** argv) {
         if (!ok) return 1;
     }
 
+    struct KeepDmr {
+        ~KeepDmr() { dmr_memory::save(); }
+    } keep_dmr;  // outlives the engine, which adds to it until the end
     ClipLog clips(store.dir() + "/clips");  // outlives the engine, which feeds it
     std::string last_error;
     Engine engine(
@@ -104,7 +108,7 @@ int main(int argc, char** argv) {
         std::stringstream in(script);
         for (std::string s; std::getline(in, s, ';');) steps.push_back(s);
         size_t step = 0;
-        long step_at = 0;
+        long step_at = 0, kept_at = millis();
 
         while (!ui.quit() && !stop_signal) {
             for (const KeyPress& k : keyboard.read(15)) ui.key(k);
@@ -128,6 +132,7 @@ int main(int argc, char** argv) {
                 screen.show(canvas);
             }
             awake = ui.keep_awake();
+            if (millis() - kept_at > 30000) kept_at = millis(), dmr_memory::save();
         }
         ui.finish();
         done = true;

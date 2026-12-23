@@ -1340,6 +1340,9 @@ void Ui::key_identify(const KeyPress& k) {
         save_bookmark(set_.freq, set_.mode, trim(snap_.rds.ps).empty() ? name : trim(snap_.rds.ps));
     } else if (ch == 'i' && !snap_.detail.empty()) {
         detail_ = !detail_;
+        detail_row_ = 0;
+    } else if (detail_ && (k.key == Key::Up || k.key == Key::Down)) {
+        detail_row_ = std::clamp(detail_row_ + (k.key == Key::Down ? 1 : -1), 0, std::max(0, static_cast<int>(snap_.detail.size()) - 1));
     } else if (k.key == Key::Left || k.key == Key::Right) {
         stop_identify();
         step_by(k.key == Key::Right ? 1 : -1);
@@ -2015,17 +2018,23 @@ void Ui::draw_data(Canvas& c) {
     hints(c, I_LEFT I_RIGHT " Change view|Esc Back");
 }
 
-// Everything a digital channel broadcasts about itself, in the clear.
+// Everything a digital channel broadcasts about itself, in the clear, and what each thing means.
 void Ui::draw_detail(Canvas& c) {
-    const int w = 300, x = 10, y = 24;
-    c.round_rect(x, y, w, 128, 6, kPanel);
-    c.text(font_body, x + 12, y + 6, "What this channel says", kAmber);
-    for (size_t i = 0; i < snap_.detail.size() && i < 7; ++i) {
-        const int row = y + 26 + 13 * static_cast<int>(i);
-        c.rect(x + 12, row + 5, 3, 3, kSky);
-        c.paragraph(font_small, x + 22, row, w - 34, 12, 1, snap_.detail[i], kText);
+    const int count = static_cast<int>(snap_.detail.size());
+    detail_row_ = std::clamp(detail_row_, 0, std::max(0, count - 1));
+    c.rect(0, 0, Canvas::W, kHintY, kInk);
+    title(c, "About this channel", std::to_string(detail_row_ + 1) + " of " + std::to_string(count));
+    int y = 22;
+    for (int i = detail_row_; i < count; ++i) {
+        const auto& f = snap_.detail[static_cast<size_t>(i)];
+        // Only what fits whole: the rest comes with the next press.
+        const int lines = (c.paragraph(font_small, 10, Canvas::H + 50, 300, 12, 4, f.text, kText) - Canvas::H - 50) / 12;
+        if (i > detail_row_ && y + 16 + 12 * lines > kHintY - 2) break;
+        c.text(font_body, 10, y, Canvas::fit(font_body, f.title, 300), i == 0 ? kMint : kAmber);
+        c.paragraph(font_small, 10, y + 16, 300, 12, 4, f.text, kText);
+        y += 16 + 12 * lines + 7;
     }
-    hints(c, "I Back|Esc Close");
+    hints(c, I_UP I_DOWN " More|I Back|Esc Close");
 }
 
 void Ui::draw_identify(Canvas& c) {
@@ -2060,6 +2069,13 @@ void Ui::draw_identify(Canvas& c) {
             c.text(font_small, x + 12 + (col ? 10 : 0) + col * 68, y + 70, name, kDim);
             c.text(font_small, x + 12 + (col ? 10 : 0) + col * 68, y + 81, v, kText);
         };
+        const DmrDecoder::Brief& d = snap_.brief;
+        if (d.here) {
+            fact(0, "Colour code", d.colour);
+            fact(1, "Talkgroup", d.group);
+            fact(2, "Talking", Canvas::fit(font_small, d.from, 62));
+            fact(3, "Now", d.now);
+        } else {
         fact(0, "Type", kind_name(f.kind));
         fact(1, "Width", (f.kind == Kind::Wide && f.bandwidth > 1.5e6f ? "over " : "") + hertz(std::round(f.bandwidth / (f.bandwidth > 20e3f ? 1000 : 100)) * (f.bandwidth > 20e3f ? 1000 : 100)));
         fact(2, "On air", fmt("%.0f%%", f.activity * 100));
@@ -2068,11 +2084,12 @@ void Ui::draw_identify(Canvas& c) {
         else if (snap_.dcs >= 0 && set_.mode == Mode::NFM) fact(3, "Squelch", fmt("D%03d", snap_.dcs));
         else if (f.pilot) fact(3, "Pilot", "19 kHz");
         else fact(3, "Strength", fmt("%.0f dB", f.snr));
+        }
         if (g.open != Openness::Plain) c.text(font_small, x + 12, y + 94, Canvas::fit(font_small, about, w - 24), g.open == Openness::Encrypted ? kRose : kDim);
         else if (finding_.guesses.size() > 1) c.text(font_small, x + 12, y + 94, Canvas::fit(font_small, "or: " + finding_.guesses[1].name, w - 24), kDim);
     }
     if (finding_.guesses.empty()) hints(c, I_LEFT I_RIGHT " Tune|Esc Close");
-    else if (!snap_.detail.empty()) hints(c, std::string(I_ENTER " Listen|I Details|K Save|") + I_LEFT I_RIGHT " Tune|Esc Close");
+    else if (!snap_.detail.empty()) hints(c, std::string(I_ENTER " Listen|I Learn more|K Save|") + I_LEFT I_RIGHT " Tune|Esc Close");
     else hints(c, std::string(I_ENTER " Listen in ") + mode_name(finding_.guesses[0].mode) + "|K Save|" I_LEFT I_RIGHT " Tune|Esc Close");
 }
 

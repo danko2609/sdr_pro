@@ -79,7 +79,8 @@ struct Snapshot {
     double dmr{0};         // the frequency being heard, when it carries DMR, else 0
     bool hushed{false}, watch_hushed{false};  // kept quiet because of DMR
     std::string decoded;            // what the decoders have to say
-    std::vector<std::string> detail;  // everything a digital channel says about itself
+    std::vector<DmrDecoder::Fact> detail;  // everything a digital channel says about itself, explained
+    DmrDecoder::Brief brief;               // the few most useful of those
     std::vector<float> wave;          // the demodulated data signal, for the data view
     float wave_rate{0};               // samples a second in `wave`
     float symbol_rate{0};             // symbols a second, when one was measured
@@ -297,6 +298,8 @@ private:
     std::vector<float> play_taps_;
     bool signal_{false}, signal_b_{false};  // for the log: judged by strength, squelch on or off
     DmrGate gate_, gate_b_;
+    double dmr_quiet_freq_{0};
+    double dmr_other_{0};  // seconds something that is not DMR has been on a DMR channel
     DmrDecoder dmr_b_;
     double dmr_b_freq_{0};
     bool hushed_{false}, hushed_b_{false};

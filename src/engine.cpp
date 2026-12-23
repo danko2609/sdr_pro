@@ -675,9 +675,15 @@ void Engine::listen() {
     else if (snap_.snr < 4) sound_.reset();
     const double took = static_cast<double>(block_.size()) / kRate;
     hushed_ = t.skip_dmr && gate_.hold(hear, decoders_.dmr_active(), snap_.snr > 7, took);
+    // On a channel known for DMR, the hiss of the pauses and the first moment of a call, before
+    // it is recognised, stay silent. Ordinary speech there comes through after a second.
+    if (hear != dmr_quiet_freq_) dmr_quiet_freq_ = hear, dmr_other_ = 0;
+    if (decoders_.dmr_active()) dmr_other_ = 0;
+    else if (snap_.snr > 7) dmr_other_ += took;
+    const bool dmr_pause = decoders_.dmr_before() && dmr_other_ < 1.0;
     if (t.log) plain_ = left_;
     // A satellite's data is only a hiss to the ear.
-    const float target = (hang_ > 0 || t.squelch == 0) && !hushed_ && !t.meteor ? (together ? 0.75f : 1.f) : 0.f;
+    const float target = (hang_ > 0 || t.squelch == 0) && !hushed_ && !dmr_pause && !t.meteor ? (together ? 0.75f : 1.f) : 0.f;
     for (size_t i = 0; i < left_.size(); ++i) {
         squelch_gain_ += 0.004f * (target - squelch_gain_);
         left_[i] *= squelch_gain_;
@@ -879,6 +885,7 @@ void Engine::publish_spectrum() {
     snap_.watch_hushed = hushed_b_;
     snap_.decoded = decoders_.status();
     snap_.detail = decoders_.detail();
+    snap_.brief = decoders_.brief();
     snap_.dcs = decoders_.dcs();
     // A slice of the demodulated signal, so the data view can draw what the bits look like.
     const std::vector<float>& disc = demod_.discriminator();

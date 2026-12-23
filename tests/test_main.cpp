@@ -1089,6 +1089,74 @@ static void test_dmr_voice() {
     CHECK(!v.playing(), "and stops when the call ends");
 }
 
+// A call from a hand radio on colour code 5, joined after its first voice sync has gone by.
+static void test_dmr_late() {
+    auto run = [](bool secret, bool known) {
+        std::mt19937 rng(9);
+        std::vector<uint8_t> bits;
+        auto random_bits = [&](int n) {
+            for (int i = 0; i < n; ++i) bits.push_back(rng() & 1);
+        };
+        // Colour code, privacy flag and position, with their (16,7,6) check bits.
+        auto emb = [&](int lcss) {
+            uint32_t w = static_cast<uint32_t>(5 << 3 | (secret ? 4 : 0) | lcss) << 8, r = w;
+            for (int i = 14; i >= 8; --i)
+                if (r >> i & 1) r ^= 0x139u << (i - 8);
+            w |= r;
+            return w << 1 | static_cast<uint32_t>(__builtin_popcount(w) & 1);
+        };
+        for (int b = 2; b < 24; ++b) {  // b 0 and 1 of the first round were missed
+            random_bits(108);
+            if (b % 6 == 0) {
+                bits_of(bits, 0x7F7D5DD57DFD, 48);
+            } else {
+                const uint32_t w = emb(0);
+                bits_of(bits, w >> 8, 8);
+                random_bits(32);
+                bits_of(bits, w & 255, 8);
+            }
+            random_bits(108);
+            for (int i = 0; i < 312; ++i) bits.push_back(2);  // the other half of the 60 ms it is off
+        }
+        std::normal_distribution<float> noise(0, 100), off(0, 6000);
+        std::vector<float> hz;
+        for (size_t i = 0; i + 1 < bits.size(); i += 2)
+            for (int k = 0; k < 10; ++k)
+                hz.push_back(bits[i] == 2 ? off(rng) : (bits[i] ? -1.f : 1.f) * (bits[i + 1] ? 1944.f : 648.f) + noise(rng) + 300);
+        for (int i = 0; i < 30000; ++i) hz.push_back(off(rng));
+        DmrDecoder d;
+        d.set_voice(true);
+        if (known) {
+            DmrKnown k;
+            k.colour = 5;
+            k.clear = 3;
+            d.expect(k);
+        }
+        std::vector<DmrDecoder::VoiceBurst> got;
+        for (size_t at = 0; at < hz.size(); at += 655) {
+            d.push({hz.begin() + static_cast<long>(at), hz.begin() + static_cast<long>(std::min(hz.size(), at + 655))});
+            d.take_voice(got);
+        }
+        return static_cast<int>(std::count_if(got.begin(), got.end(), [](const auto& b) { return !b.lost; }));
+    };
+    const int open = run(false, true), fresh = run(false, false), secret = run(true, false), secret_known = run(true, true);
+    CHECK(open == 22 && fresh == 22, "a call joined late is heard from the first burst received (%d and %d of 22)", open, fresh);
+    CHECK(secret == 0 && secret_known == 0, "nothing of an encrypted call is played (%d, %d)", secret, secret_known);
+
+    const std::string path = "dmr_test.tsv";
+    std::remove(path.c_str());
+    dmr_memory::load(path);
+    DmrKnown k, back;
+    k.freq = 172.957e6, k.colour = 3, k.offset = -73, k.voice = 366, k.group = 124, k.clear = 4;
+    dmr_memory::put(k);
+    dmr_memory::save();
+    dmr_memory::load(path);
+    CHECK(dmr_memory::find(172.9575e6, back) && back.colour == 3 && back.group == 124 && std::fabs(back.offset + 573) < 1, "a DMR channel is remembered after a restart (off by %.0f Hz)", static_cast<double>(back.offset));
+    CHECK(!dmr_memory::find(172.9695e6, back), "and not mixed up with the one next to it");
+    dmr_memory::load("none.tsv");
+    std::remove(path.c_str());
+}
+
 static void test_radio_ids() {
     radio_ids::load_text("2180002\tE73JN\tNenad\tSarajevo\n2180001\tE74OF\tPedja\tSarajevo\n2300002\tODS0002 ZDENEK\n");
     const RadioId a = radio_ids::lookup(2180001), b = radio_ids::lookup(2180003);
@@ -1403,6 +1471,7 @@ int main(int, char** argv) {
     test_playback(argv[0]);
     test_dmr();
     test_dmr_voice();
+    test_dmr_late();
     test_radio_ids();
     test_fcch();
     test_meteor();

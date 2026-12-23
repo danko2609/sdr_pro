@@ -16,6 +16,11 @@ public:
     // The 108 payload dibits of one voice burst: 54 before the sync or embedded signalling,
     // 54 after it. Holds three 20 ms frames of speech.
     void burst(const uint8_t* dibits);
+    // The same with how clearly each symbol arrived (-3, -1, 1 or 3 when perfect), which lets the
+    // error correction trust the clear ones more. This repairs about twice as many errors.
+    void burst(const float* levels);
+    // A burst that never arrived: carries the last sound on for a moment, then fades.
+    void gap();
     // A new call, or a different time slot: forget the last speech so it does not bleed in.
     void restart();
     // Up to n samples of speech at 48 kHz. Fills with silence and returns false once
@@ -32,14 +37,17 @@ public:
     static void deinterleave(const uint8_t* dibits36, char fr[4][24]);
 
 private:
-    void frame(char fr[4][24]);
+    void frame(const float* levels36);
+    void sound(char ambe[49], bool good);
     struct Parms;
     std::unique_ptr<Parms> p_;
     std::deque<float> pcm_;  // 8 kHz, levelled
-    float hist_[8]{};        // the last few 8 kHz samples, for the interpolator
+    float hist_[32]{};       // the last few 8 kHz samples, for the interpolator
     int phase_{0};
     bool playing_{false};
     float peak_{0}, gain_{0};
     int errors_{0};
     long frames_{0};
+    char last_[49]{};  // the last good frame
+    int bad_{0};       // frames in a row that could not be read
 };
