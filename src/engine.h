@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "analysis.h"
+#include "cleaner.h"
+#include "cliplog.h"
 #include "decode.h"
 #include "sound.h"
 #include "audio.h"
@@ -32,6 +34,8 @@ struct Tuning {
     bool skip_dmr{false};     // keep channels quiet while they carry DMR, which is only a buzz
     bool meteor{false};       // feed the weather satellite decoder, and keep quiet
     int hunt{0};              // signal finder: 0 off, 1 beeps that climb with strength, 2 the signal's own sound
+    int clean{0};             // voice cleaner, 0 for off; see Cleaner
+    bool log{false};          // keep each transmission in the log
 };
 constexpr int kSquelchSteps = 6;
 extern const float kSquelchDb[kSquelchSteps];
@@ -87,6 +91,10 @@ struct Snapshot {
     uint64_t lost{0};
     std::vector<Detection> signals;  // in the current view
     float rec_seconds{-1};
+    bool cleaning{false};      // the voice cleaner is at work on what is heard
+    int whistles{0};           // steady tones it is taking out
+    long playing{0};           // the clip from the log being played, 0 for none
+    float play_at{0}, play_length{0};  // seconds
 
     bool scanning{false};
     double scan_lo{0}, scan_hi{0}, scan_at{0};
@@ -180,6 +188,11 @@ public:
     void calibrate(double hint);
     Meteor& meteor() { return meteor_; }  // the weather satellite decoder; safe from any thread
     bool calibration(Calibration& out);  // once, when a measurement is done
+    // The transmission log. Set once, before anything is played; it must outlive the engine.
+    void log_to(ClipLog* log);
+    // Plays a clip in place of the radio, which goes on receiving meanwhile.
+    void play(long id, std::vector<int16_t> pcm);
+    void stop_playing();
 
 private:
     enum class Job { Listen, Scan, Seek };
@@ -195,6 +208,9 @@ private:
     bool next_block(std::vector<cf>& out);
     void listen();
     void receive_b(double freq, bool look_for_dmr);
+    void keep_clips(const Tuning& t, double hear, bool together, bool speech);
+    bool play_block(size_t n);  // fills left_ and right_ from the clip; false when none is playing
+    void play_alone(const Tuning& t);
     int narrow_skip_{0};
     void scan_step();
     void seek_step();
@@ -266,6 +282,20 @@ private:
     int wide_count_{0}, narrow_count_{0}, blocks_{0}, slow_count_{0};
     float squelch_gain_{0};
     int hang_{0}, hang_b_{0};
+    Cleaner cleaner_;
+    Blanker blanker_, blanker_b_;
+    std::vector<cf> unclicked_, unclicked_b_;
+    std::vector<float> plain_;  // the sound before the squelch, for the log
+    bool blank_b_{false};
+    ClipLog* clips_{nullptr};          // set with the lock
+    std::vector<int16_t> play_pcm_;    // these three with the lock
+    long play_id_{0};
+    int play_serial_{0};
+    std::vector<int16_t> pcm_;         // and these by the engine thread only
+    size_t pcm_at_{0};
+    int pcm_serial_{0};
+    std::vector<float> play_taps_;
+    bool signal_{false}, signal_b_{false};  // for the log: judged by strength, squelch on or off
     DmrGate gate_, gate_b_;
     DmrDecoder dmr_b_;
     double dmr_b_freq_{0};

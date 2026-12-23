@@ -15,6 +15,8 @@
 
 #include "analysis.h"
 #include "bandplan.h"
+#include "cleaner.h"
+#include "cliplog.h"
 #include "decode.h"
 #include "sound.h"
 #include "audio.h"
@@ -1211,6 +1213,190 @@ static void test_meteor() {
     m.stop();
 }
 
+// Something like speech: gliding harmonics in syllables, with pauses between phrases.
+static std::vector<float> talk(float seconds) {
+    std::vector<float> x(static_cast<size_t>(48000 * seconds));
+    double ph = 0;
+    for (size_t i = 0; i < x.size(); ++i) {
+        const double t = static_cast<double>(i) / 48000;
+        ph += (130 + 30 * std::sin(2 * M_PI * 0.7 * t) + 12 * std::sin(2 * M_PI * 2.3 * t)) / 48000;
+        const double talking = std::fmod(t, 3.0) < 2.0 ? std::max(0.0, std::sin(2 * M_PI * 4 * t)) : 0;
+        double v = 0;
+        for (int h = 1; h < 24; ++h) {
+            const double f = 130 * h, a = std::exp(-std::pow((f - 500 - 200 * std::sin(6 * t)) / 250, 2)) + 0.5 * std::exp(-std::pow((f - 1500 - 400 * std::sin(9 * t)) / 300, 2));
+            v += a * std::sin(2 * M_PI * h * ph);
+        }
+        x[i] = static_cast<float>(0.2 * v * talking);
+    }
+    return x;
+}
+
+static float level_db(const std::vector<float>& x, float from, float to) {
+    double s = 0;
+    const size_t a = static_cast<size_t>(from * 48000), b = static_cast<size_t>(to * 48000);
+    for (size_t i = a; i < b; ++i) s += x[i] * x[i];
+    return static_cast<float>(10 * std::log10(s / static_cast<double>(b - a) + 1e-12));
+}
+
+static std::vector<float> cleaned(std::vector<float> x, int level, int* whistles = nullptr) {
+    Cleaner c;
+    std::vector<float> out;
+    for (size_t at = 0; at + 655 <= x.size(); at += 655) {
+        std::vector<float> b(x.begin() + static_cast<long>(at), x.begin() + static_cast<long>(at) + 655);
+        c.run(b, level);
+        out.insert(out.end(), b.begin(), b.end());
+    }
+    if (whistles) *whistles = c.whistles();
+    return out;
+}
+
+static void test_cleaner() {
+    std::mt19937 rng(5);
+    std::normal_distribution<float> g(0, 1);
+    const std::vector<float> voice = talk(9);
+    std::vector<float> with_hiss = voice, with_whistle = voice;
+    float a = 0, b = 0;
+    for (size_t i = 0; i < voice.size(); ++i) {  // band-limited, as it comes from a demodulator
+        a += 0.35f * (0.09f * g(rng) - a);
+        b += 0.35f * (a - b);
+        with_hiss[i] += b;
+        with_whistle[i] += b * 0.3f + 0.1f * std::sin(2 * kPi * std::fmod(1370.f * static_cast<float>(i) / 48000, 1.f));
+    }
+    // 8.3 to 8.9 s is a pause, 6.0 to 8.0 s is talk.
+    const auto untouched = cleaned(with_hiss, 0);
+    CHECK(std::equal(untouched.begin(), untouched.end(), with_hiss.begin()), "the cleaner leaves the sound alone when it is off");
+    float last = 0;
+    bool falls = true;
+    for (int level = 1; level < Cleaner::kLevels; ++level) {
+        const auto y = cleaned(with_hiss, level);
+        const float drop = level_db(with_hiss, 8.3f, 8.9f) - level_db(y, 8.3f, 8.9f), kept = level_db(y, 6.02f, 8.02f) - level_db(voice, 6, 8);
+        falls &= drop > last;
+        last = drop;
+        CHECK(drop > 7 && std::fabs(kept) < 2.5f, "cleaner at %d: hiss in a pause down %.0f dB, the voice changed by %.1f dB", level, static_cast<double>(drop), static_cast<double>(kept));
+    }
+    CHECK(falls, "each step of the cleaner takes out more");
+    int found = 0;
+    const auto y = cleaned(with_whistle, 2, &found);
+    CHECK(found == 1 && level_db(y, 8.3f, 8.9f) < level_db(with_whistle, 8.3f, 8.9f) - 25, "a whistle is found and taken out, %d notch, %.0f dB", found,
+          static_cast<double>(level_db(with_whistle, 8.3f, 8.9f) - level_db(y, 8.3f, 8.9f)));
+    cleaned(with_hiss, 2, &found);
+    CHECK(found == 0, "nothing in a voice is taken for a whistle");
+
+    // Turning it on and off in the middle of a word must not click.
+    Cleaner c;
+    float worst = 0, natural = 0, prev = 0;
+    for (size_t at = 0; at + 655 <= voice.size(); at += 655) {
+        std::vector<float> v(voice.begin() + static_cast<long>(at), voice.begin() + static_cast<long>(at) + 655);
+        for (size_t i = 1; i < v.size(); ++i) natural = std::max(natural, std::fabs(v[i] - v[i - 1]));
+        c.run(v, (at / 655 / 20) % 4);
+        for (float s : v) worst = std::max(worst, std::fabs(s - prev)), prev = s;
+    }
+    CHECK(worst < natural * 1.3f, "changing the cleaner never clicks: steps of %.3f, the voice itself has %.3f", static_cast<double>(worst), static_cast<double>(natural));
+
+    // Clicks, on a frequency-modulated carrier.
+    std::vector<cf> x(48000);
+    for (size_t i = 0; i < x.size(); ++i) x[i] = std::polar(0.1f, 2 * kPi * std::fmod(0.01f * static_cast<float>(i), 1.f)) + cf(g(rng), g(rng)) * 0.003f;
+    const std::vector<cf> plain = x;
+    for (size_t i = 900; i < x.size(); i += 4700)
+        for (size_t k = 0; k < 6; ++k) x[i + k] += cf(2, 1);
+    Blanker blanker;
+    for (size_t at = 0; at < x.size(); at += 2400) blanker.run(&x[at], 2400);
+    float off = 0;
+    for (size_t i = 0; i < x.size(); ++i) off = std::max(off, std::abs(x[i] - plain[i]));
+    CHECK(off < 0.15f, "clicks are taken out of the channel: %.2f left of 2.24", static_cast<double>(off));
+}
+
+static void test_clips() {
+    const std::string dir = "clips-test";
+    (void)!std::system(("rm -rf " + dir).c_str());
+    const std::vector<float> voice = talk(3), silence(voice.size(), 0.f);
+    auto feed = [&](ClipLog& l, double f, const std::vector<float>& a, float seconds, bool signal, Tag tag = Tag::Voice, Mode m = Mode::NFM, bool skip = false) {
+        ClipLog::Channel c;
+        c.freq = f, c.mode = m, c.signal = signal, c.skip = skip, c.snr = 20, c.tag = tag, c.tone = 88.5f;
+        for (size_t at = 0; at + 655 <= a.size() && static_cast<float>(at) < seconds * 48000; at += 655) l.feed(0, c, {a.begin() + static_cast<long>(at), a.begin() + static_cast<long>(at) + 655});
+    };
+    long first = 0;
+    {
+        ClipLog l(dir);
+        feed(l, 446e6, voice, 2, true);
+        feed(l, 446e6, voice, 0.5f, false);  // a short gap belongs to it
+        feed(l, 446e6, voice, 1, true);
+        feed(l, 446e6, silence, 1.5f, false);
+        l.flush();
+        auto all = l.list();
+        CHECK(all.size() == 1 && std::fabs(all[0].seconds - 3.6f) < 0.2f && all[0].tone > 88 && !all[0].heard, "one transmission, one clip of %.1f s", all.empty() ? 0. : static_cast<double>(all[0].seconds));
+        feed(l, 446e6, voice, 0.4f, true);  // too short
+        feed(l, 446e6, voice, 1.5f, false);
+        feed(l, 446e6, silence, 2, true);  // an empty carrier
+        feed(l, 446e6, voice, 1.5f, false);
+        feed(l, 446e6, voice, 2, true, Tag::Data);
+        feed(l, 446e6, voice, 1.5f, false);
+        feed(l, 446e6, voice, 2, true, Tag::Voice, Mode::NFM, true);  // DMR
+        feed(l, 96.5e6, voice, 3, true, Tag::Voice, Mode::WFM);       // a radio station
+        l.flush();
+        CHECK(l.list().size() == 1, "clicks, empty carriers, data, DMR and radio stations are not kept");
+        feed(l, 145e6, voice, 2, true);
+        feed(l, 146e6, voice, 1, true);  // tuned away in the middle
+        l.flush();
+        all = l.list();
+        CHECK(all.size() == 2 && all[0].freq == 145e6 && l.unheard() == 2, "tuning away ends a clip, newest first");
+        first = all[1].id;
+        std::vector<int16_t> pcm;
+        CHECK(l.load(first, pcm) && std::fabs(static_cast<float>(pcm.size()) / ClipLog::kRate - all[1].seconds) < 0.01f, "a clip can be read back");
+        l.mark_heard(first);
+    }  // the one on 146 MHz is finished by closing
+    (void)!std::system(("touch " + dir + "/99.wav.part " + dir + "/98.wav").c_str());
+    {
+        ClipLog l(dir);
+        const auto all = l.list();
+        CHECK(all.size() == 3 && all[2].heard && !all[0].heard, "the log is there after a restart, and knows what was heard");
+        CHECK(access((dir + "/99.wav.part").c_str(), F_OK) != 0 && access((dir + "/98.wav").c_str(), F_OK) != 0, "files cut off by a crash are cleared away");
+        l.remove(first);
+        l.flush();
+        CHECK(l.list().size() == 2 && access(l.path(first).c_str(), F_OK) != 0, "deleting removes the file too");
+        for (int i = 0; i < static_cast<int>(ClipLog::kMost) + 5; ++i) {
+            feed(l, 446e6, voice, 1, true);
+            feed(l, 446e6, silence, 1.2f, false);
+        }
+        l.flush();
+        CHECK(l.list().size() == ClipLog::kMost, "the oldest make room: %zu kept", l.list().size());
+    }
+    (void)!std::system(("rm -rf " + dir).c_str());
+
+    // Through the engine: a walkie-talkie is logged, then played while the radio goes on.
+    ClipLog l(dir);
+    {
+        Engine e([](std::string&) { return make_sim_source(true); }, false);
+        e.log_to(&l);
+        Tuning t;
+        t.freq = 446.03125e6, t.mode = Mode::NFM, t.log = true, t.clean = 2;
+        e.set(t);
+        wait_ms(2500);
+        Snapshot s;
+        e.snapshot(s);
+        CHECK(s.cleaning, "the cleaner works on narrow FM");
+        t.freq = 96.5e6, t.mode = Mode::WFM;
+        e.set(t);
+        wait_ms(1200);
+        l.flush();
+        e.snapshot(s);
+        CHECK(!s.cleaning, "and leaves radio stations alone");
+        const auto all = l.list();
+        CHECK(all.size() == 1 && all[0].freq == 446.03125e6, "the engine logs a transmission");
+        std::vector<int16_t> pcm;
+        if (!all.empty() && l.load(all[0].id, pcm)) {
+            e.play(all[0].id, pcm);
+            wait_ms(500);
+            e.snapshot(s);
+            CHECK(s.playing == all[0].id && s.play_at > 0.2f && s.play_at < 0.7f, "a clip plays at its own speed: %.2f s in after 0.5 s", static_cast<double>(s.play_at));
+            wait_ms(static_cast<int>(s.play_length * 1000));
+            e.snapshot(s);
+            CHECK(s.playing == 0 && s.snr > 10, "and the radio is back after it");
+        }
+    }
+    (void)!std::system(("rm -rf " + dir).c_str());
+}
+
 int main(int, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
@@ -1238,6 +1424,8 @@ int main(int, char** argv) {
     test_pairs();
     test_leveller();
     test_two_way();
+    test_cleaner();
+    test_clips();
     check_identify(96.5e6, Mode::WFM, 100e3, Kind::BroadcastFm, "FM radio station");
     check_identify(118.1e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft or tower voice");
     check_identify(131.725e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft text (ACARS)");

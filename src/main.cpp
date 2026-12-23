@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "radio_ids.h"
+#include "cliplog.h"
 #include "engine.h"
 #include "keep_awake.h"
 #include "platform.h"
@@ -72,6 +73,7 @@ int main(int argc, char** argv) {
         if (!ok) return 1;
     }
 
+    ClipLog clips(store.dir() + "/clips");  // outlives the engine, which feeds it
     std::string last_error;
     Engine engine(
         [&](std::string& error) {
@@ -81,10 +83,11 @@ int main(int argc, char** argv) {
             return s;
         },
         audio);
+    engine.log_to(&clips);
     Canvas canvas;
     int result = 0;
     {
-        Ui ui(engine, store);
+        Ui ui(engine, store, clips);
 
         // Talking to the session bus can take a moment, so it has its own thread.
         std::atomic<bool> awake{false}, done{false};

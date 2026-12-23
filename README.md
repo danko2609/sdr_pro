@@ -30,6 +30,8 @@ Screenshots are from a Cardputer Zero with its antenna connected.
   a channel as charts print it (118.010) and the app tunes the frequency it means (118.0083).
 - **DMR speech**: unencrypted DMR calls are played as speech, with the caller's callsign, name and town from the
   public RadioID.net list. Encrypted calls stay silent. Each call is noted in Messages.
+- **Voice cleaner**: takes hiss, clicks and steady whistles out of narrow FM, AM and SSB voices. C changes how much.
+- **Transmission log**: keeps what is said while you are away, to play back with X.
 - **Tells speech from music**: a VOICE or MUSIC tag on what you are listening to, and on signals in the list.
 - **Remembers** what a sweep found between sessions. It sweeps only while Discover is open, never while you listen.
 - **Bands**: what lives where in Europe, in plain words.
@@ -63,6 +65,7 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 | J | Messages | U U | Dual watch on and off |
 | Y | The data itself | U | Move between the two |
 | I | Find where a signal comes from | M | Watch for traffic (Discover) |
+| C | Voice cleaner | X | Transmission log |
 
 In Bookmarks: M scans them, P sets the priority channel, S leaves one out of the scan, and B shows its busy hours.
 B shows busy hours in Discover and History too.
@@ -102,11 +105,13 @@ through the Linux driver (`/dev/swradio0`), so nothing has to be installed on th
 spkg build --docker # the .spkg package for the Cardputer
 ```
 
-It is plain C++17 (and mbelib, in C) with no other libraries, in one static program. The design is described in [docs/DESIGN.md](docs/DESIGN.md).
+It is plain C++17 (and mbelib and RNNoise, in C) with no other libraries, in one static program. The design is described in [docs/DESIGN.md](docs/DESIGN.md).
 
 The Meteor-M picture decoding is dbdexter-dev's meteor_demod and meteor_decode (MIT), in [src/meteor](src/meteor).
 
 Fonts: Montserrat and DejaVu Sans Mono, with licences in [assets/fonts](assets/fonts).
+
+The voice cleaner uses [RNNoise](https://github.com/xiph/rnnoise) (BSD licence, in [third_party/rnnoise](third_party/rnnoise)).
 
 DMR speech is decoded with [mbelib](https://github.com/szechyjs/mbelib) (ISC licence, in [src/mbelib](src/mbelib)).
 AMBE+2, the codec DMR uses, was patented by DVSI. The European patents have lapsed; in the United States one runs

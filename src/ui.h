@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "bandplan.h"
+#include "cliplog.h"
 #include "engine.h"
 #include "gfx.h"
 #include "platform.h"
@@ -14,7 +15,7 @@
 
 class Ui {
 public:
-    Ui(Engine& engine, Store& store);
+    Ui(Engine& engine, Store& store, ClipLog& clips);
     void key(const KeyPress& k);
     // Takes new data from the engine. True when the picture should be drawn again.
     bool update();
@@ -24,7 +25,7 @@ public:
     void finish();  // saves everything
 
 private:
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Messages, Data, About, Hunt, Sky };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Messages, Data, About, Hunt, Sky, Log };
     enum class Entry { None, Frequency, Name, Pair };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
@@ -46,6 +47,7 @@ private:
     void key_saved(const KeyPress& k);
     void key_options(const KeyPress& k);
     void key_messages(const KeyPress& k);
+    void key_log(const KeyPress& k);
     void key_entry(const KeyPress& k);
     void key_identify(const KeyPress& k);
     void key_hunt(const KeyPress& k);
@@ -58,6 +60,10 @@ private:
     void draw_options(Canvas& c);
     void draw_help(Canvas& c);
     void draw_messages(Canvas& c);
+    void draw_log(Canvas& c);
+    void play_clip(int row);
+    void stop_clip();
+    void clean_step();
     void draw_identify(Canvas& c);
     void draw_detail(Canvas& c);
     void draw_data(Canvas& c);
@@ -102,6 +108,7 @@ private:
 
     Engine& eng_;
     Store& store_;
+    ClipLog& log_;
     Settings& set_;
     Snapshot snap_;
     View view_{View::Explore};
@@ -136,6 +143,16 @@ private:
     std::vector<Message> messages_;
     int message_row_{0}, unread_{0};
     bool reading_{false};  // one message shown whole
+
+    // Transmission log
+    std::vector<Clip> clips_;  // newest first
+    uint64_t clips_version_{0};
+    int clips_new_{0};         // not heard yet
+    long clip_id_{0};          // the one picked
+    int clip_top_{0};
+    long clip_playing_{0};
+    bool clips_all_{false};    // going through the new ones
+    long clips_clear_until_{0};
 
     int band_row_{0}, band_top_{0};
     int saved_row_{0}, saved_top_{0};

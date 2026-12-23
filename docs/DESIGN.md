@@ -34,6 +34,13 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
 - `audio` also levels and limits what leaves for the speaker: a slow stage evens out how loud
   stations are and a fast one catches peaks in about a millisecond, so a data channel buzzing
   at full strength cannot arrive as a bang.
+- `cleaner` works on the finished sound, after the decoders and the speech detector have had the original. Notches
+  take out tones that hold still for about a second, then RNNoise takes out the hiss. It gets the sound at a fifteenth
+  of full level: louder, it takes strong hiss for speech. It adds 20 ms of delay, and while nobody speaks it tells the
+  levelling not to turn up what is left of the noise.
+- `cliplog` is fed by the radio thread and writes from a thread of its own, since a memory card can stall for a
+  second. A clip starts a moment before the signal was noticed and ends where it stopped. Clips are kept as they were
+  received and cleaned when played. While one plays, the radio goes on receiving and logging.
 - One tuner does one thing: it never sweeps while something is playing.
 - `audio` hands finished sound to a ring buffer and pours it into the player from its own
   thread. It keeps a fixed reserve of a fifth of a second. A retune uses some up and the silence around the retune

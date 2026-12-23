@@ -6,7 +6,7 @@
 set -eu
 cd "$(dirname "$0")"
 FLAGS="-std=c++17 -O3 -ffast-math -Wall -Wextra"
-APP="src/analysis.cpp src/calibrate.cpp src/decode.cpp src/sstv.cpp src/dmr_voice.cpp src/radio_ids.cpp src/sound.cpp src/audio.cpp src/bandplan.cpp src/dsp.cpp src/engine.cpp src/meteor.cpp src/source_sim.cpp src/source_v4l2.cpp src/store.cpp"
+APP="src/analysis.cpp src/calibrate.cpp src/decode.cpp src/sstv.cpp src/dmr_voice.cpp src/radio_ids.cpp src/sound.cpp src/audio.cpp src/bandplan.cpp src/cleaner.cpp src/cliplog.cpp src/dsp.cpp src/engine.cpp src/meteor.cpp src/source_sim.cpp src/source_v4l2.cpp src/store.cpp"
 # mbelib, the AMBE+2 speech decoder, is C (ISC licence; see src/mbelib/COPYRIGHT).
 MBE="src/mbelib/mbelib.c src/mbelib/ambe3600x2450.c src/mbelib/ecc.c"
 # meteor_demod and meteor_decode, for weather satellite pictures, are C too (MIT; see src/meteor).
@@ -27,23 +27,35 @@ c_libs() {
     done
 }
 UI="src/main.cpp src/ui.cpp src/gfx.cpp src/platform.cpp src/keep_awake.cpp"
+# RNNoise, for the voice cleaner. Plain C, so it is compiled on its own: noise COMPILER FLAGS...
+NOISE=""
+noise() {
+    mkdir -p build/noise
+    for f in celt_lpc denoise kiss_fft pitch rnn rnn_data; do
+        "$@" -O3 -c "third_party/rnnoise/$f.c" -o "build/noise/$f.o"
+        NOISE="$NOISE build/noise/$f.o"
+    done
+}
 case "${1:-device}" in
 native)
     c_libs ${CC:-cc} build/mbe
-    ${CXX:-c++} $FLAGS -o build/sdr_pro $APP $UI build/mbe/*.o -lpthread
+    noise "${CC:-cc}"
+    ${CXX:-c++} $FLAGS -o build/sdr_pro $APP $UI build/mbe/*.o $NOISE -lpthread
     ;;
 test)
     mkdir -p build
     ${CXX:-c++} $FLAGS -fsyntax-only -Isrc $UI
     c_libs ${CC:-cc} build/mbe
-    ${CXX:-c++} $FLAGS -Isrc -o build/tests tests/test_main.cpp $APP build/mbe/*.o -lpthread
+    noise "${CC:-cc}"
+    ${CXX:-c++} $FLAGS -Isrc -o build/tests tests/test_main.cpp $APP build/mbe/*.o $NOISE -lpthread
     cd build && ./tests
     ;;
 device)
     rm -rf out
     mkdir -p out/bin out/share out/mbe
     c_libs ${CROSS_CC:-aarch64-linux-gnu-gcc} out/mbe -mcpu=cortex-a53
-    ${CROSS_CXX:-aarch64-linux-gnu-g++} $FLAGS -mcpu=cortex-a53 -static -s -o out/bin/sdr_pro $APP $UI out/mbe/*.o -Wl,--whole-archive -lpthread -Wl,--no-whole-archive
+    noise "${CROSS_CC:-aarch64-linux-gnu-gcc}" -mcpu=cortex-a53
+    ${CROSS_CXX:-aarch64-linux-gnu-g++} $FLAGS -mcpu=cortex-a53 -static -s -o out/bin/sdr_pro $APP $UI out/mbe/*.o $NOISE -Wl,--whole-archive -lpthread -Wl,--no-whole-archive
     rm -rf out/mbe
     cp assets/icon.png out/share/icon.png
     sh tools/dmr_ids.sh out/share/dmrids.txt
