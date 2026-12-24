@@ -235,6 +235,7 @@ void Ui::key_map(const KeyPress& k) {
             if (!has_home()) ask_town();
             return;
         case 's': return find_source();
+        case 'm': return find_source(true);
         case 't':
             if (pick) {
                 const double f = pick->freq;
@@ -373,6 +374,8 @@ void Ui::draw_map(Canvas& c) {
         return ago(now - s.heard);
     };
     if (list.empty()) {
+        // Looking at streets needs no word about radios, and it would cover them.
+        if (map_shown_.km < 30) return hints(c, "P My place|S Find a source|M Strength|W~E Zoom|Esc Listen");
         panel(c, 20, 96, 280, 52);
         c.text_centre(font_body, 160, 100, "Nobody on the map yet", kText);
         c.text_centre(font_small, 160, 117, has_home() ? "They appear when they talk or send a position." : "First tell the map where you are: press P.", kDim);
@@ -529,6 +532,7 @@ void Ui::key_where(const KeyPress& k) {
     }
     if (ch == 'e' || ch == 'w') where_km_ = std::clamp(where_km_ * (ch == 'e' ? 0.5 : 2), 0.25, 5000.);
     if (ch == 't') ask_town();
+    if (ch == 'm' && where_for_turn_) where_for_turn_ = false, where_for_level_ = true;  // only how strong it is
 }
 
 void Ui::draw_where(Canvas& c) {
@@ -555,7 +559,7 @@ void Ui::draw_where(Canvas& c) {
         c.round_rect(50, 56, 220, 6, 3, kLine), c.round_rect(50, 56, std::max(6, static_cast<int>(220 * p)), 6, 3, kMint);
         return hints(c, "Esc Stop");
     }
-    hints(c, std::string(I_ENTER) + (where_for_level_ ? " Measure" : " Here") + "|T Street|Arrows Move|W~E Zoom|Esc Back");
+    hints(c, std::string(I_ENTER) + (where_for_level_ ? " Measure|" : where_for_turn_ ? " Here|M Strength only|" : " Here|") + "T Street|Arrows Move|W~E Zoom|Esc Back");
 }
 
 // ---------------------------------------------------------------- finding a source
@@ -582,7 +586,7 @@ void Ui::find_source(bool level) {
     if (dual()) return toast("One frequency at a time: leave dual watch first", 2200);
     if (view_ != View::Map) open_map();
     const auto have = bearings_.on(set_.freq);
-    if (!have.empty() && map_page_ != MapPage::Source) {
+    if (!level && !have.empty() && map_page_ != MapPage::Source) {
         map_page_ = MapPage::Source, map_km_ = 0;
         return;
     }
@@ -607,6 +611,13 @@ void Ui::key_turn(const KeyPress& k) {
     if (done) {
         if (k.key == Key::Enter && turn_.fit(deg, give)) {
             bearings_.add({set_.freq, where_, deg, give, unix_now(), *std::max_element(turn_.level, turn_.level + Turn::kWays)});
+            map_sources();
+            map_page_ = MapPage::Source, map_km_ = 0;
+        } else if (ch == 'm' && turn_.count()) {  // no side stood out, but how strong it is still counts
+            float best = 0;
+            for (int i = 0; i < Turn::kWays; ++i)
+                if (turn_.taken[i]) best = std::max(best, turn_.level[i]);
+            bearings_.add({set_.freq, where_, 0, 0, unix_now(), best});
             map_sources();
             map_page_ = MapPage::Source, map_km_ = 0;
         }
@@ -674,7 +685,7 @@ void Ui::draw_turn(Canvas& c) {
     }
     c.text(font_head, 150, 28, "No clear side", kText);
     c.paragraph(font_small, 150, 56, 164, 13, 6, turn_.count() < 5 ? "Too few directions had a signal. Try when somebody talks for longer." : "It is about as strong all round. Walls and cars send it back from everywhere. Try in the open, or closer.", kDim);
-    hints(c, "S Again|Esc Back");
+    hints(c, turn_.count() ? "M Keep only the strength|S Again|Esc Back" : "S Again|Esc Back");
 }
 
 void Ui::draw_source(Canvas& c) {
@@ -694,7 +705,9 @@ void Ui::draw_source(Canvas& c) {
             const float hot = high > low ? static_cast<float>((b.level - low) / (high - low)) : 0.5f;
             c.disc(x, y, 7 + 5 * hot, heat(set_.palette, 0.35f + 0.6f * hot), 90);
             c.disc(x, y, 4, heat(set_.palette, 0.35f + 0.6f * hot));
-            label(c, static_cast<int>(x) + 7, static_cast<int>(y) - 6, fmt("%.0f", b.level), kText);
+            // Taken close together, only the loudest gets its number.
+            if (std::none_of(all.begin(), all.end(), [&](const Bearing& o) { return &o != &b && o.give <= 0 && std::hypot(v.x(o.from) - x, v.y(o.from) - y) < 14 && (o.level > b.level || (o.level == b.level && &o < &b)); }))
+                label(c, static_cast<int>(x) + 7, static_cast<int>(y) - 6, fmt("%.0f", b.level), kText);
             continue;
         }
         const double reach = f.ok ? km_between(b.from, f.at) + f.major * 1.6 : v.km * 0.45;
@@ -723,7 +736,7 @@ void Ui::draw_source(Canvas& c) {
     c.rect(0, 0, Canvas::W, 20, kInk, 215);
     int x = pill(c, 6, 5, "FIND", kRose, kInk) + 8;
     x = c.text(font_dial, x, 3, mhz(set_.freq), kAmber) + 8;
-    c.text(font_small, x, 5, std::to_string(ways) + (ways == 1 ? " direction, " : " directions, ") + std::to_string(all.size() - static_cast<size_t>(ways)) + " strengths", kDim);
+    c.text(font_small, x, 5, std::to_string(ways) + (ways == 1 ? " direction, " : " directions, ") + std::to_string(all.size() - static_cast<size_t>(ways)) + (all.size() - static_cast<size_t>(ways) == 1 ? " strength" : " strengths"), kDim);
     panel(c, 218, 25, 97, 125);
     Town t;
     if (f.ok) {

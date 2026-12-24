@@ -8,7 +8,7 @@
   stays as it was.
 - Set your place by street: P on the map, then T, and type the first letters of the street. Add the
   town if several have one. The map names the street under the cross as you move it.
-- Finding a source goes down to the street. Besides directions, M on the Find page measures how
+- Finding a source goes down to the street. Besides directions, M on the map measures how
   strong the signal is where you stand. The app puts directions and strengths together, marks the
   likely area and names the street once the area is small enough.
 - Messages no longer pop up over the screen. The latest DMR data message shows on the DMR screen

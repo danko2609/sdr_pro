@@ -340,7 +340,7 @@ void MapData::draw(Canvas& c, const MapView& v, const Streets* streets) const {
     paths(c, v, kBorders, 0x4A5788, 1.2f, 255);
 
     if (detailed) streets->draw_names(c, v);
-    if (detailed && v.km < 2.5) return;
+    if (detailed && v.km < 5) return;
 
     // Names, the largest towns first, wherever there is still room.
     struct Box {
