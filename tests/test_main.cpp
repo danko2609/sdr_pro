@@ -1902,10 +1902,10 @@ static void test_finding() {
 
 // The jumps that made a real receiver deaf need a stop on the way; the everyday ones don't.
 static void test_tuner_stop() {
-    check(fc0012::needs_stop(942.6e6, 173.371e6) && fc0012::needs_stop(942.6e6, 144.8e6), "phone masts to DMR and APRS: a stop on the way");
-    check(fc0012::needs_stop(947e6, 925e6) && fc0012::needs_stop(947e6, 926.5e6), "and to the lower end of the phone band");
-    check(fc0012::needs_stop(0, 173.371e6), "the first tuning, after an unknown one: a stop");
-    check(!fc0012::needs_stop(936.1e6, 937.9e6) && !fc0012::needs_stop(438.8e6, 173.371e6) && !fc0012::needs_stop(173.371e6, 942.6e6), "no stop along the masts or between other bands");
+    CHECK(fc0012::needs_stop(942.6e6, 173.371e6) && fc0012::needs_stop(942.6e6, 144.8e6), "phone masts to DMR and APRS: a stop on the way");
+    CHECK(fc0012::needs_stop(947e6, 925e6) && fc0012::needs_stop(947e6, 926.5e6), "and to the lower end of the phone band");
+    CHECK(fc0012::needs_stop(0, 173.371e6), "the first tuning, after an unknown one: a stop");
+    CHECK(!fc0012::needs_stop(936.1e6, 937.9e6) && !fc0012::needs_stop(438.8e6, 173.371e6) && !fc0012::needs_stop(173.371e6, 942.6e6), "no stop along the masts or between other bands");
 }
 
 int main(int argc, char** argv) {
