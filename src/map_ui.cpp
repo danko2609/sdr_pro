@@ -296,6 +296,11 @@ void Ui::draw_marks(Canvas& c, const MapView& v, const std::vector<const Station
         }
     }
     const int edge = v.cx < 160 ? 220 : Canvas::W;
+    for (const Station* s : list)  // no name covers a mark
+        if (s->placed && std::fabs(v.x(s->at)) < 400 && std::fabs(v.y(s->at)) < 400) {
+            const int x = static_cast<int>(v.x(s->at)), y = static_cast<int>(v.y(s->at)), r = s->home ? 7 : 5;
+            taken.push_back({x - r, y - r, x + r, y + r});
+        }
     for (size_t i = 0; i < list.size(); ++i) {
         const Station& s = *list[i];
         if (!s.placed) continue;
@@ -406,7 +411,7 @@ void Ui::draw_map(Canvas& c) {
     const bool homes = std::any_of(list.begin(), list.end(), [](const Station* s) { return s->placed && s->home; });
     if (std::any_of(list.begin(), list.end(), [](const Station* s) { return s->placed && !s->home && s->kind != "Source"; })) c.disc(232, 134, 2.6f, kDim), c.text(font_tiny, 238, 128, "sent its place", kDim);
     if (homes) c.ring(232, 144, 2.6f, 1.2f, kDim), c.text(font_tiny, 238, 138, "its home town", kDim);
-    if (!homes && std::any_of(list.begin(), list.end(), [](const Station* s) { return !s->placed; })) c.text(font_tiny, 230, 138, "?", kDim), c.text(font_tiny, 238, 138, "place not known", kDim);
+    if (!homes && std::any_of(list.begin(), list.end(), [](const Station* s) { return !s->placed; })) c.text(font_tiny, 230, 138, "?", kDim), c.text(font_tiny, 238, 138, "no place sent", kDim);
     hints(c, std::string(I_UP I_DOWN " Pick|") + (pick ? I_ENTER " Open|" : "") + "W~E Zoom|" + (map_all_ ? "A Only here" : "A Everybody") + "|P Me|S Find");
 }
 

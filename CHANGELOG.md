@@ -36,6 +36,8 @@
   cause is in the system's driver for the FC0012 tuner, and the app now steers around it.
 - If the receiver does stop hearing, the app says that it has to be unplugged for 10 seconds,
   instead of listing dozens of FM stations that are not there.
+- The tuning correction measures each phone mast twice and only believes results that agree. It
+  tries more masts, skips those too strong for the receiver, and remembers one that worked.
 - Smoother drawing: rounded shapes and lines without jagged edges, and larger names.
 
 ## 0.6.0

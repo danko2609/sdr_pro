@@ -189,7 +189,7 @@ void Ui::draw_pair(Canvas& c) {
         c.round_rect(6, y, 308, 52, 7, kPanel);
         c.text(font_small, 14, y + 3, mobile < 0 ? plain[i] : mobile == i ? "Vehicles and hand radios" : "Base station", ink);
         c.text(font_head, 14, y + 15, mhz(i ? set_.watch : set_.freq), looking ? kDim : s.open ? kAmber : kText);
-        std::string say = s.open ? "Talking now" : !s.to ? "Not heard yet" : (i ? "Answered " : "Last heard ") + (now - s.to < 1500 ? "just now" : ago((now - s.to) / 1000));
+        std::string say = s.open ? now - s.from > 45000 ? "On without a pause, maybe not a voice" : "Talking now" : !s.to ? "Not heard yet" : (i ? "Answered " : "Last heard ") + (now - s.to < 1500 ? "just now" : ago((now - s.to) / 1000));
         if (looking && !s.open && !finder_.candidates().empty()) say = "Trying: " + finder_.candidates()[finder_.at()].why;
         c.text(font_small, 14, y + 38, Canvas::fit(font_small, say, 200), s.open ? kText : kDim);
         if (s.to) c.text_right(font_small, 306, y + 38, how_strong(s.snr), kDim);

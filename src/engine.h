@@ -228,7 +228,7 @@ private:
     void scan_step();
     void seek_step();
     void calibrate_now();
-    bool measure_fcch(double freq, float ppm, float& offset, int& bursts);
+    bool measure_fcch(double freq, double centre, float ppm, float& offset, int& bursts);
     void hunt_tone(std::vector<float>& l, std::vector<float>& r, float snr);
     double beep_phase_{0}, beep_clock_{0};
     DeafCheck deaf_;

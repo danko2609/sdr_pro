@@ -1123,9 +1123,10 @@ void Engine::seek_step() {
 // ---------------------------------------------------------------- frequency correction
 
 // Listens to one GSM channel for half a second and measures where its correction bursts land.
-bool Engine::measure_fcch(double freq, float ppm, float& offset, int& bursts) {
-    // Off to one side, so the receiver's own spike in the middle stays clear of it.
-    const double c = freq - 400e3;
+// c is off to one side of it, so the receiver's own spike in the middle stays clear of the channel.
+bool Engine::measure_fcch(double freq, double c, float ppm, float& offset, int& bursts) {
+    offset = 0;
+    bursts = 0;
     if (!retune(c, ppm)) return false;
     Mixer mix;
     mix.set(-(freq - c) / kRate);
@@ -1133,15 +1134,25 @@ bool Engine::measure_fcch(double freq, float ppm, float& offset, int& bursts) {
     down.init(lowpass(129, 120e3f / static_cast<float>(kRate)), static_cast<int>(kRate / gsm::kRate));
     std::vector<cf> all, part;
     all.reserve(static_cast<size_t>(gsm::kRate * 0.7));
-    int quiet = 0;
+    int quiet = 0, heard_blocks = 0, clipped = 0;
+    bool looked = false;
     while (all.size() < static_cast<size_t>(gsm::kRate * 0.6) && !quit_) {
         if (!next_block(block_)) {
             if (!src_ || ++quiet > 6) return src_ != nullptr;
             continue;
         }
+        // Where the masts are too strong for the receiver, what it measures is off by several ppm.
+        ++heard_blocks;
+        clipped += clipping_;
+        if (heard_blocks == 8 && clipped > 4) return true;
         mix.run(block_.data(), block_.size());
         down.run(block_.data(), block_.size(), part);
         all.insert(all.end(), part.begin(), part.end());
+        // A mast's main channel has sent five or six by now. Most channels have none: don't wait.
+        if (!looked && all.size() > static_cast<size_t>(gsm::kRate * 0.26)) {
+            looked = true;
+            if (gsm::fcch_offsets(all, 60000.f).size() < 2) return true;
+        }
     }
     std::vector<double> at;
     const std::vector<float> heard = gsm::fcch_offsets(all, 60000.f, &at);
@@ -1168,11 +1179,19 @@ void Engine::calibrate_now() {
     float offset = 0;
     int bursts = 0;
     bool alive = true;
+    // Each mast is measured twice, tuned below it and above it: the tuner itself is off by a few
+    // ppm from one setting to the next. Only two results that agree count.
     auto attempt = [&](double f) {
-        float o = 0;
-        int b = 0;
-        if (!measure_fcch(f, ppm, o, b)) return alive = false;
-        if (b > bursts) bursts = b, offset = o, from = f;
+        float o[2]{};
+        int b[2]{};
+        for (int i = 0; i < 2; ++i) {
+            const double c = f + (i ? 400e3 : -400e3);
+            if (c > Source::kMax) return true;
+            if (!measure_fcch(f, c, ppm, o[i], b[i])) return alive = false;
+            if (!b[i]) return true;
+        }
+        if (std::fabs(o[0] - o[1]) > 5e-6f * static_cast<float>(f)) return true;
+        bursts = b[0] + b[1], offset = (o[0] + o[1]) / 2, from = f;
         return true;
     };
     if (hint > 0) attempt(hint);
@@ -1193,12 +1212,12 @@ void Engine::calibrate_now() {
             }
         }
         std::sort(found.begin(), found.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
-        // Only a mast's main channel sends the bursts, so try the strongest few.
+        // Only a mast's main channel sends the bursts, and it is often not the strongest.
         // Channels that had none are skipped next time, until every one has had its turn.
         auto dud = [&](double f) { return std::fabs(f - hint) < 1e3 || std::any_of(duds_.begin(), duds_.end(), [&](double d) { return std::fabs(d - f) < 1e3; }); };
         if (std::all_of(found.begin(), found.end(), [&](const auto& x) { return dud(x.first); })) duds_.clear();
         int tried = 0;
-        for (size_t i = 0; i < found.size() && tried < 5 && alive && !bursts && !quit_; ++i) {
+        for (size_t i = 0; i < found.size() && tried < 12 && alive && !bursts && !quit_; ++i) {
             if (dud(found[i].first)) continue;
             ++tried;
             if (attempt(found[i].first) && !bursts) duds_.push_back(found[i].first);
@@ -1212,9 +1231,8 @@ void Engine::calibrate_now() {
     centre_ = 0;  // whatever comes next tunes back where it belongs
     if (bursts) {
         // The tone came in `offset` Hz off, which is the receiver's own error at that frequency.
-        const double tuned = from - 400e3;
         r.ok = true;
-        r.ppm = std::clamp(static_cast<float>(ppm - offset / tuned * 1e6), -200.f, 200.f);
+        r.ppm = std::clamp(static_cast<float>(ppm - offset / from * 1e6), -200.f, 200.f);
         r.change = r.ppm - ppm;
         r.freq = from;
         r.bursts = bursts;
