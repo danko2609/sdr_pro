@@ -14,6 +14,7 @@
 #include "listen.h"
 #include "morse.h"
 #include "msglog.h"
+#include "pairs.h"
 #include "platform.h"
 #include "store.h"
 
@@ -29,6 +30,10 @@ public:
     void finish();  // saves everything
 
 private:
+    Engine& eng_;
+    Store& store_;
+    ClipLog& log_;
+    Settings& set_;
     enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn };
     enum class Entry { None, Frequency, Name, Pair };
     enum class Sort { Strength, Frequency, New, Activity, Count };
@@ -209,12 +214,21 @@ private:
     float last_symbols_{0};
     void draw_dual(Canvas& c);
     void pane(Canvas& c, int y, int h, double freq, Mode m, const std::vector<float>& data, bool focus, bool open, bool live);
-    struct PairGuess {
-        double freq;
-        std::string why;
-        int score;
-    };
+    using PairGuess = PairFinder::Candidate;
     std::vector<PairGuess> pair_guesses(double hz) const;
+    enum class PairCard { None, Notice, Repeater, Input };  // in pair_ui.cpp
+    PairCard pair_card();
+    bool key_pair_card(const KeyPress& k);  // true when the card took it
+    void draw_pair_card(Canvas& c, PairCard card);
+    void draw_pair(Canvas& c);
+    void pair_tick(long now);
+    void dual_on(int chosen);
+    void dual_off();
+    PairFinder finder_;
+    KnownPairs known_;
+    double pair_asked_{0};           // dual watch was asked for on a repeater, so it is explained first
+    double pair_heard_{0};           // the second frequency when the receiver was last looked at
+    std::vector<long> pair_closed_;  // kHz where the notice was sent away
     void dual_toggle();
     void next_pair();
     int pair_at_{0};  // which guess is in use, for G
@@ -241,10 +255,6 @@ private:
     std::string option_value(int row) const;
     void stop_identify();
 
-    Engine& eng_;
-    Store& store_;
-    ClipLog& log_;
-    Settings& set_;
     Snapshot snap_;
     View view_{View::Explore};
     bool quit_{false}, dirty_{true}, mute_{false};

@@ -233,6 +233,9 @@ public:
         acars_station(st_.back(), std::string("2.SP-LWA\x15H12\x02M01ALO0281#DFB REQUEST WEATHER EPWA") + "\x03");
         st_.push_back({438.8e6, Sig::Dmr, 0.05f, ""});
         st_.push_back({164.2875e6, Sig::Dmr, 0.04f, "secret"});
+        // Half a conversation on each: a base and its vehicles, without a repeater.
+        st_.push_back({168.5e6, Sig::Nfm, 0.04f, "base"});
+        st_.push_back({163.9e6, Sig::Nfm, 0.03f, "car"});
         st_.push_back({145.6e6, Sig::Nfm, 0.03f, ""});
         st_.push_back({145.8e6, Sig::Sstv, 0.03f, ""});
         sstv_ = sstv_tones();
@@ -308,7 +311,12 @@ private:
                     dev = 75000 * (0.45 * tone + 0.15 * side * std::sin(2 * w * p) + 0.09 * std::sin(w * p) + 0.05 * data * std::sin(3 * w * p));
                     break;
                 }
-                case Sig::Nfm: dev = 1800 * std::sin(w * 700 * t) * (0.5 + 0.5 * std::sin(w * 2 * t)) + 500 * std::sin(w * 88.5 * t); break;
+                case Sig::Nfm:
+                    if (*s.name) {  // they take turns, 9 seconds a round
+                        const double at = std::fmod(t, 9);
+                        if (*s.name == 'b' ? at > 4 : at < 4.6 || at > 8.2) continue;
+                    }
+                    dev = 1800 * std::sin(w * 700 * t) * (0.5 + 0.5 * std::sin(w * 2 * t)) + 500 * std::sin(w * 88.5 * t); break;
                 case Sig::Am: amp *= static_cast<float>(1 + 0.6 * std::sin(w * 800 * t) * (0.5 + 0.5 * std::sin(w * 3 * t))); break;
                 case Sig::Fob: if (std::fmod(t, 0.5) > 0.12 || std::fmod(t, 0.001) > 0.0005) continue; break;
                 case Sig::Carrier: break;

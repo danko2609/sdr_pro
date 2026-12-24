@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <random>
+#include <set>
 #include <string>
 #include <sys/stat.h>
 #include <thread>
@@ -24,7 +25,12 @@
 #include "meteor.h"
 #include "meteor/shim.h"
 #include "engine.h"
+#include "gfx.h"
+#include "lessons.h"
 #include "listen.h"
+#include "morse.h"
+#include "pairs.h"
+#include "ui_kit.h"
 #include "msglog.h"
 #include "store.h"
 #include "radio_ids.h"
@@ -1675,9 +1681,140 @@ static void test_dmr_screen() {
     (void)!std::system(("rm -rf " + dir).c_str());
 }
 
-int main(int, char** argv) {
+// Every lesson has to fit the small screen, draw something that moves, and ask a fair question.
+static void test_lessons() {
+    std::set<std::string> ids;
+    int n = 0, long_text = 0, still = 0, empty = 0, bad_question = 0;
+    for (const Chapter& ch : chapters())
+        for (const Lesson& l : ch.lessons) {
+            ++n, ids.insert(l.id);
+            for (const Step& s : l.steps) {
+                Canvas a, b, blank;
+                a.clear(kInk), b.clear(kInk), blank.clear(kInk);
+                if (a.paragraph(font_body, 8, 97, 306, 14, 9, s.text, kText) > 97 + 42) ++long_text, std::printf("     too long: %s\n", s.text);
+                a.clear(kInk);
+                draw_scene(a, s.scene, s.variant, 2.7f);
+                empty += a.px == blank.px;
+                bool moves = false;
+                for (float at : {0.4f, 1.1f, 3.6f, 5.2f}) b.clear(kInk), draw_scene(b, s.scene, s.variant, at), moves |= a.px != b.px;
+                if (!moves) ++still, std::printf("     never moves: %s\n", l.id);
+            }
+            const std::string x = l.answers[0], y = l.answers[1], z = l.answers[2];
+            if (l.right < 0 || l.right > 2 || x == y || y == z || x == z || !*l.why || !*l.question || l.steps.empty()) ++bad_question, std::printf("     question: %s\n", l.id);
+            for (const char* w : l.answers) if (Canvas::width(font_body, w) > 250) ++bad_question, std::printf("     too wide: %s\n", w);
+        }
+    CHECK(n >= 50 && ids.size() == static_cast<size_t>(n), "%d lessons, each with a name of its own", n);
+    CHECK(!long_text && !empty && !still, "every step fits three lines and has a moving picture");
+    CHECK(!bad_question, "every lesson ends with a question that has one right answer of three");
+    const auto cc = look_up("color code"), tg = look_up("talkgroup");
+    auto id_of = [](const std::vector<LessonAt>& v) { return v.empty() ? std::string() : std::string(chapters()[static_cast<size_t>(v[0].chapter)].lessons[static_cast<size_t>(v[0].lesson)].id); };
+    CHECK(id_of(cc) == id_of(look_up("colour code")) && !cc.empty() && !tg.empty() && id_of(tg) != id_of(cc), "colour code and talkgroup are found by name (%s, %s)", id_of(cc).c_str(), id_of(tg).c_str());
+    CHECK(lesson_by_id("pairs").chapter == kTwoWay && lesson_by_id("repeaters").chapter >= 0, "the cards about two frequencies have their lessons");
+    int silent = 0;
+    for (int i = 1; i <= static_cast<int>(Sample::Morse); ++i) {
+        int top = 0;
+        for (int16_t v : sample_sound(static_cast<Sample>(i))) top = std::max(top, std::abs(static_cast<int>(v)));
+        silent += top < 3000;
+    }
+    CHECK(!silent, "every example sound can be heard");
+    const std::string path = "/tmp/sdr_pro_learned_" + std::to_string(getpid());
+    { Progress p(path); p.finish(chapters()[0].lessons[0].id); }
+    Progress p(path);
+    CHECK(p.done_in(0) == 1 && p.next_in(0) == 1, "what was learned is remembered");
+    std::remove(path.c_str());
+}
+
+static void test_morse() {
+    using namespace morse;
+    CHECK(std::string(code('Q')) == "--.-" && letter("...--") == '3' && !letter("........") && spoken("-.-") == "dah dit dah", "the code is right");
+    bool all = true;
+    for (int i = 0; i < kLetters; ++i) all &= code(kOrder[i]) && letter(code(kOrder[i])) == kOrder[i];
+    CHECK(all, "all %d signs taught have a code that reads back", kLetters);
+    // PARIS and the pause after it are 50 dits long, which is what words a minute means.
+    CHECK(std::fabs(length("PARIS PARIS", {20, 20}) - length("PARIS", {20, 20}) - 3.f) < 0.02f, "20 words a minute is 3 seconds a word");
+    CHECK(std::fabs(length("PARIS PARIS", {20, 8}) - length("PARIS", {20, 8}) - 7.5f) < 0.05f, "slowed to 8, only the pauses grow (%.2f s)", static_cast<double>(length("PARIS PARIS", {20, 8}) - length("PARIS", {20, 8})));
+    const auto snd = sound("E", {20, 20});
+    CHECK(!snd.empty() && std::abs(static_cast<int>(snd[0])) < 500, "a tone starts softly, without a click");
+
+    const std::string path = "/tmp/sdr_pro_morse_" + std::to_string(getpid());
+    {
+        Course c(path);
+        const int before = c.known();
+        bool grew = false;
+        for (int i = 0; i < Course::kWindow && !grew; ++i) { const char ch = c.next(); grew = c.answer(ch, ch); }
+        CHECK(grew && c.known() == before + 1, "a run of right answers brings in one new letter");
+        for (int i = 0; i < 40; ++i) { const char ch = c.next(); c.answer(ch, ch == 'K' ? 'M' : 'K'); }
+        CHECK(c.known() == before + 1 && c.share() < 0.1f, "wrong ones do not");
+        c.save();
+    }
+    CHECK(Course(path).known() == 3, "the course is remembered");
+    std::remove(path.c_str());
+
+    // Sent by hand, a little unevenly.
+    Fist f(12);
+    std::string got;
+    long at = 1000;
+    int n = 0;
+    for (const char ch : std::string("SDR")) {
+        for (const char* e = code(ch); *e; ++e) {
+            const long len = (*e == '-' ? 300 : 100) + (++n % 3 - 1) * 14;
+            f.down(at), f.up(at + len), at += len + 95;
+            if (const char x = f.take(at)) got += x;
+        }
+        for (int i = 0; i < 12; ++i) if (const char x = f.take(at += 50)) got += x;
+    }
+    CHECK(got == "SDR", "hand-sent letters are read (%s)", got.c_str());
+}
+
+static void test_pair_finder() {
+    // The base talks 4 of every 9 seconds, the vehicles answer between; the right partner is third.
+    PairFinder f;
+    f.start(168.5e6, {{168.5125e6, 40, "next door", 0, 0, false}, {158.5e6, 30, "10 down", 0, 0, false}, {163.9e6, 25, "4.6 down", 0, 0, false}}, false);
+    long done = 0;
+    for (long t = 1000; t < 180000 && !done; t += 50) {
+        const double at = static_cast<double>(t % 9000) / 1000;
+        const bool base = at < 4, car = at > 4.6 && at < 8.2;
+        const bool on_b = !base && (t / 500) % 2;  // the receiver takes turns while the first is quiet
+        PairFinder::Look l;
+        l.a_known = !on_b, l.b_known = on_b, l.a_open = base, l.a_snr = 25, l.b_snr = 18;
+        l.b_open = car && std::fabs(f.partner() - 163.9e6) < 1;
+        f.step(t, l);
+        if (f.state() == PairFinder::State::Confirmed) done = t;
+    }
+    CHECK(done && std::fabs(f.partner() - 163.9e6) < 1, "the frequency that answers is found among others (%ld s)", done / 1000);
+    f.start(145e6, {}, true), f.fix(145.6e6);
+    for (long t = 1000; t < 20000; t += 50) f.step(t, {true, t % 6000 < 4000, true, t % 6000 < 4000, 20, 20});
+    CHECK(f.state() == PairFinder::State::Same, "two that carry the same at once are no pair");
+
+    Overs one, two;
+    for (int i = 0; i < 6; ++i)
+        for (long t = 0; t < 9000; t += 100) one.feed(1000 + i * 9000 + t, 0, t < 4000, 0, 24);
+    for (int i = 0; i < 12; ++i) {
+        for (long t = 0; t < 3000; t += 100) two.feed(1000 + i * 4500 + t, 0, true, 0, i % 2 ? 30.f : 14.f);
+        for (long t = 3000; t < 4500; t += 100) two.feed(1000 + i * 4500 + t, 0, false);
+    }
+    CHECK(one_sided(one, 60000), "the same voice again and again with pauses is half a conversation");
+    CHECK(!one_sided(two, 60000), "two people on one frequency are not taken for half a conversation");
+
+    const std::string path = "/tmp/sdr_pro_pairs_" + std::to_string(getpid());
+    { KnownPairs k(path); k.add(168.5e6, 163.9e6); }
+    KnownPairs k(path);
+    const auto sp = k.spacings(168.6e6);
+    CHECK(std::fabs(k.partner(163.9e6) - 168.5e6) < 1 && k.partner(150e6) == 0 && sp.size() == 1 && std::fabs(sp[0] + 4.6e6) < 1, "a confirmed pair is remembered, and its spacing helps its neighbours");
+    std::remove(path.c_str());
+}
+
+int main(int argc, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
+    // Names after the program run only those checks, which is quicker while working on one thing.
+    static const std::pair<const char*, void (*)()> quick[] = {{"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}};
+    if (argc > 1) {
+        for (int i = 1; i < argc; ++i)
+            for (const auto& q : quick)
+                if (!std::strcmp(argv[i], q.first)) q.second();
+        return failures != 0;
+    }
     test_playback(argv[0]);
     test_dmr();
     test_dmr_voice();
@@ -1709,6 +1846,9 @@ int main(int, char** argv) {
     test_faces();
     test_clips();
     test_dmr_screen();
+    test_lessons();
+    test_morse();
+    test_pair_finder();
     check_identify(96.5e6, Mode::WFM, 100e3, Kind::BroadcastFm, "FM radio station");
     check_identify(118.1e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft or tower voice");
     check_identify(131.725e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft text (ACARS)");

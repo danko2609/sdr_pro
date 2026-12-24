@@ -134,7 +134,7 @@ const std::vector<Chapter>& chapters() {
                 {S::Slots, 1, "The radio puts each half back together. Slot 1 and slot 2 are like two separate channels, with different people on them."},
                 {S::Slots, 2, "That is why the DMR screen has two lanes. When both are busy, SDR Pro plays one, and the lane it plays is lit."}},
                 "How many calls fit on one DMR channel?", {"One", "Two", "Sixteen"}, 1, "Two time slots, so two calls at once.", Now::Slots},
-            {"colour", "Colour code", "color colour code cc", {
+            {"colour", "Colour code", "color code colour code cc", {
                 {S::Colour, 0, "A number from 0 to 15 in every burst. Two repeaters may share a frequency far apart, and the code tells their radios whose it is."},
                 {S::Colour, 1, "A radio set to code 1 stays silent when it hears code 7, even if that one is stronger. It is like a door number, not a lock."},
                 {S::Colour, 2, "SDR Pro needs no setting: it reads the code and shows it. If it changes on the same frequency, you are hearing another repeater."}},

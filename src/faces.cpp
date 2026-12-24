@@ -79,6 +79,7 @@ const Overs& Ui::overs() const {
 void Ui::listen_tick(long now) {
     if (listen_freq_ != set_.freq) {
         listen_freq_ = set_.freq;
+        pair_at_ = 0, pair_asked_ = 0;
         dmr_at_ = voice_at_ = 0;
         levels_.clear();
         level_top_ = 0.004f;
@@ -96,7 +97,8 @@ void Ui::listen_tick(long now) {
         }
         if (raw_) raw_ = false, apply();
     }
-    if (dual() || snap_.tuned != set_.freq) return;  // still about the last frequency
+    if (dual()) return pair_tick(now);
+    if (snap_.tuned != set_.freq) return;  // still about the last frequency
     const bool air = on_air();
     if (snap_.live.here || snap_.dmr_known) dmr_at_ = now;
     else if (dmr_at_ && air && now - dmr_at_ > 3000 && snap_.tag == Tag::Voice) dmr_at_ = 0;  // somebody talks in FM here now

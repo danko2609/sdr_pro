@@ -618,16 +618,18 @@ void spelling(Draw& d, int v) {
         d.c.text(font_small, 116, 74, std::string("next: ") + words[(i + 1) % 26], kDim);
         return;
     }
-    static const char call[] = "E7XYZ";
+    static const char* land[][2] = {{"E7", "Bosnia and Herzegovina"}, {"9A", "Croatia"}, {"S5", "Slovenia"}, {"YU", "Serbia"}, {"DL", "Germany"}};
+    const char* const* from = land[v == 2 ? static_cast<int>(d.t / 1.8f) % 5 : 0];
+    const std::string call = std::string(from[0]) + "XYZ";
     static const char* say[] = {"Echo", "Seven", "X-ray", "Yankee", "Zulu"};
     const int k = static_cast<int>(d.t / 0.9f) % 7;
     for (int i = 0; i < 5; ++i) {
         const bool on = v == 2 ? i < 2 : i == k;
         d.c.round_rect(14 + i * 60, 30, 52, 38, 7, on ? (v == 2 ? kMint : kAmber) : kPanel);
-        d.c.text_centre(font_hero, 40 + i * 60, 34, std::string(1, call[i]), on ? kInk : kText);
+        d.c.text_centre(font_hero, 40 + i * 60, 34, std::string(1, call[static_cast<size_t>(i)]), on ? kInk : kText);
         if (v == 1 && i <= k) d.label(static_cast<float>(40 + i * 60), 74, say[i], i == k ? kAmber : kDim, font_small);
     }
-    if (v == 2) d.label(70, 74, "the country", kMint, font_small), d.label(222, 74, "the person", kDim, font_small);
+    if (v == 2) d.c.text(font_small, 14, 74, from[1], kMint), d.label(222, 74, "the person", kDim, font_small);
 }
 
 void trunk(Draw& d, int v) {
@@ -1221,6 +1223,7 @@ void closed(Draw& d, int v) {
         d.c.text(font_small, x + 36, 40, n[i], kText);
         if (v == 0) d.voice(x + 36, 52, 68, 20, kRose, true, static_cast<float>(i));
         else d.c.text(font_tiny, x + 36, 58, "named only", kMint), d.c.text(font_tiny, x + 36, 69, "not opened", kDim);
+        if (v && static_cast<int>(d.t / 1.2f) % 3 == i) d.c.rect(x + 8, 83, 80, 2, kMint);
     }
 }
 

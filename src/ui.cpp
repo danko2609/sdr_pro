@@ -34,7 +34,7 @@ bool action_row(int row) { return row == 11 || row == 12; }
 
 }  // namespace
 
-Ui::Ui(Engine& e, Store& s, ClipLog& l) : eng_(e), store_(s), log_(l), set_(s.settings), progress_(s.dir() + "/learned.txt"), course_(s.dir() + "/morse.txt"), messages_(s.dir() + "/messages.tsv") {
+Ui::Ui(Engine& e, Store& s, ClipLog& l) : eng_(e), store_(s), log_(l), set_(s.settings), progress_(s.dir() + "/learned.txt"), course_(s.dir() + "/morse.txt"), known_(s.dir() + "/pairs.txt"), messages_(s.dir() + "/messages.tsv") {
     // Pick up the last sweep, so Discover opens with what was already found.
     if (!store_.scan.hits.empty()) {
         std::vector<ScanHit> hits;
@@ -83,8 +83,9 @@ void Ui::apply() {
     const float v = static_cast<float>(set_.volume) / 10;
     t.gain = v * v * 1.4f;
     t.mute = mute_;
-    // Going round the found channels, empty ones would be a string of chopped-up hiss.
-    t.squelch = monitor_ || scanner_ ? std::max(set_.squelch, 2) : set_.squelch;
+    // Going round the found channels, empty ones would be a string of chopped-up hiss. And with two
+    // frequencies the receiver has to know when one falls silent, to look at the other.
+    t.squelch = monitor_ || scanner_ || dual() ? std::max(set_.squelch, 2) : set_.squelch;
     t.ppm = set_.ppm;
     t.level = set_.level;
     t.clean = set_.clean;
@@ -166,10 +167,13 @@ std::vector<Ui::PairGuess> Ui::pair_guesses(double hz) const {
                 if (score > g.score) g.score = score, g.why = why;
                 return;
             }
-        out.push_back({f, why, score});
+        out.push_back({f, score, why, 0, 0, false});
     };
 
-    // What the band plan knows is the strongest clue there is.
+    // Best of all is a pair that was heard answering before, then the spacing its neighbours keep.
+    if (const double p = known_.partner(hz)) add(p, 200, "they answered each other before");
+    for (double off : known_.spacings(hz)) add(hz + off, 70, "the spacing of another pair near here");
+    // What the band plan knows is the strongest clue without having heard anything.
     if (const double plan = paired_freq(hz))
         add(plan, 60, "the pair, " + hertz(std::fabs(plan - hz)) + (plan > hz ? " up" : " down"));
 
@@ -218,24 +222,16 @@ std::vector<Ui::PairGuess> Ui::pair_guesses(double hz) const {
 }
 
 void Ui::dual_toggle() {
-    if (scanner_) scanner_stop();
-    if (dual()) {
-        set_.watch = 0;
-        watch_focus_ = 0;
-        toast("Dual watch off");
+    if (dual()) return dual_off();
+    pair_at_ = 0;
+    // A repeater sends both sides on the frequency that is heard already.
+    const bool repeats = snap_.live.here ? snap_.live.repeater : paired_freq(set_.freq) > 0 && band_at(set_.freq).down_hi > 0 && set_.freq >= band_at(set_.freq).down_lo && set_.freq <= band_at(set_.freq).down_hi && std::string(band_at(set_.freq).name).find("amateur") != std::string::npos;
+    if (repeats && !set_.waterfall) {
+        toast_until_ = 0;
+        pair_asked_ = set_.freq;
         return;
     }
-    const std::vector<PairGuess> guesses = pair_guesses(set_.freq);
-    pair_at_ = 0;
-    set_.watch_mode = set_.mode;
-    watch_focus_ = 1;
-    if (guesses.empty()) {
-        set_.watch = std::clamp(set_.freq + band_at(set_.freq).channel, Source::kMin, Source::kMax);
-        toast("Dual watch on. Tune this one, U moves between them.", 2800);
-    } else {
-        set_.watch = guesses[0].freq;
-        toast(mhz(set_.watch) + ": " + guesses[0].why, 2800);
-    }
+    dual_on(-1);
 }
 
 // G: the guess was wrong, so try the next most likely partner.
@@ -246,8 +242,9 @@ void Ui::next_pair() {
         return;
     }
     pair_at_ = (pair_at_ + 1) % static_cast<int>(guesses.size());
-    set_.watch = guesses[pair_at_].freq;
+    set_.watch = guesses[static_cast<size_t>(pair_at_)].freq;
     set_.watch_mode = set_.mode;
+    finder_.fix(set_.watch);
     toast(mhz(set_.watch) + ": " + guesses[pair_at_].why, 2800);
     apply();
 }
@@ -545,6 +542,10 @@ void Ui::key(const KeyPress& k) {
         return;
     }
     if (view_ == View::Learn) return key_learn(k);
+    if (view_ == View::Explore) {
+        if (key_pair_card(k)) return;
+        if (dual() && k.key == Key::Esc) return esc_home_ = false, dual_off();
+    }
     const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
     const bool back = k.key == Key::Esc || k.key == Key::Backspace;
     if (view_ == View::About && back) return go(View::Bands);
@@ -1220,9 +1221,12 @@ void Ui::draw_dual(Canvas& c) {
 }
 
 void Ui::draw_explore(Canvas& c) {
-    if (dual()) draw_dual(c);
+    if (dual() && set_.waterfall) draw_dual(c);
+    else if (dual()) draw_pair(c);
     else if (set_.waterfall) draw_waterfall(c);
     else draw_face(c);
+    const PairCard card = pair_card();
+    if (card != PairCard::None && !snap_.seeking) draw_pair_card(c, card);
     if (snap_.seeking) {
         c.round_rect(80, 60, 160, 36, 9, kPanel);
         c.text_centre(font_body, 160, 63, "Seeking", kText);
