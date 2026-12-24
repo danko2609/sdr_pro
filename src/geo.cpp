@@ -348,11 +348,11 @@ void MapData::draw(Canvas& c, const MapView& v) const {
         const Place at{t[i].lat / 1e4, t[i].lon / 1e4};
         if (at.lat > tl.lat || at.lat < br.lat || at.lon < tl.lon || at.lon > br.lon) continue;
         const Town n = town(t[i]);
-        const int x = static_cast<int>(v.x(at)), y = static_cast<int>(v.y(at)), w = Canvas::width(font_tiny, n.name) + 6;
+        const int x = static_cast<int>(v.x(at)), y = static_cast<int>(v.y(at)), w = Canvas::width(font_tiny, n.name) + v.gap + 1;
         const Box b{x - 4, y - 7, x + w + 6, y + 8};
         if (b.x1 > Canvas::W || std::any_of(taken.begin(), taken.end(), [&](const Box& o) { return b.x0 < o.x1 + 14 && o.x0 < b.x1 + 14 && b.y0 < o.y1 + 9 && o.y0 < b.y1 + 9; })) continue;
         taken.push_back(b);
         c.disc(static_cast<float>(x), static_cast<float>(y), 1.6f, 0x6B769B);
-        c.text(font_tiny, x + 5, y - 6, n.name, 0x7E88AE);
+        c.text(font_tiny, x + v.gap, y - 6, n.name, 0x7E88AE);
     }
 }

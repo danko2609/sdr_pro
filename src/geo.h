@@ -36,6 +36,7 @@ struct MapView {
     Place middle{};
     double km{300};  // across the 320 pixels
     int cx{160}, cy{86};  // the pixel the middle is on
+    int gap{5};           // from a town to its name
     float x(const Place& p) const;
     float y(const Place& p) const;
     Place at(float x, float y) const;

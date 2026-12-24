@@ -135,7 +135,7 @@ void Ui::open_map() {
 MapView Ui::map_wanted() const {
     MapView v;
     if (map_page_ == MapPage::Where) {
-        v.middle = where_, v.km = where_km_;
+        v.middle = where_, v.km = where_km_, v.gap = 18;  // clear of the cross
         return v;
     }
     std::vector<Place> in;
@@ -326,12 +326,12 @@ void Ui::draw_map(Canvas& c) {
     const MapView want = map_wanted();
     const double far_off = std::hypot(want.x(map_shown_.middle) - static_cast<float>(want.cx), want.y(map_shown_.middle) - static_cast<float>(want.cy));
     const double ratio = want.km / map_shown_.km;
-    if (map_shown_.cx != want.cx || far_off > 0.5 || std::fabs(ratio - 1) > 0.005) {
+    if (map_shown_.cx != want.cx || map_shown_.gap != want.gap || far_off > 0.5 || std::fabs(ratio - 1) > 0.005) {
         const bool jump = far_off > 2500;
         const double k = jump || far_off < 1.5 ? 1 : 0.4;
         map_shown_.middle.lat += (want.middle.lat - map_shown_.middle.lat) * k, map_shown_.middle.lon += (want.middle.lon - map_shown_.middle.lon) * k;
         map_shown_.km *= std::fabs(ratio - 1) < 0.03 ? ratio : std::pow(ratio, k);
-        map_shown_.cx = want.cx;
+        map_shown_.cx = want.cx, map_shown_.gap = want.gap;
         map_moved_ = true;
     }
     if (map_moved_) map_.draw(map_base_, map_shown_), map_moved_ = false;
@@ -357,7 +357,7 @@ void Ui::draw_map(Canvas& c) {
         return ago(now - s.heard);
     };
     if (list.empty()) {
-        panel(c, 40, 96, 240, 52);
+        panel(c, 20, 96, 280, 52);
         c.text_centre(font_body, 160, 100, "Nobody on the map yet", kText);
         c.text_centre(font_small, 160, 117, has_home() ? "They appear when they talk or send a position." : "First tell the map where you are: press P.", kDim);
         c.text_centre(font_small, 160, 131, "Good places: 144.800, 131.725, a DMR repeater", kDim);
