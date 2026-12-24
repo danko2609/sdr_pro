@@ -708,6 +708,9 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
             if (c.emergency) text += ", emergency";
             out.push_back({static_cast<long>(std::time(nullptr)), freq_, "DMR", DmrDecoder::who(c.source, false), text});
         }
+        // Texts, positions and check-ins sent as data, once each has arrived whole.
+        for (DmrDecoder::Note note; dmr_.take_note(note);)
+            out.push_back({static_cast<long>(std::time(nullptr)), freq_, "DMR data", note.from, note.text});
         for (const auto& b : bursts_) {
             // Nothing of an encrypted call gets this far.
             if (b.fresh) voice_.restart();

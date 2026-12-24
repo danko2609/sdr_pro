@@ -733,7 +733,10 @@ void DmrDecoder::data(int i, const Symbols& sym) {
         bits[2 * k] = d >> 1;
         bits[2 * k + 1] = d & 1;
     }
-    if (type > 7 && type != 9) return end_voice(s);
+    if (type > 7 && type != 9) {
+        s.blocks = 0;
+        return end_voice(s);
+    }
     const bool read = bptc_196_96(bits, out);
     for (int k = 0; k < 12; ++k) b[k] = static_cast<uint8_t>(take_bits(out, 8 * k, 8));
     auto crc_ok = [&](int mask) { return read && (crc_ccitt(b, 10) ^ mask) == (b[10] << 8 | b[11]); };
@@ -756,16 +759,141 @@ void DmrDecoder::data(int i, const Symbols& sym) {
             if (rs_12_9(b)) link_control(s, b);
             if (type == 2) end_voice(s);
             return;
+        case 3:  // a control message: who is about to be called, and what for
+            if (crc_ok(0xA5A5) && (b[0] & 0x3F) == 0x3D) {  // preamble, sent ahead of a call
+                const uint32_t to = static_cast<uint32_t>(b[4] << 16 | b[5] << 8 | b[6]), from = static_cast<uint32_t>(b[7] << 16 | b[8] << 8 | b[9]);
+                data_text_ = std::string(b[2] & 0x80 ? "Data" : "A call") + " for " + (b[2] & 0x40 ? "group " + std::to_string(to) : who(to, false)) + " from " + who(from, false);
+                data_text_at_ = s.at;
+            }
+            break;
+        case 7:  // one block of a data message
+            if (read) data_block(s, b);
+            break;
         case 6:  // the start of a data message
             if (crc_ok(0xCCCC)) {
                 const uint32_t to = static_cast<uint32_t>(b[2] << 16 | b[3] << 8 | b[4]), from = static_cast<uint32_t>(b[5] << 16 | b[6] << 8 | b[7]);
                 data_text_ = "Data from " + who(from, false) + " to " + (b[0] & 0x80 ? "group " : "radio ") + std::to_string(to);
                 data_text_at_ = s.at;
+                data_header(s, b);
             }
             break;
         default: break;
     }
     end_voice(s);
+}
+
+// ---------------------------------------------------------------- data messages
+
+namespace {
+
+// Where a Motorola position report keeps the place: tag 0x51, then latitude and longitude as
+// fractions of a whole turn.
+bool find_place(const uint8_t* p, size_t n, double& lat, double& lon) {
+    for (size_t i = 0; i + 9 <= n; ++i) {
+        if (p[i] != 0x51) continue;
+        const auto word = [&](size_t k) { return static_cast<int32_t>(static_cast<uint32_t>(p[k]) << 24 | static_cast<uint32_t>(p[k + 1]) << 16 | static_cast<uint32_t>(p[k + 2]) << 8 | p[k + 3]); };
+        const double a = word(i + 1) * 180.0 / 4294967296.0, b = word(i + 5) * 360.0 / 4294967296.0;
+        if (std::fabs(a) > 90 || std::fabs(b) > 180 || (a == 0 && b == 0)) continue;
+        lat = a;
+        lon = b;
+        return true;
+    }
+    return false;
+}
+
+std::string readable(const uint8_t* p, size_t n) {
+    std::string out;
+    // Texts travel as 16-bit characters, most often with a zero byte beside each letter.
+    size_t zeros = 0;
+    for (size_t i = 0; i < n; ++i) zeros += p[i] == 0;
+    const size_t step = zeros > n / 3 ? 2 : 1;
+    for (size_t i = step == 2 ? 1 : 0; i < n; i += step)
+        if (p[i] >= 32 && p[i] < 127) out += static_cast<char>(p[i]);
+        else if (!out.empty() && out.back() != ' ') out += ' ';
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+}  // namespace
+
+// The header says who is sending to whom and how many blocks follow.
+void DmrDecoder::data_header(Slot& s, const uint8_t* b) {
+    const int kind = b[0] & 0x0F;
+    s.packet.clear();
+    s.blocks = 0;
+    if (kind != 2 && kind != 3) return;  // only whole messages sent in blocks
+    s.confirmed = kind == 3;
+    s.pad = b[1] & 0x0F;
+    s.blocks = b[8] & 0x7F;
+    s.to_group = (b[0] & 0x80) != 0;
+    s.to = static_cast<uint32_t>(b[2] << 16 | b[3] << 8 | b[4]);
+    s.from = static_cast<uint32_t>(b[5] << 16 | b[6] << 8 | b[7]);
+    if (s.blocks < 1 || s.blocks > 32) s.blocks = 0;
+}
+
+void DmrDecoder::data_block(Slot& s, const uint8_t* b) {
+    if (s.blocks <= 0) return;
+    // A message that asks to be acknowledged numbers each block and checks it; the rest is plain.
+    for (int i = s.confirmed ? 2 : 0; i < 12; ++i) s.packet.push_back(b[i]);
+    if (--s.blocks == 0) packet_done(s);
+}
+
+// The blocks are all here: say in plain words what was sent.
+void DmrDecoder::packet_done(Slot& s) {
+    std::vector<uint8_t> p;
+    p.swap(s.packet);
+    const size_t drop = static_cast<size_t>(s.pad) + 4;  // filler, then a check over the whole
+    if (p.size() <= drop) return;
+    p.resize(p.size() - drop);
+    Note n;
+    n.from = who(s.from, false);
+    // Radios wrap their messages in ordinary internet packets.
+    if (p.size() > 28 && (p[0] >> 4) == 4 && p[9] == 17) {
+        const size_t head = static_cast<size_t>(p[0] & 15) * 4;
+        if (head + 8 >= p.size()) return;
+        const int to_port = p[head + 2] << 8 | p[head + 3], from_port = p[head] << 8 | p[head + 1];
+        const uint8_t* body = p.data() + head + 8;
+        const size_t left = p.size() - head - 8;
+        const int port = to_port == 4001 || to_port == 4004 || to_port == 4005 || to_port == 4007 || to_port == 4008 ? to_port : from_port;
+        if (find_place(body, left, n.lat, n.lon)) {
+            n.place = true;
+            char t[80];
+            std::snprintf(t, sizeof t, "Position: %.5f %c, %.5f %c", std::fabs(n.lat), n.lat < 0 ? 'S' : 'N', std::fabs(n.lon), n.lon < 0 ? 'W' : 'E');
+            n.text = t;
+        } else if (port == 4007 || port == 4008) {
+            const std::string words = readable(body, left);
+            size_t letters = 0;
+            for (char c : words) letters += (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == ' ';
+            n.text = words.size() >= 2 && letters * 4 >= words.size() * 3 ? "Text: " + words : "A text message";
+        } else if (port == 4005) {
+            n.text = "Checking in with the system";
+        } else if (port == 4001 || port == 4004) {
+            n.text = "Asked where it is: no position yet";
+        } else {
+            n.text = "A data message";
+        }
+
+    } else {
+        const std::string words = readable(p.data(), p.size());
+        // Only call it a text when it reads like one: mostly letters, few odd marks.
+        size_t letters = 0;
+        for (char c : words) letters += (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == ' ';
+        n.text = words.size() >= 4 && letters * 4 >= words.size() * 3 ? "Text: " + words : "A data message";
+    }
+    if (!s.to_group) n.text += " (to radio " + std::to_string(s.to) + ")";
+    else n.text += " (to group " + std::to_string(s.to) + ")";
+    notes_.push_back(n);
+    if (notes_.size() > 8) notes_.erase(notes_.begin());
+    last_note_ = n.text + ", from " + n.from;
+    data_text_ = last_note_;
+    data_text_at_ = now();
+}
+
+bool DmrDecoder::take_note(Note& out) {
+    if (notes_.empty()) return false;
+    out = notes_.front();
+    notes_.erase(notes_.begin());
+    return true;
 }
 
 void DmrDecoder::start_voice(Slot& s) {
@@ -904,6 +1032,9 @@ std::vector<DmrDecoder::Fact> DmrDecoder::lesson(const DmrKnown& before) const {
         out.push_back({"Right now: idle, nobody talking", "The transmitter is on and sends filler to keep radios in step. That is why the signal looks strong while you hear nothing."});
 
     out.push_back({"What DMR is", "Digital Mobile Radio, a standard for two-way radios: taxis, security, factories, amateurs. On an ordinary FM radio it is only a harsh buzz."});
+
+    if (!last_note_.empty())
+        out.push_back({"The last message sent here", last_note_ + ". Radios send short messages, check-ins and positions as data, between the calls. SDR Pro reads the ones that are sent openly and shows them in Messages."});
 
     if (colour_ >= 0)
         out.push_back({"Colour code " + std::to_string(colour_), "Not a real colour: a number from 0 to 15 that marks a radio system. Radios ignore signals with another code, so systems nearby don't disturb each other. It is not encryption."});

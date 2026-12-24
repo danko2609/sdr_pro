@@ -35,6 +35,10 @@
 - DMR explained: press Enter on a DMR signal, then I. Colour code, time slots, talkgroups, who is
   talking, and why a strong signal can be silent, each in plain words.
 - A DMR channel you know stays silent between calls instead of hissing or buzzing.
+- The data DMR radios send between calls is now read, when it is sent openly: short texts,
+  check-ins, and position reports with the place they give. Each one goes into Messages with the
+  radio that sent it, and the latest appears on the Identify screen. That is often all a busy
+  channel carries, so a frequency that never speaks now shows what it is doing.
 - Fixed: correcting from a phone mast could be fooled by interference and pull every frequency a
   few kHz off, which silenced DMR.
 - Voice cleaner. Hiss, clicks and steady whistles are taken out of narrow FM, AM and SSB voices,

@@ -97,6 +97,15 @@ public:
     static std::string who(uint32_t radio, bool full);  // callsign and name, or the number
 
     // What is known from before: the colour code lets speech be trusted from its first burst.
+    // A data message that arrived whole, already in plain words: a position, a text, a check-in.
+    // Nothing from an encrypted call ever appears here.
+    struct Note {
+        std::string from, text;
+        double lat{0}, lon{0};
+        bool place{false};
+    };
+    bool take_note(Note& out);
+
     void expect(const DmrKnown& k);
     void learned(DmrKnown& k) const;
     bool take_offset(float& hz);  // how far off the middle the last bursts were, once there are enough
@@ -122,6 +131,13 @@ private:
         bool sure{false};      // it is known whether this call is encrypted
         int channel{-1};       // 0 or 1: the time slot number, from the repeater's own signalling
         std::vector<VoiceBurst> held;
+        // A data message is sent as a header and then blocks of twelve bytes, gathered here.
+        std::vector<uint8_t> packet;
+        int blocks{0};         // still to come
+        int pad{0};            // filler bytes at the end
+        bool confirmed{false}; // each block carries its own number and check
+        uint32_t from{0}, to{0};
+        bool to_group{false};
     };
     struct Symbols {
         float v[144];  // from 66 before the middle 24 to 78 after them, normalised
@@ -133,6 +149,9 @@ private:
     void on_sync(long at, bool voice, float m, float u);
     void on_turn(int slot);
     void data(int slot, const Symbols& s);
+    void data_header(Slot& s, const uint8_t* b12);
+    void data_block(Slot& s, const uint8_t* b12);
+    void packet_done(Slot& s);
     int embedded(const Symbols& s, int& colour, int& lcss, bool& privacy, uint8_t* bits32) const;
     void embedded_lc(Slot& s, int lcss, const uint8_t* bits32);
     void link_control(Slot& s, const uint8_t* bytes9);
@@ -162,6 +181,7 @@ private:
     int off_n_{0};
     long voice_n_{0}, data_n_{0}, idle_n_{0}, clear_n_{0}, coded_n_{0};
     std::string alias_;
-    std::string data_text_;
+    std::vector<Note> notes_;
+    std::string data_text_, last_note_;
     long data_text_at_{-10000000};
 };
