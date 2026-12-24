@@ -880,11 +880,10 @@ void DmrDecoder::packet_done(Slot& s) {
         for (char c : words) letters += (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == ' ';
         n.text = words.size() >= 4 && letters * 4 >= words.size() * 3 ? "Text: " + words : "A data message";
     }
-    if (!s.to_group) n.text += " (to radio " + std::to_string(s.to) + ")";
-    else n.text += " (to group " + std::to_string(s.to) + ")";
+    last_note_ = n.text + ", from " + n.from;
+    n.text += s.to_group ? " (to group " + std::to_string(s.to) + ")" : " (to radio " + std::to_string(s.to) + ")";
     notes_.push_back(n);
     if (notes_.size() > 8) notes_.erase(notes_.begin());
-    last_note_ = n.text + ", from " + n.from;
     data_text_ = last_note_;
     data_text_at_ = now();
 }
