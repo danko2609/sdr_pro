@@ -1179,8 +1179,8 @@ void Engine::calibrate_now() {
     float offset = 0;
     int bursts = 0;
     bool alive = true;
-    // Each mast is measured twice, tuned below it and above it: the tuner itself is off by a few
-    // ppm from one setting to the next. Only two results that agree count.
+    // Each mast is measured twice, tuned below it and above it, so interference at one of the two
+    // settings can't pass for a mast. Only results that agree count.
     auto attempt = [&](double f) {
         float o[2]{};
         int b[2]{};
@@ -1190,7 +1190,7 @@ void Engine::calibrate_now() {
             if (!measure_fcch(f, c, ppm, o[i], b[i])) return alive = false;
             if (!b[i]) return true;
         }
-        if (std::fabs(o[0] - o[1]) > 5e-6f * static_cast<float>(f)) return true;
+        if (std::fabs(o[0] - o[1]) > 1.5e-6f * static_cast<float>(f)) return true;
         bursts = b[0] + b[1], offset = (o[0] + o[1]) / 2, from = f;
         return true;
     };

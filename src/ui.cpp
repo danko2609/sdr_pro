@@ -1756,7 +1756,7 @@ void Ui::check_tuning(long now) {
             apply();
             if (cal_asked_ || std::fabs(set_.ppm - was) >= 0.5f) toast("Tuning corrected: " + fmt("%.1f ppm", set_.ppm) + ", from " + mhz(cal.freq), 2600);
             // The receiver drifts most while it warms up, so it looks again sooner at first.
-            cal_next_ = now + (cal_count_ < 3 ? 10 : 30) * 60000L;
+            cal_next_ = now + (cal_count_ < 2 ? 2 : cal_count_ < 4 ? 10 : 30) * 60000L;
         } else {
             if (cal_asked_) toast(cal.why + ". Try a strong FM station instead.", 3500);
             cal_next_ = now + 60 * 60000L;

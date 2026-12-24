@@ -1307,6 +1307,16 @@ static void test_fcch() {
     }
     const gsm::Measure m = gsm::combine(gsm::fcch_offsets(x));
     CHECK(m.ok && std::fabs(m.offset - 300) < 15 && m.bursts >= 10, "correction bursts are found and measured: %d bursts, %.1f Hz off", m.bursts, static_cast<double>(m.offset));
+    // A strong neighbour pulls the first, rough reading aside. The fine one must not settle a whole
+    // turn (4.7 kHz) away from the truth.
+    std::vector<float> off;
+    for (float pull : {0.24f, 0.26f, 0.28f}) {
+        std::vector<cf> y = x;
+        for (size_t i = 0; i < y.size(); ++i) y[i] += std::polar(pull, static_cast<float>(-2 * M_PI * 0.024 * static_cast<double>(i)));
+        for (float v : gsm::fcch_offsets(y)) off.push_back(v);
+    }
+    const auto wrong = std::count_if(off.begin(), off.end(), [](float v) { return std::fabs(v - 300) > 1500; });
+    CHECK(off.size() > 12 && !wrong, "a neighbour does not shift the measurement: %zu bursts, %d wrong", off.size(), static_cast<int>(wrong));
     std::vector<double> at;
     const std::vector<float> all = gsm::fcch_offsets(x, 60000.f, &at);
     CHECK(gsm::in_rhythm(all, at, 0.6).size() >= 10, "they come in a mast's rhythm");

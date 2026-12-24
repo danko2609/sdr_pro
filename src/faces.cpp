@@ -466,8 +466,8 @@ void Ui::face_dmr(Canvas& c) {
     const std::string name = who ? r.found() ? r.call : std::to_string(who) : "Someone";
     const Font& f = big(name, 168, false);
     c.text(f, 8, 38 - Canvas::height(f) / 2, Canvas::fit(f, name, 168), col);
-    std::string second = !who ? "Waiting for the call to say who" : !l.alias.empty() && at == l.heard && !r.found() ? l.alias : r.found() ? r.name + (r.city.empty() ? "" : ", " + r.city) : "Radio number, not in the callsign list";
-    c.text(font_body, 8, 54, Canvas::fit(font_body, second, 236), kText);
+    std::string second = !who ? "Waiting for the call to say who" : !l.alias.empty() && at == l.heard && !r.found() ? l.alias : r.found() ? r.name + (r.city.empty() ? "" : ", " + r.city) : "Radio number";
+    c.text(font_body, 8, 54, Canvas::fit(font_body, second, 170), kText);
     if (!to.empty()) c.text(font_small, 8, 71, (call.group ? "to " : "private call to ") + to, kDim);
     if (call.emergency) pill(c, 150, 71, "EMERGENCY", kRose, kInk);
     c.text_right(font_mono, 312, 73, time, kDim);
