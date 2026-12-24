@@ -75,7 +75,13 @@ std::vector<float> fcch_offsets(const std::vector<cf>& x, float search, std::vec
                 const cf then = x[i - 64] * std::polar(1.f, static_cast<float>(w * static_cast<double>(i - c)));
                 r += now * std::conj(then);
             }
-            const double f = rough + std::arg(r) / (2 * M_PI * 64) * kRate;
+            // Across 64 samples, tones 4.7 kHz apart look the same. The turn across 16 is coarser but
+            // tells them apart, and says how many whole turns the fine one missed.
+            cf r16{0, 0};
+            for (size_t i = c - 32; i < c + 64; ++i) r16 += x[i] * std::conj(x[i - 16]);
+            r16 *= std::polar(1.f, static_cast<float>(w * 16));
+            const double mid16 = std::arg(r16) / (2 * M_PI * 16) * kRate, fine = std::arg(r) / (2 * M_PI * 64) * kRate, turn = kRate / 64.0;
+            const double f = rough + fine + turn * std::round((mid16 - fine) / turn);
             if (f > lo && f < hi) {
                 out.push_back(static_cast<float>(f - kFcchTone));
                 if (at) at->push_back(static_cast<double>(mid) / kRate);

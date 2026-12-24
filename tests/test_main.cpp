@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <random>
+#include <set>
 #include <string>
 #include <sys/stat.h>
 #include <thread>
@@ -24,6 +25,15 @@
 #include "meteor.h"
 #include "meteor/shim.h"
 #include "engine.h"
+#include "geo.h"
+#include "gfx.h"
+#include "lessons.h"
+#include "listen.h"
+#include "morse.h"
+#include "pairs.h"
+#include "ui_kit.h"
+#include "msglog.h"
+#include "stations.h"
 #include "store.h"
 #include "radio_ids.h"
 
@@ -199,6 +209,85 @@ static void test_store() {
     CHECK(q.activity.size() == 1 && looks == 11 && busy == 4, "busy hours are counted and kept (%d looks, %d busy)", looks, busy);
     CHECK(q.skipped(96.5e6) && !q.skipped(446.03125e6) && q.scan_list.priority == 446.03125e6, "the scan list is kept");
     CHECK(q.settings.gsm == 942.4e6 && q.settings.auto_ppm, "the phone mast that worked is remembered");
+}
+
+// The log is off until it is asked for, on one frequency at a time or on all.
+static void test_log_settings() {
+    const std::string dir = ".test-log";
+    (void)!std::system(("rm -rf " + dir).c_str());
+    {
+        Store s(dir);
+        CHECK(!s.settings.logging() && !s.settings.logs(446e6), "a new install keeps no log");
+    }
+    if (std::FILE* f = std::fopen((dir + "/settings.ini").c_str(), "w")) std::fputs("freq=446000000\nclips=1\n", f), std::fclose(f);
+    Store s(dir);
+    s.load();
+    CHECK(!s.settings.logging(), "and neither does one updated from when the log was always on");
+    s.settings.set_log(446e6, true);
+    s.settings.set_log(438.8e6, true);
+    s.settings.set_log(446.0003e6, false);
+    s.save_settings();
+    Store r(dir);
+    r.load();
+    CHECK(r.settings.logs(438.8e6) && r.settings.logs(438.8004e6) && !r.settings.logs(446e6) && !r.settings.log_all, "it is on for the frequency it was switched on for, also after a restart");
+    r.settings.log_all = true;
+    CHECK(r.settings.logs(100e6), "or for every one");
+    r.settings.set_log(438.8e6, false);
+    CHECK(!r.settings.logging(), "switching it off stops all of it");
+    (void)!std::system(("rm -rf " + dir).c_str());
+}
+
+static void test_messages() {
+    const std::string path = ".test-messages.tsv";
+    std::remove(path.c_str());
+    {
+        MessageLog l(path);
+        l.add({1000, 144.8e6, "APRS", "E70XX", "not kept"}, false);
+        CHECK(access(path.c_str(), F_OK) != 0 && l.count(144.8e6) == 1, "with the log off a message can be read, but no file is written");
+        l.add({1001, 144.8e6, "APRS", "E70XX", "tab\there"}, true);
+        l.add({1002, 433.92e6, "Sensor", "Sensor 7", "4.6 C"}, true);
+        CHECK(l.add({2000, 403e6, "Balloon", "RS41 A", "100 m high"}, true) && !l.add({2001, 403e6, "Balloon", "RS41 A", "105 m high"}, true) && l.count(403e6) == 1 && l.all()[0].m.text == "105 m high",
+              "a balloon's report each second updates one line");
+        CHECK(l.add({2031, 403e6, "Balloon", "RS41 A", "250 m high"}, true), "with a new one every half minute");
+    }
+    {
+        MessageLog l(path);
+        CHECK(l.all().size() == 4 && l.all()[0].m.time == 2031 && l.count(144.8e6) == 1 && l.all()[3].m.text == "tab here", "saved messages come back, newest first, the others do not (%zu)", l.all().size());
+        l.clear(403e6);
+        l.remove(0);
+        CHECK(l.all().size() == 1 && l.all()[0].m.freq == 144.8e6, "one frequency can be cleared without the others");
+    }
+    MessageLog l(path);
+    CHECK(l.all().size() == 1, "and stays cleared");
+    std::remove(path.c_str());
+}
+
+// What the listening screens go by.
+static void test_faces() {
+    CHECK(face_for(96.5e6, Mode::WFM, false, false) == Face::Fm && face_for(446e6, Mode::NFM, false, true) == Face::Voice && face_for(118.25e6, Mode::AM, false, false) == Face::Air, "radio, two-way and airband have a screen each");
+    CHECK(face_for(438.8e6, Mode::NFM, true, false) == Face::Dmr && face_for(433.92e6, Mode::NFM, true, false) == Face::Dmr, "DMR brings up its own wherever it is heard");
+    CHECK(face_for(131.725e6, Mode::AM, false, false) == Face::AirData && face_for(433.92e6, Mode::NFM, false, false) == Face::Sensors && face_for(403e6, Mode::NFM, false, false) == Face::Balloon && face_for(144.8e6, Mode::NFM, false, false) == Face::Reports, "and so do data channels");
+    CHECK(face_for(433.92e6, Mode::NFM, false, true) == Face::Voice, "until somebody talks there");
+
+    Overs o;
+    for (long t = 0; t <= 3000; t += 100) o.feed(t, 0, true, t < 1000 ? 0 : 7, 20);
+    CHECK(o.live(0) && o.live(0)->who == 7 && o.live(0)->from == 0 && !o.live(1), "a talker who gives a name late is the same talker");
+    o.feed(3500, 0, false);
+    CHECK(o.live(0), "a short gap does not end an over");
+    for (long t = 3600; t <= 6000; t += 100) o.feed(t, 0, true, 9, 10);
+    CHECK(o.list().size() == 2 && o.colour(7) == 0 && o.colour(9) == 1, "another radio is another over, in another colour");
+    o.feed(8000, 0, false);
+    CHECK(!o.live(0) && o.last() && o.last()->who == 9 && o.last()->to == 6000, "and the last one is remembered");
+    o.feed(9000, 0, true);
+    o.feed(9100, 0, true);
+    o.feed(10500, 0, false);
+    CHECK(o.list().size() == 2, "a click is nobody talking");
+
+    BalloonFix b;
+    CHECK(read_balloon("18420 m high, falling 5.1 m/s, 44.120 N 18.030 E, drifting 62 km/h E", b) && b.height == 18420 && b.climb == -5.1 && b.place == "44.120 N 18.030 E" && b.drift == "62 km/h E", "a balloon's report is taken apart");
+    Climate c;
+    CHECK(read_climate("-4.6 \x7F" "C, humidity 82%", c) && c.celsius == -4.6 && c.humidity == 82 && !read_climate("Button pressed", c), "and a thermometer's");
+    CHECK(ago(2) == "now" && ago(75) == "1 min ago" && ago(7300) == "2 h ago", "times are said in words");
 }
 
 // ---------------------------------------------------------------- decoders
@@ -1218,6 +1307,16 @@ static void test_fcch() {
     }
     const gsm::Measure m = gsm::combine(gsm::fcch_offsets(x));
     CHECK(m.ok && std::fabs(m.offset - 300) < 15 && m.bursts >= 10, "correction bursts are found and measured: %d bursts, %.1f Hz off", m.bursts, static_cast<double>(m.offset));
+    // A strong neighbour pulls the first, rough reading aside. The fine one must not settle a whole
+    // turn (4.7 kHz) away from the truth.
+    std::vector<float> off;
+    for (float pull : {0.24f, 0.26f, 0.28f}) {
+        std::vector<cf> y = x;
+        for (size_t i = 0; i < y.size(); ++i) y[i] += std::polar(pull, static_cast<float>(-2 * M_PI * 0.024 * static_cast<double>(i)));
+        for (float v : gsm::fcch_offsets(y)) off.push_back(v);
+    }
+    const auto wrong = std::count_if(off.begin(), off.end(), [](float v) { return std::fabs(v - 300) > 1500; });
+    CHECK(off.size() > 12 && !wrong, "a neighbour does not shift the measurement: %zu bursts, %d wrong", off.size(), static_cast<int>(wrong));
     std::vector<double> at;
     const std::vector<float> all = gsm::fcch_offsets(x, 60000.f, &at);
     CHECK(gsm::in_rhythm(all, at, 0.6).size() >= 10, "they come in a mast's rhythm");
@@ -1477,6 +1576,37 @@ static void test_clips() {
     }
     (void)!std::system(("rm -rf " + dir).c_str());
 
+    // Who talked, and how loud it was along the way.
+    {
+        ClipLog l(dir);
+        ClipLog::Channel c;
+        c.freq = 438.8e6, c.signal = true, c.snr = 20, c.tag = Tag::Voice;
+        auto say = [&](const char* who, float seconds) {
+            c.who = who, c.to = "group 218";
+            for (size_t at = 0; at + 655 <= voice.size() && static_cast<float>(at) < seconds * 48000; at += 655) l.feed(0, c, {voice.begin() + static_cast<long>(at), voice.begin() + static_cast<long>(at) + 655});
+        };
+        CHECK(l.writing() < 0, "nothing is being written yet");
+        say("E70XXA Amir", 1.5f);
+        CHECK(l.writing() > 1, "the screen can tell that a clip is being written (%.1f s)", static_cast<double>(l.writing()));
+        say("E70XXB, Lejla", 1.5f);  // straight after, without a pause
+        l.end(0);
+        l.flush();
+        CHECK(l.writing() < 0, "and when it is done");
+    }
+    if (std::FILE* f = std::fopen((dir + "/clips.csv").c_str(), "a")) {  // a line from before 0.7
+        std::fputs("77,1700000000,446000000,NFM,2.00,20.0,88.5,-1,1,0\n", f);
+        std::fclose(f);
+        (void)!std::system(("cp " + dir + "/$(ls " + dir + " | grep wav | tail -1) " + dir + "/77.wav").c_str());
+    }
+    {
+        ClipLog l(dir);
+        const auto all = l.list();
+        const auto by = [&](const char* w) { return std::find_if(all.begin(), all.end(), [&](const Clip& x) { return x.who == w; }); };
+        CHECK(by("E70XXA Amir") != all.end() && by("E70XXB  Lejla") != all.end() && by("E70XXA Amir")->to == "group 218" && by("E70XXA Amir")->shape.size() == 24, "each talker gets a clip with their name on it");
+        CHECK(by("") != all.end() && by("")->id == 77 && by("")->tone > 88, "and lists from before that still open");
+    }
+    (void)!std::system(("rm -rf " + dir).c_str());
+
     // Through the engine: a walkie-talkie is logged, then played while the radio goes on.
     ClipLog l(dir);
     {
@@ -1511,9 +1641,321 @@ static void test_clips() {
     (void)!std::system(("rm -rf " + dir).c_str());
 }
 
-int main(int, char** argv) {
+// The simulated repeater, all the way through: two people take turns in slot 1, a third talks in
+// slot 2, and an encrypted channel elsewhere.
+static void test_dmr_screen() {
+    const std::string dir = "clips-dmr";
+    (void)!std::system(("rm -rf " + dir).c_str());
+    ClipLog l(dir);
+    {
+        Engine e([](std::string&) { return make_sim_source(true); }, false);
+        e.log_to(&l);
+        Tuning t;
+        t.freq = 438.8e6, t.mode = Mode::NFM, t.log = true;
+        e.set(t);
+        Snapshot s;
+        bool first = false, second = false, both = false;
+        float speech = 0, buzz = 0;
+        for (int i = 0; i < 180; ++i) {  // 18 seconds
+            wait_ms(100);
+            e.snapshot(s);
+            const auto &a = s.live.lane[0], &b = s.live.lane[1];
+            first |= a.talking && a.from == 9990001 && a.to == 218 && a.group && !a.encrypted;
+            second |= a.talking && a.from == 9990002;
+            both |= a.talking && b.talking && b.from == 9990003 && b.to == 91;
+            speech = std::max(speech, s.loud);
+            if (i == 140) t.raw = true, e.set(t);
+            if (i > 145 && s.raw) buzz = std::max(buzz, s.loud);
+        }
+        CHECK(first && second && both, "who talks in each slot is known (%d %d %d)", first, second, both);
+        CHECK(s.live.here && s.live.repeater && s.live.colour == 1, "with the colour code, and that it is a repeater (%d)", s.live.colour);
+        CHECK(speech > 0.01f && buzz > 0.05f, "speech is heard, or the raw buzz when asked for (%.2f, %.2f)", static_cast<double>(speech), static_cast<double>(buzz));
+        int phase;
+        float middle, step;
+        CHECK(symbol_clock(s.wave, phase, middle, step) && step > 400 && step < 900, "the four levels of the buzz are found");
+
+        t.freq = 164.2875e6, t.raw = false, t.log = false;
+        e.set(t);
+        bool secret = false;
+        float loud = 0;
+        for (int i = 0; i < 50; ++i) {
+            wait_ms(100);
+            e.snapshot(s);
+            if (i < 15) continue;
+            secret |= s.live.lane[0].talking && s.live.lane[0].encrypted && (s.live.lane[0].from == 9990455 || s.live.lane[0].from == 9990456);
+            loud = std::max(loud, s.loud);
+        }
+        CHECK(secret && s.live.heard < 0 && loud < 0.001f, "an encrypted call shows who calls, and stays silent (%.4f)", static_cast<double>(loud));
+    }
+    l.flush();
+    const auto all = l.list();
+    CHECK(all.size() == 3 && all[2].to == "group 218" && all[1].to == "group 91" && all[0].who != all[2].who && all[2].seconds > 8 && all[2].seconds < 11.5f, "each call becomes a recording of its own, speech only (%zu, %.1f s)", all.size(), all.empty() ? 0. : static_cast<double>(all.back().seconds));
+    (void)!std::system(("rm -rf " + dir).c_str());
+}
+
+// Every lesson has to fit the small screen, draw something that moves, and ask a fair question.
+static void test_lessons() {
+    std::set<std::string> ids;
+    int n = 0, long_text = 0, still = 0, empty = 0, bad_question = 0;
+    for (const Chapter& ch : chapters())
+        for (const Lesson& l : ch.lessons) {
+            ++n, ids.insert(l.id);
+            for (const Step& s : l.steps) {
+                Canvas a, b, blank;
+                a.clear(kInk), b.clear(kInk), blank.clear(kInk);
+                if (a.paragraph(font_body, 8, 97, 306, 14, 9, s.text, kText) > 97 + 42) ++long_text, std::printf("     too long: %s\n", s.text);
+                a.clear(kInk);
+                draw_scene(a, s.scene, s.variant, 2.7f);
+                empty += a.px == blank.px;
+                bool moves = false;
+                for (float at : {0.4f, 1.1f, 3.6f, 5.2f}) b.clear(kInk), draw_scene(b, s.scene, s.variant, at), moves |= a.px != b.px;
+                if (!moves) ++still, std::printf("     never moves: %s\n", l.id);
+            }
+            const std::string x = l.answers[0], y = l.answers[1], z = l.answers[2];
+            if (l.right < 0 || l.right > 2 || x == y || y == z || x == z || !*l.why || !*l.question || l.steps.empty()) ++bad_question, std::printf("     question: %s\n", l.id);
+            for (const char* w : l.answers) if (Canvas::width(font_body, w) > 250) ++bad_question, std::printf("     too wide: %s\n", w);
+        }
+    CHECK(n >= 50 && ids.size() == static_cast<size_t>(n), "%d lessons, each with a name of its own", n);
+    CHECK(!long_text && !empty && !still, "every step fits three lines and has a moving picture");
+    CHECK(!bad_question, "every lesson ends with a question that has one right answer of three");
+    const auto cc = look_up("color code"), tg = look_up("talkgroup");
+    auto id_of = [](const std::vector<LessonAt>& v) { return v.empty() ? std::string() : std::string(chapters()[static_cast<size_t>(v[0].chapter)].lessons[static_cast<size_t>(v[0].lesson)].id); };
+    CHECK(id_of(cc) == id_of(look_up("colour code")) && !cc.empty() && !tg.empty() && id_of(tg) != id_of(cc), "colour code and talkgroup are found by name (%s, %s)", id_of(cc).c_str(), id_of(tg).c_str());
+    CHECK(lesson_by_id("pairs").chapter == kTwoWay && lesson_by_id("repeaters").chapter >= 0, "the cards about two frequencies have their lessons");
+    int silent = 0;
+    for (int i = 1; i <= static_cast<int>(Sample::Morse); ++i) {
+        int top = 0;
+        for (int16_t v : sample_sound(static_cast<Sample>(i))) top = std::max(top, std::abs(static_cast<int>(v)));
+        silent += top < 3000;
+    }
+    CHECK(!silent, "every example sound can be heard");
+    const std::string path = "/tmp/sdr_pro_learned_" + std::to_string(getpid());
+    { Progress p(path); p.finish(chapters()[0].lessons[0].id); }
+    Progress p(path);
+    CHECK(p.done_in(0) == 1 && p.next_in(0) == 1, "what was learned is remembered");
+    std::remove(path.c_str());
+}
+
+static void test_morse() {
+    using namespace morse;
+    CHECK(std::string(code('Q')) == "--.-" && letter("...--") == '3' && !letter("........") && spoken("-.-") == "dah dit dah", "the code is right");
+    bool all = true;
+    for (int i = 0; i < kLetters; ++i) all &= code(kOrder[i]) && letter(code(kOrder[i])) == kOrder[i];
+    CHECK(all, "all %d signs taught have a code that reads back", kLetters);
+    // PARIS and the pause after it are 50 dits long, which is what words a minute means.
+    CHECK(std::fabs(length("PARIS PARIS", {20, 20}) - length("PARIS", {20, 20}) - 3.f) < 0.02f, "20 words a minute is 3 seconds a word");
+    CHECK(std::fabs(length("PARIS PARIS", {20, 8}) - length("PARIS", {20, 8}) - 7.5f) < 0.05f, "slowed to 8, only the pauses grow (%.2f s)", static_cast<double>(length("PARIS PARIS", {20, 8}) - length("PARIS", {20, 8})));
+    const auto snd = sound("E", {20, 20});
+    CHECK(!snd.empty() && std::abs(static_cast<int>(snd[0])) < 500, "a tone starts softly, without a click");
+
+    const std::string path = "/tmp/sdr_pro_morse_" + std::to_string(getpid());
+    {
+        Course c(path);
+        const int before = c.known();
+        bool grew = false;
+        for (int i = 0; i < Course::kWindow && !grew; ++i) { const char ch = c.next(); grew = c.answer(ch, ch); }
+        CHECK(grew && c.known() == before + 1, "a run of right answers brings in one new letter");
+        for (int i = 0; i < 40; ++i) { const char ch = c.next(); c.answer(ch, ch == 'K' ? 'M' : 'K'); }
+        CHECK(c.known() == before + 1 && c.share() < 0.1f, "wrong ones do not");
+        c.save();
+    }
+    CHECK(Course(path).known() == 3, "the course is remembered");
+    std::remove(path.c_str());
+
+    // Sent by hand, a little unevenly.
+    Fist f(12);
+    std::string got;
+    long at = 1000;
+    int n = 0;
+    for (const char ch : std::string("SDR")) {
+        for (const char* e = code(ch); *e; ++e) {
+            const long len = (*e == '-' ? 300 : 100) + (++n % 3 - 1) * 14;
+            f.down(at), f.up(at + len), at += len + 95;
+            if (const char x = f.take(at)) got += x;
+        }
+        for (int i = 0; i < 12; ++i) if (const char x = f.take(at += 50)) got += x;
+    }
+    CHECK(got == "SDR", "hand-sent letters are read (%s)", got.c_str());
+}
+
+static void test_pair_finder() {
+    // The base talks 4 of every 9 seconds, the vehicles answer between; the right partner is third.
+    PairFinder f;
+    f.start(168.5e6, {{168.5125e6, 40, "next door", 0, 0, false}, {158.5e6, 30, "10 down", 0, 0, false}, {163.9e6, 25, "4.6 down", 0, 0, false}}, false);
+    long done = 0;
+    for (long t = 1000; t < 180000 && !done; t += 50) {
+        const double at = static_cast<double>(t % 9000) / 1000;
+        const bool base = at < 4, car = at > 4.6 && at < 8.2;
+        const bool on_b = !base && (t / 500) % 2;  // the receiver takes turns while the first is quiet
+        PairFinder::Look l;
+        l.a_known = !on_b, l.b_known = on_b, l.a_open = base, l.a_snr = 25, l.b_snr = 18;
+        l.b_open = car && std::fabs(f.partner() - 163.9e6) < 1;
+        f.step(t, l);
+        if (f.state() == PairFinder::State::Confirmed) done = t;
+    }
+    CHECK(done && std::fabs(f.partner() - 163.9e6) < 1, "the frequency that answers is found among others (%ld s)", done / 1000);
+    f.start(145e6, {}, true), f.fix(145.6e6);
+    for (long t = 1000; t < 20000; t += 50) f.step(t, {true, t % 6000 < 4000, true, t % 6000 < 4000, 20, 20});
+    CHECK(f.state() == PairFinder::State::Same, "two that carry the same at once are no pair");
+
+    Overs one, two;
+    for (int i = 0; i < 6; ++i)
+        for (long t = 0; t < 9000; t += 100) one.feed(1000 + i * 9000 + t, 0, t < 4000, 0, 24);
+    for (int i = 0; i < 12; ++i) {
+        for (long t = 0; t < 3000; t += 100) two.feed(1000 + i * 4500 + t, 0, true, 0, i % 2 ? 30.f : 14.f);
+        for (long t = 3000; t < 4500; t += 100) two.feed(1000 + i * 4500 + t, 0, false);
+    }
+    CHECK(one_sided(one, 60000), "the same voice again and again with pauses is half a conversation");
+    CHECK(!one_sided(two, 60000), "two people on one frequency are not taken for half a conversation");
+
+    const std::string path = "/tmp/sdr_pro_pairs_" + std::to_string(getpid());
+    { KnownPairs k(path); k.add(168.5e6, 163.9e6); }
+    KnownPairs k(path);
+    const auto sp = k.spacings(168.6e6);
+    CHECK(std::fabs(k.partner(163.9e6) - 168.5e6) < 1 && k.partner(150e6) == 0 && sp.size() == 1 && std::fabs(sp[0] + 4.6e6) < 1, "a confirmed pair is remembered, and its spacing helps its neighbours");
+    std::remove(path.c_str());
+}
+
+static void test_places() {
+    Place p;
+    auto near = [&](double lat, double lon) { return std::fabs(p.lat - lat) < 0.002 && std::fabs(p.lon - lon) < 0.002; };
+    CHECK(find_place("12000 m high, rising 5.1 m/s, 44.120 N 18.030 E, drifting 62 km/h", p) && near(44.12, 18.03), "a balloon's place is read from its message");
+    CHECK(find_place("Position: 43.85123 S, 18.40456 W", p) && near(-43.85123, -18.40456), "and a DMR radio's");
+    CHECK(find_place("From the plane. Position report: POSN43480E017210,142100,360", p) && near(43.8, 17.35), "an aircraft's, in tenths of a minute (%.3f %.3f)", p.lat, p.lon);
+    CHECK(find_place("N4421.5 W01736.0", p) && near(44.3583, -17.6) && find_place("N44.21,E018.05", p) && near(44.21, 18.05), "and in its other spellings");
+    CHECK(!find_place("From the plane. REQUEST WEATHER EPWA, FL360, gate N12 E4", p) && !find_place("0.000 N 0.000 E", p) && !find_place("-2 C, humidity 77%, wind 16 km/h N", p), "nothing is read where there is none");
+    CHECK(typed_place("44.203, 17.907", p) && near(44.203, 17.907) && !typed_place("Zenica", p) && !typed_place("144.8 1", p), "coordinates can be typed");
+    const Place zenica{44.2034, 17.9077}, sarajevo{43.8486, 18.3564};
+    CHECK(std::fabs(km_between(zenica, sarajevo) - 53.4) < 1 && compass_word(bearing(zenica, sarajevo)) == "south-east", "Zenica to Sarajevo is %.0f km %s", km_between(zenica, sarajevo), compass_word(bearing(zenica, sarajevo)).c_str());
+    const Place q = go_from(zenica, 70, 30);
+    CHECK(std::fabs(km_between(zenica, q) - 30) < 0.05 && std::fabs(bearing(zenica, q) - 70) < 0.5, "directions and distances agree");
+
+    // A Mic-E packet, as car radios send: 44 27.30 N, 18 12.40 E, 23 knots.
+    std::vector<uint8_t> f;
+    for (const char* c : {"TT2W30", "E70XXF"})
+        for (int i = 0; i < 7; ++i) f.push_back(static_cast<uint8_t>(i < 6 ? c[i] << 1 : 0x60 | (*c == 'E')));
+    for (int c : {0x03, 0xF0, 0x60, 18 + 28, 12 + 88, 40 + 28, int('n'), int(';'), int('0'), int('>'), int('/')}) f.push_back(static_cast<uint8_t>(c));
+    Report r;
+    CHECK(AprsDecoder::parse(f.data(), f.size(), r) && find_place(r.text, p) && near(44.455, 18.2067) && r.text.find("43 km/h") != std::string::npos, "a car's short position report is read: %s", r.text.c_str());
+
+    MapData m;
+    CHECK(m.open("../assets/map/map.bin") || m.open("assets/map/map.bin"), "the map opens");
+    Town t;
+    CHECK(m.home_of(2180123, "Živinice, centar", t) && t.name == "Zivinice" && !std::strcmp(t.country, "BA") && std::fabs(t.at.lat - 44.45) < 0.05, "a home town is found in the radio's own country (%s)", t.name.c_str());
+    CHECK(m.home_of(2320001, "Wien", t) && t.name == "Vienna" && m.home_of(2200001, "Beograd", t) && t.name == "Belgrade" && !m.home_of(2180001, "Nowhereville", t), "by the name people there use as well");
+    CHECK(m.country_of(3101234) == "US" && m.country_of(262999) == "DE" && m.country_of(123).empty(), "the number says the country");
+    CHECK(m.towns("zeni", "", 4).size() >= 1 && m.towns("zeni", "", 4)[0].name == "Zenica", "towns come up while typing");
+    MapView v;
+    v.middle = {44, 15.5}, v.km = 300;
+    Canvas c;
+    m.draw(c, v);
+    auto at = [&](double lat, double lon) { return c.px[static_cast<size_t>(v.y({lat, lon})) * Canvas::W + static_cast<size_t>(v.x({lat, lon}))]; };
+    CHECK(at(43.6, 14.6) == Canvas::pack(0x080C18) && at(44.62, 16.55) == Canvas::pack(0x121A31), "the Adriatic is water and Bosnia is land");
+}
+
+static void test_stations() {
+    Stations s;
+    auto say = [&](long when, const char* from, const char* text, const char* kind = "APRS", double freq = 144.8e6) {
+        Message m;
+        m.time = when, m.freq = freq, m.kind = kind, m.from = from, m.text = text;
+        s.message(m);
+    };
+    say(1000, "E70XXC-9", "44.300 N 17.630 E"), say(1200, "E70XXC-9", "44.250 N 17.700 E"), say(1100, "E70XXC-9", "44.280 N 17.660 E"), say(1300, "E70XXC-9", "On the road");
+    const Station* c = s.find("E70XXC-9");
+    CHECK(c && c->track.size() == 3 && c->track[1].when == 1100 && std::fabs(c->at.lat - 44.25) < 1e-6 && c->heard == 1300, "a moving station leaves a track in the right order");
+    say(1300, "E70XXE", "Hello");
+    CHECK(!s.find("E70XXE"), "who never sent a place is not on the map");
+    Town z;
+    z.name = "Zenica", z.at = {44.2, 17.9};
+    s.talks(2000, 438.8e6, 0, "E70XXA", &z);
+    CHECK(s.find("E70XXA")->live && s.find("E70XXA")->home && s.list(0, 0)[0]->name == "E70XXA", "who talks is first, in the home town");
+    say(2010, "E70XXA Amir", "Position: 44.10000 N, 18.00000 E", "DMR data", 438.8e6);
+    s.talks(2020, 438.8e6, 0, "E70XXA", &z);
+    CHECK(!s.find("E70XXA")->home && std::fabs(s.find("E70XXA")->at.lat - 44.1) < 1e-6, "until it sends where it really is");
+    s.talks(2030, 438.8e6, 0, "E70XXB", nullptr);
+    CHECK(!s.find("E70XXA")->live && s.find("E70XXB")->live && !s.find("E70XXB")->placed, "one talker a slot, also one whose place is unknown");
+    s.quiet(0);
+    CHECK(!s.find("E70XXB")->live && s.list(438.8e6, 0).size() == 2 && s.list(144.8e6, 1250).size() == 1, "the list goes by frequency and time");
+}
+
+static void test_finding() {
+    const Place source{44.20, 17.90};
+    std::mt19937 rng(3);
+    std::normal_distribution<float> n(0, 1.2f);
+    auto turn = [&](double towards) {
+        Turn t;
+        for (int i = 0; i < Turn::kWays; ++i) t.taken[i] = i != 5, t.level[i] = 20 + 5 * static_cast<float>(std::cos((i * 45 - towards) * kPi / 180)) + n(rng);
+        return t;
+    };
+    std::vector<Bearing> b;
+    double worst = 0;
+    for (const Place& from : {Place{44.10, 17.70}, Place{44.33, 17.80}, Place{44.12, 18.10}}) {
+        Bearing x;
+        x.freq = 147.5e6, x.from = from;
+        const double real = bearing(from, source);
+        CHECK(turn(real).fit(x.degrees, x.give), "a turn gives a direction");
+        worst = std::max(worst, std::fabs(std::remainder(x.degrees - real, 360)));
+        b.push_back(x);
+    }
+    const Fix f = cross(b);
+    CHECK(worst < 25 && f.ok && km_between(f.at, source) < f.major * 2 && f.major < 12, "three of them (off by up to %.0f degrees) find the source to %.1f km, within %.1f", worst, km_between(f.at, source), f.major);
+    CHECK(!cross({b[0]}).ok && !cross({b[0], b[0]}).ok, "one place is not enough");
+    Turn flat;
+    for (int i = 0; i < Turn::kWays; ++i) flat.taken[i] = true, flat.level[i] = 20 + n(rng) * 0.5f;
+    double d, g;
+    CHECK(!flat.fit(d, g), "the same strength all round is no direction");
+    const std::string path = "/tmp/sdr_pro_bearings_" + std::to_string(getpid());
+    { Bearings k(path); k.add(b[0]), k.add(b[1]), k.add(b[2]), k.drop_last(147.5e6); }
+    CHECK(Bearings(path).on(147.5e6).size() == 2 && Bearings(path).on(145e6).empty(), "directions are kept for each frequency");
+    std::remove(path.c_str());
+}
+
+// The jumps that made a real receiver deaf need a stop on the way; the everyday ones don't.
+static void test_tuner_stop() {
+    CHECK(fc0012::needs_stop(942.6e6, 173.371e6) && fc0012::needs_stop(942.6e6, 144.8e6), "phone masts to DMR and APRS: a stop on the way");
+    CHECK(fc0012::needs_stop(947e6, 925e6) && fc0012::needs_stop(947e6, 926.5e6), "and to the lower end of the phone band");
+    CHECK(fc0012::needs_stop(0, 173.371e6), "the first tuning, after an unknown one: a stop");
+    CHECK(!fc0012::needs_stop(936.1e6, 937.9e6) && !fc0012::needs_stop(438.8e6, 173.371e6) && !fc0012::needs_stop(173.371e6, 942.6e6), "no stop along the masts or between other bands");
+}
+
+// Spectra of a real FC0012 receiver, in 64 parts: working, and deaf at two tunings.
+static void test_deaf() {
+    static const float good[64] = {-51.2f, -52.2f, -51.7f, -49.4f, -46.9f, -46.0f, -41.1f, -32.4f, -29.7f, -33.0f, -42.5f, -47.5f, -47.5f, -47.6f, -47.6f, -47.8f, -47.9f, -47.9f,
+        -47.6f, -43.1f, -34.8f, -26.8f, -28.0f, -38.1f, -46.8f, -48.5f, -48.4f, -48.2f, -48.0f, -47.7f, -46.3f, -38.2f, -33.6f, -37.7f, -45.9f, -47.2f,
+        -47.2f, -47.2f, -46.6f, -45.1f, -45.4f, -38.3f, -28.1f, -26.4f, -33.5f, -44.0f, -46.1f, -46.0f, -45.8f, -45.6f, -45.4f, -45.2f, -45.1f, -44.8f,
+        -45.2f, -45.4f, -45.2f, -46.2f, -46.7f, -46.6f, -48.0f, -49.5f, -50.5f, -51.0f};
+    static const float deaf1[64] = {-51.1f, -50.3f, -49.2f, -48.2f, -47.2f, -46.1f, -45.6f, -45.2f, -44.8f, -44.4f, -44.2f, -43.9f, -43.9f, -44.1f, -44.1f, -44.2f, -44.3f, -44.4f,
+        -44.6f, -44.7f, -44.7f, -44.8f, -44.8f, -44.8f, -44.7f, -44.7f, -42.9f, -41.0f, -43.3f, -44.6f, -44.6f, -44.3f, -43.2f, -44.0f, -45.0f, -45.2f,
+        -45.5f, -45.9f, -46.3f, -46.5f, -46.8f, -46.8f, -46.5f, -46.8f, -47.2f, -47.5f, -47.7f, -47.8f, -47.6f, -47.7f, -47.9f, -48.2f, -48.2f, -47.5f,
+        -37.6f, -27.3f, -22.9f, -25.5f, -35.1f, -48.0f, -51.4f, -52.1f, -52.1f, -51.9f};
+    static const float deaf2[64] = {-48.7f, -47.8f, -46.8f, -46.0f, -45.2f, -44.4f, -43.7f, -42.9f, -42.6f, -42.4f, -42.1f, -41.9f, -41.9f, -41.7f, -41.8f, -41.9f, -42.0f, -42.2f,
+        -42.3f, -42.4f, -42.5f, -42.5f, -42.6f, -42.6f, -42.5f, -42.4f, -42.3f, -42.1f, -40.2f, -39.2f, -41.6f, -42.1f, -42.0f, -41.9f, -41.1f, -42.3f,
+        -42.9f, -43.2f, -43.4f, -43.7f, -44.0f, -44.2f, -44.5f, -44.3f, -44.2f, -44.6f, -45.0f, -45.2f, -45.3f, -45.3f, -45.1f, -45.1f, -45.4f, -45.7f,
+        -45.8f, -44.8f, -34.8f, -25.1f, -22.2f, -26.2f, -36.8f, -48.0f, -49.4f, -49.4f};
+    auto view = [](const float* v) {
+        std::vector<float> p(4096);
+        for (int i = 0; i < 4096; ++i) p[i] = std::pow(10.f, v[i / 64] / 10);
+        return p;
+    };
+    CHECK(looks_deaf(view(deaf1)) && looks_deaf(view(deaf2)) && !looks_deaf(view(good)), "a deaf receiver looks unlike a working one");
+    DeafCheck d;
+    d.see(view(deaf1), 96.1e6), d.see(view(deaf1), 96.1e6), d.see(view(deaf2), 98e6);
+    CHECK(!d.deaf(), "two tunings are not enough to call it deaf");
+    CHECK(d.see(view(deaf1), 100e6) && d.see(view(good), 145e6), "three are, and it stays so in other bands");
+    CHECK(!d.see(view(good), 96.1e6), "one view with stations clears it");
+}
+
+int main(int argc, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
+    // Names after the program run only those checks, which is quicker while working on one thing.
+    static const std::pair<const char*, void (*)()> quick[] = {{"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}};
+    if (argc > 1) {
+        for (int i = 1; i < argc; ++i)
+            for (const auto& q : quick)
+                if (!std::strcmp(argv[i], q.first)) q.second();
+        return failures != 0;
+    }
     test_playback(argv[0]);
     test_dmr();
     test_dmr_voice();
@@ -1540,7 +1982,19 @@ int main(int, char** argv) {
     test_leveller();
     test_two_way();
     test_cleaner();
+    test_log_settings();
+    test_messages();
+    test_faces();
     test_clips();
+    test_dmr_screen();
+    test_lessons();
+    test_morse();
+    test_pair_finder();
+    test_places();
+    test_stations();
+    test_finding();
+    test_tuner_stop();
+    test_deaf();
     check_identify(96.5e6, Mode::WFM, 100e3, Kind::BroadcastFm, "FM radio station");
     check_identify(118.1e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft or tower voice");
     check_identify(131.725e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft text (ACARS)");

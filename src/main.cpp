@@ -119,6 +119,17 @@ int main(int argc, char** argv) {
                 std::getline(s >> std::ws, arg);
                 if (cmd == "wait") step_at = millis() + std::atol(arg.c_str());
                 else if (cmd == "key") ui.key(key_named(arg));
+                else if (cmd == "hold") {  // key and milliseconds, for a Morse key
+                    std::istringstream h(arg);
+                    std::string name;
+                    long ms = 100;
+                    h >> name >> ms;
+                    KeyPress k = key_named(name);
+                    ui.key(k);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+                    k.release = true, k.held = ms;
+                    ui.key(k);
+                }
                 else if (cmd == "type") for (char ch : arg) ui.key({Key::Char, ch});
                 else if (cmd == "quit") break;
                 else if (cmd == "shot") {

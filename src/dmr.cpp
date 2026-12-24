@@ -1013,6 +1013,30 @@ DmrDecoder::Brief DmrDecoder::brief() const {
     return b;
 }
 
+DmrDecoder::Live DmrDecoder::live() const {
+    Live l;
+    if (syncs_ < (known_ ? 1 : 2) || now() - sync_at_ > 48000 * 3) return l;
+    l.here = true;
+    l.repeater = repeater_;
+    l.data = now() - data_at_ < 48000;
+    l.colour = colour_;
+    l.quality = quality_;
+    l.alias = alias_;
+    // Until the repeater has said which slot is which, they are shown in the order they were found.
+    const int first = slots_[0].channel >= 0 ? slots_[0].channel : slots_[1].channel >= 0 ? 1 - slots_[1].channel : 0;
+    for (int i = 0; i < 2; ++i) {
+        const Slot& s = slots_[i];
+        const int at = i == 0 ? first : 1 - first;
+        Lane& o = l.lane[at];
+        o.talking = s.voice && !s.tentative && now() - s.at < kTurn * 12;
+        if (!o.talking) continue;
+        o.encrypted = s.coded;
+        if (s.call.valid) o.group = s.call.group, o.emergency = s.call.emergency, o.from = s.call.source, o.to = s.call.target;
+        if (owner_ == i && !s.coded) l.heard = at;
+    }
+    return l;
+}
+
 // What the channel says about itself, each with what it means, for someone new to DMR.
 std::vector<DmrDecoder::Fact> DmrDecoder::lesson(const DmrKnown& before) const {
     std::vector<Fact> out;

@@ -130,6 +130,38 @@ void AprsDecoder::bit(Slicer& s, int b, std::vector<Report>& out) {
     }
 }
 
+namespace {
+// Mic-E, which most car and hand radios send: the latitude hides in the address the packet goes
+// to, longitude, speed and course in the first bytes. APRS Protocol Reference 1.0.1, chapter 10.
+bool mic_e(const uint8_t* to, const uint8_t* info, size_t n, double& lat, double& lon, int& knots, int& course) {
+    if (n < 9) return false;
+    int d[6];
+    bool high[6];
+    for (int i = 0; i < 6; ++i) {
+        const int c = to[i] >> 1;
+        high[i] = c >= 'P' && c <= 'Z';
+        if (c >= '0' && c <= '9') d[i] = c - '0';
+        else if (c >= 'A' && c <= 'J') d[i] = c - 'A';
+        else if (c >= 'P' && c <= 'Y') d[i] = c - 'P';
+        else if (c == 'K' || c == 'L' || c == 'Z') d[i] = 0;  // left out on purpose, to be vague
+        else return false;
+    }
+    lat = d[0] * 10 + d[1] + (d[2] * 10 + d[3] + (d[4] * 10 + d[5]) / 100.0) / 60;
+    if (!high[3]) lat = -lat;
+    int v[6];
+    for (int i = 0; i < 6; ++i) v[i] = info[1 + i] - 28;
+    int deg = v[0] + (high[4] ? 100 : 0), minutes = v[1] >= 60 ? v[1] - 60 : v[1];
+    if (deg >= 180 && deg <= 189) deg -= 80;
+    else if (deg >= 190 && deg <= 199) deg -= 190;
+    lon = deg + (minutes + v[2] / 100.0) / 60;
+    if (high[5]) lon = -lon;
+    knots = v[3] * 10 + v[4] / 10, course = v[4] % 10 * 100 + v[5];
+    if (knots >= 800) knots -= 800;
+    if (course >= 400) course -= 400;
+    return deg >= 0 && deg < 180 && minutes >= 0 && minutes < 60 && v[2] >= 0 && v[2] < 100 && std::fabs(lat) <= 90 && knots >= 0 && course >= 0 && course <= 360;
+}
+}  // namespace
+
 bool AprsDecoder::parse(const uint8_t* f, size_t n, Report& out) {
     auto call = [&](size_t at) {
         std::string c;
@@ -219,7 +251,14 @@ bool AprsDecoder::parse(const uint8_t* f, size_t n, Report& out) {
         }
         add(out.text, rest);
     } else if (type == '`' || type == '\'') {
-        out.text = "Moving station (Mic-E position)";
+        double lat = 0, lon = 0;
+        int knots = 0, course = 0;
+        if (mic_e(f, f + at + 2, n - at - 2, lat, lon, knots, course)) {
+            out.text = place(lat, lon);
+            if (knots) add(out.text, fmt("%.0f km/h ", knots * 1.852) + compass(course));
+        } else {
+            out.text = "Moving station";
+        }
     } else if (type == '>') {
         out.text = d.substr(1);
     } else {

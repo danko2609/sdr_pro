@@ -1,0 +1,16 @@
+// The moving pictures of the lessons, drawn between y 24 and 94.
+#pragma once
+#include "gfx.h"
+
+enum class Scene {
+    Waves, Ruler, Spectrum, Strength, Reach, Antenna, Modulation, Chain,
+    Multiplex, Rds, Capture,
+    Simplex, Repeater, Pair, Tone, Squelch, Channels, Spelling, Trunk, Finder,
+    Slots, Colour, Group, RadioId, Idle, Vocoder, Buzz, Frames, Lock, DmrData, Linked,
+    Sky, Handoff, BothHeard, Spacing, Acars,
+    Bits, Check, Aprs, Balloon, Sensor, Pager, Ship, Picture, Satellite, Closed,
+    MorseShape, MorseTime, MorseLearn, MorseCall
+};
+
+// t: seconds since the step was opened.
+void draw_scene(Canvas& c, Scene s, int variant, float t);

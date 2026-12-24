@@ -34,6 +34,30 @@ void flatten_centre(std::vector<float>& p, double rate) {
     for (int i = -3; i <= 3; ++i) p[mid + i] = 0.25f * (p[mid - 4] + p[mid - 5] + p[mid + 4] + p[mid + 5]);
 }
 
+bool looks_deaf(const std::vector<float>& p) {
+    constexpr int kParts = 64;
+    const size_t each = p.size() / kParts;
+    if (!each) return false;
+    float v[kParts];
+    for (int i = 0; i < kParts; ++i) {
+        double s = 0;
+        for (size_t k = 0; k < each; ++k) s += p[i * each + k];
+        v[i] = 10 * std::log10(static_cast<float>(s / each) + 1e-20f);
+    }
+    const int top = static_cast<int>(std::max_element(v + 4, v + kParts - 4) - v);
+    if (top < 54 || top > 59) return false;
+    const float usual = percentile({v + 8, v + 53}, 0.5f);
+    if (v[top] < usual + 14 || v[top - 4] > usual + 6 || v[top + 4] > usual + 6) return false;
+    return std::all_of(v + 8, v + 53, [&](float x) { return std::fabs(x - usual) < 5.5f; });
+}
+
+bool DeafCheck::see(const std::vector<float>& p, double centre) {
+    if (centre < 95.5e6 || centre > 107.5e6) return deaf();
+    if (!looks_deaf(p)) at_.clear();
+    else if (at_.size() < 3 && std::none_of(at_.begin(), at_.end(), [&](double c) { return std::fabs(c - centre) < 50e3; })) at_.push_back(centre);
+    return deaf();
+}
+
 std::vector<Detection> detect_signals(const std::vector<float>& p, double centre, double rate, double lo, double hi, bool* comb) {
     std::vector<Detection> found;
     std::vector<bool> thin;

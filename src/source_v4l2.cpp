@@ -101,11 +101,13 @@ public:
     }
 
     bool tune(double hz) override {
-        v4l2_frequency f{};
-        f.tuner = 1;
-        f.type = V4L2_TUNER_RF;
-        f.frequency = static_cast<unsigned>(std::lround(hz));
-        const bool ok = xioctl(fd_, VIDIOC_S_FREQUENCY, &f) == 0;
+        // The driver starts where the last program left it, so the first tuning counts as unknown.
+        if (fc0012::needs_stop(tuned_, hz)) {
+            if (!set_tuner(fc0012::kStop)) return false;
+            usleep(fc0012::kStopMs * 1000);
+        }
+        const bool ok = set_tuner(hz);
+        tuned_ = ok ? hz : 0;
         // A block's time stamp is its end, so it must start after the tuner and its gain settled.
         fresh_after_ = now() + 0.012 + 32768 / kRate;
         have_seq_ = false;
@@ -153,6 +155,13 @@ public:
     std::string name() const override { return name_; }
 
 private:
+    bool set_tuner(double hz) {
+        v4l2_frequency f{};
+        f.tuner = 1;
+        f.type = V4L2_TUNER_RF;
+        f.frequency = static_cast<unsigned>(std::lround(hz));
+        return xioctl(fd_, VIDIOC_S_FREQUENCY, &f) == 0;
+    }
     struct Map {
         void* data;
         size_t size;
@@ -164,6 +173,7 @@ private:
     int fd_{-1};
     std::vector<Map> maps_;
     std::string name_{"SDR"};
+    double tuned_{0};
     double fresh_after_{0};
     double first_at_{0}, received_{0}, behind_{0};
     bool have_seq_{false};

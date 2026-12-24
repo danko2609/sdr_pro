@@ -4,6 +4,7 @@
 // The radio thread only fills memory. A thread of its own writes the files, because a memory card
 // can stall for a second at a time and the sound must not wait for it.
 #pragma once
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -26,6 +27,8 @@ struct Clip {
     int dcs{-1};
     Tag tag{Tag::None};
     bool heard{false};
+    std::string who, to;  // DMR: the radio talking, and the group or radio it called
+    std::string shape;    // how loud it was along its length, 24 digits from 0 to f
 };
 
 class ClipLog {
@@ -46,10 +49,14 @@ public:
         float snr{0}, tone{0};
         int dcs{-1};
         Tag tag{Tag::None};
+        std::string who{}, to{};  // when the signal says so itself
     };
     // which: 0, or 1 for the second frequency of a dual watch. audio: 48 kHz, before the squelch.
     void feed(int which, const Channel& c, const std::vector<float>& audio);
     void end(int which);  // the receiver has gone elsewhere
+
+    // Seconds of the transmission being written to the card right now, or below 0 when none is.
+    float writing() const;
 
     // For the screen.
     std::vector<Clip> list() const;  // newest first
@@ -73,6 +80,7 @@ private:
         float good{0}, quiet{0}, loudest{0};
         float as[static_cast<size_t>(Tag::Count)]{};  // seconds it sounded like each kind
         long written{0};
+        std::vector<float> loud;  // every 50 ms, for the shape
     };
     struct Job {
         enum { Open, Data, Keep, Drop } what{Data};
@@ -89,6 +97,7 @@ private:
 
     std::string dir_;
     Take takes_[2];
+    std::atomic<float> writing_[2]{-1.f, -1.f};
     long next_id_{1};  // radio thread only, after the constructor
 
     mutable std::mutex m_;

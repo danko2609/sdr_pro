@@ -6,11 +6,13 @@
 #include <complex>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <random>
 #include <string>
 #include <thread>
 
 #include "dsp.h"
+#include "decode.h"
 #include "source.h"
 
 namespace {
@@ -77,7 +79,7 @@ std::vector<float> sstv_tones() {
     return t;
 }
 
-enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier, Acars, Sstv, Gsm };
+enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier, Acars, Sstv, Gsm, Dmr, Aprs };
 struct Station {
     double freq;
     Sig type;
@@ -86,6 +88,9 @@ struct Station {
     std::vector<uint8_t> bits{};
     double phase{0}, mod{0};
     std::vector<double> starts{};  // ACARS: the tone's phase at the start of each bit, in cycles
+    long burst{-1};                // DMR: the one being sent, its levels, and the end of the one before
+    std::vector<float> levels{};
+    float before{0};
 };
 
 // An ACARS block as a plane sends it: bits low first, each character with odd parity, then
@@ -118,6 +123,143 @@ void acars_station(Station& s, const std::string& body) {
         }
 }
 
+// APRS packets from made-up stations: one drives past Zenica, one stands still, one sends its
+// place the short way that car radios use (Mic-E). They take turns, one every two seconds.
+void aprs_station(Station& s) {
+    auto packet = [&](const char* to, const char* from, int ssid, const std::string& info) {
+        std::vector<uint8_t> f;
+        auto call = [&](const char* c, int id, bool last) {
+            const size_t n = std::strlen(c);
+            for (size_t i = 0; i < 6; ++i) f.push_back(static_cast<uint8_t>((i < n ? c[i] : ' ') << 1));
+            f.push_back(static_cast<uint8_t>(0x60 | id << 1 | (last ? 1 : 0)));
+        };
+        call(to, 0, false), call(from, ssid, true);
+        f.push_back(0x03), f.push_back(0xF0);
+        for (char ch : info) f.push_back(static_cast<uint8_t>(ch));
+        const uint16_t crc = crc_x25(f.data(), f.size());
+        f.push_back(static_cast<uint8_t>(crc & 255)), f.push_back(static_cast<uint8_t>(crc >> 8));
+        std::vector<uint8_t> b;
+        auto flag = [&](int n) { while (n--) for (int i = 0; i < 8; ++i) b.push_back(0x7E >> i & 1); };
+        flag(30);
+        int ones = 0;
+        for (uint8_t c : f)
+            for (int i = 0; i < 8; ++i) {
+                b.push_back(c >> i & 1);
+                ones = c >> i & 1 ? ones + 1 : 0;
+                if (ones == 5) b.push_back(0), ones = 0;
+            }
+        flag(3);
+        // A nought changes the tone, a one keeps it. 2 for 1200 Hz, 1 for 2200 Hz, 0 for silence.
+        uint8_t tone = 2;
+        for (uint8_t bit : b) s.bits.push_back(tone = bit ? tone : static_cast<uint8_t>(3 - tone));
+        while (s.bits.size() % 2400) s.bits.push_back(0);
+    };
+    for (int i = 0; i < 6; ++i) {
+        char t[80];
+        std::snprintf(t, sizeof t, "!44%05.2fN/017%05.2fE>135/032On the road", 18.0 - i * 1.4, 38.0 + i * 2.9);
+        packet("APRS", "E70XXC", 9, t);
+        packet("APRS", "E70XXE", 0, "!4332.10N/01817.40E_225/004t041h71b10122");
+        packet("TT2W30", "E70XXF", 7, std::string("`") + static_cast<char>(18 + 28) + static_cast<char>(12 + 88) + static_cast<char>(40 + 28) + "n;0>/");
+    }
+}
+
+// A DMR repeater for development: made-up radios take turns in slot 1, now and then one talks in
+// slot 2, and between calls both slots carry filler. The numbers are not anybody's.
+struct SimCall {
+    double from, to;  // seconds into the loop
+    int slot;
+    uint32_t who, group;
+    bool secret;
+};
+constexpr double kDmrLoop = 40;
+const std::vector<SimCall>& sim_calls(bool secret) {
+    static const std::vector<SimCall> open = {{1, 11, 0, 9990001, 218, false}, {12.5, 18, 0, 9990002, 218, false}, {19.5, 30, 0, 9990001, 218, false}, {8, 14, 1, 9990003, 91, false}};
+    static const std::vector<SimCall> locked = {{1, 16, 0, 9990455, 9004, true}, {18, 32, 0, 9990456, 9004, true}};
+    return secret ? locked : open;
+}
+
+// One burst of 30 ms, 144 symbols of -3 to 3, the part between the bursts included.
+void dmr_burst(long number, bool secret, std::vector<float>& out) {
+    // Speech of a kind: 36 frames of voice parameters as a radio would code them.
+    static const uint8_t speech[324] = {
+#include "sim_speech.inc"
+    };
+    const int slot = static_cast<int>(number & 1), colour = secret ? 5 : 1;
+    const double at = std::fmod(static_cast<double>(number) * 0.03, kDmrLoop);
+    const SimCall* call = nullptr;
+    for (const SimCall& c : sim_calls(secret))
+        if (c.slot == slot && at >= c.from && at < c.to) call = &c;
+    std::vector<uint8_t> bits;
+    auto put = [&](uint64_t v, int n) { for (int i = n; i-- > 0;) bits.push_back(static_cast<uint8_t>(v >> i & 1)); };
+    auto coded = [](uint32_t w, uint32_t poly, int degree, int top) {  // check bits of a cyclic code, then parity
+        uint32_t r = w;
+        for (int i = top; i >= degree; --i)
+            if (r >> i & 1) r ^= poly << (i - degree);
+        w |= r;
+        return w << 1 | static_cast<uint32_t>(__builtin_popcount(w) & 1);
+    };
+    // Between the bursts: which slot the next one is.
+    static const int where[7] = {0, 4, 8, 12, 14, 18, 22};
+    const int cach[7] = {0, slot, 0, 0, slot, slot, slot};  // with its Hamming (7,4) check bits
+    uint8_t between[24]{};
+    for (int i = 0; i < 7; ++i) between[where[i]] = static_cast<uint8_t>(cach[i]);
+    bits.insert(bits.end(), between, between + 24);
+
+    if (!call) {
+        const double before = std::fmod(at + kDmrLoop - 0.06, kDmrLoop);
+        bool ended = false;
+        for (const SimCall& c : sim_calls(secret)) ended |= c.slot == slot && before >= c.from && before < c.to;
+        const uint32_t type = coded(static_cast<uint32_t>(colour << 4 | (ended ? 2 : 9)) << 11, 0xC75, 11, 18);
+        uint32_t filler = static_cast<uint32_t>(number) * 2654435761u + 7;
+        auto noise = [&](int n) { for (int i = 0; i < n; ++i) filler = filler * 1664525u + 1013904223u, bits.push_back(static_cast<uint8_t>(filler >> 31)); };
+        noise(98);
+        put(type >> 10, 10);
+        put(0xDFF57D75DF5D, 48);
+        put(type & 1023, 10);
+        noise(98);
+    } else {
+        const long n = static_cast<long>((at - call->from) / 0.06 + 0.001);
+        const uint8_t* v = speech + n % 12 * 27;
+        for (int i = 0; i < 108; ++i) bits.push_back(static_cast<uint8_t>(v[i / 8] >> (7 - i % 8) & 1));
+        const int part = static_cast<int>(n % 6);
+        if (part == 0) {
+            put(0x755FD7DF75F7, 48);
+        } else {
+            // Who is calling whom goes out in four pieces, for anybody who joins late.
+            uint8_t lc[9] = {0, 0, static_cast<uint8_t>(call->secret ? 0x40 : 0), static_cast<uint8_t>(call->group >> 16), static_cast<uint8_t>(call->group >> 8), static_cast<uint8_t>(call->group),
+                             static_cast<uint8_t>(call->who >> 16), static_cast<uint8_t>(call->who >> 8), static_cast<uint8_t>(call->who)};
+            int sum = 0;
+            for (uint8_t b : lc) sum += b;
+            sum %= 31;
+            uint8_t d[128]{};
+            int k = 0;
+            for (int r = 0; r < 7; ++r) {
+                for (int c = 0; c < (r < 2 ? 11 : 10); ++c, ++k) d[16 * r + c] = static_cast<uint8_t>(lc[k / 8] >> (7 - k % 8) & 1);
+                if (r >= 2) d[16 * r + 10] = static_cast<uint8_t>(sum >> (6 - r) & 1);
+                static const int check[5][7] = {{0, 1, 2, 3, 5, 7, 8}, {1, 2, 3, 4, 6, 8, 9}, {2, 3, 4, 5, 7, 9, 10}, {0, 1, 2, 4, 6, 7, 10}, {0, 2, 5, 6, 8, 9, 10}};
+                for (int j = 0; j < 5; ++j)
+                    for (int i : check[j]) d[16 * r + 11 + j] ^= d[16 * r + i];
+            }
+            for (int c = 0; c < 16; ++c)
+                for (int r = 0; r < 7; ++r) d[112 + c] ^= d[16 * r + c];
+            uint8_t sent[128];
+            for (int i = 0, b = 0; i < 128; ++i) {
+                sent[i] = d[b];
+                b += 16;
+                if (b > 127) b -= 127;
+            }
+            const int lcss = part == 1 ? 1 : part == 4 ? 2 : part == 5 ? 0 : 3;
+            const uint32_t emb = coded(static_cast<uint32_t>(colour << 3 | (call->secret ? 4 : 0) | lcss) << 8, 0x139, 8, 14);
+            put(emb >> 8, 8);
+            for (int i = 0; i < 32; ++i) bits.push_back(part == 5 ? 0 : sent[(part - 1) * 32 + i]);
+            put(emb & 255, 8);
+        }
+        for (int i = 108; i < 216; ++i) bits.push_back(static_cast<uint8_t>(v[i / 8] >> (7 - i % 8) & 1));
+    }
+    out.clear();
+    for (size_t i = 0; i + 1 < bits.size(); i += 2) out.push_back((bits[i] ? -1.f : 1.f) * (bits[i + 1] ? 3.f : 1.f));
+}
+
 class SimSource final : public Source {
 public:
     SimSource(bool realtime, float ppm) : realtime_(realtime), ppm_(ppm), start_(std::chrono::steady_clock::now()) {
@@ -131,7 +273,18 @@ public:
         st_.push_back({121.0e6, Sig::Am, 0.02f, ""});
         st_.push_back({131.725e6, Sig::Acars, 0.04f, ""});
         acars_station(st_.back(), std::string("2.SP-LWA\x15H12\x02M01ALO0281#DFB REQUEST WEATHER EPWA") + "\x03");
+        st_.back().name = "even";
+        st_.push_back({131.725e6, Sig::Acars, 0.04f, "odd"});
+        acars_station(st_.back(), std::string("2.9A-XXB\x15H13\x02M02AXX0123#M1BPOSN43480E017210,142100,360") + "\x03");
+        st_.push_back({438.8e6, Sig::Dmr, 0.05f, ""});
+        st_.push_back({164.2875e6, Sig::Dmr, 0.04f, "secret"});
+        // Half a conversation on each: a base and its vehicles, without a repeater.
+        st_.push_back({168.5e6, Sig::Nfm, 0.04f, "base"});
+        st_.push_back({163.9e6, Sig::Nfm, 0.03f, "car"});
         st_.push_back({145.6e6, Sig::Nfm, 0.03f, ""});
+        st_.push_back({144.8e6, Sig::Aprs, 0.04f, ""});
+        aprs_station(st_.back());
+        st_.push_back({147.5e6, Sig::Nfm, 0.05f, "turn"});  // as heard by somebody turning round in 24 seconds
         st_.push_back({145.8e6, Sig::Sstv, 0.03f, ""});
         sstv_ = sstv_tones();
         st_.push_back({446.00625e6 + 2 * 12.5e3, Sig::Nfm, 0.04f, ""});
@@ -206,7 +359,14 @@ private:
                     dev = 75000 * (0.45 * tone + 0.15 * side * std::sin(2 * w * p) + 0.09 * std::sin(w * p) + 0.05 * data * std::sin(3 * w * p));
                     break;
                 }
-                case Sig::Nfm: dev = 1800 * std::sin(w * 700 * t) * (0.5 + 0.5 * std::sin(w * 2 * t)) + 500 * std::sin(w * 88.5 * t); break;
+                case Sig::Nfm:
+                    if (*s.name == 't') {
+                        amp *= static_cast<float>(std::pow(10, 0.6 * std::cos(w * (t / 24 - 0.65)) - 0.6));
+                    } else if (*s.name) {  // they take turns, 9 seconds a round
+                        const double at = std::fmod(t, 9);
+                        if (*s.name == 'b' ? at > 4 : at < 4.6 || at > 8.2) continue;
+                    }
+                    dev = 1800 * std::sin(w * 700 * t) * (0.5 + 0.5 * std::sin(w * 2 * t)) + 500 * std::sin(w * 88.5 * t); break;
                 case Sig::Am: amp *= static_cast<float>(1 + 0.6 * std::sin(w * 800 * t) * (0.5 + 0.5 * std::sin(w * 3 * t))); break;
                 case Sig::Fob: if (std::fmod(t, 0.5) > 0.12 || std::fmod(t, 0.001) > 0.0005) continue; break;
                 case Sig::Carrier: break;
@@ -218,6 +378,28 @@ private:
                     else dev = (sym_[static_cast<size_t>(t * 270833.0) & 4095] & 1 ? 1 : -1) * 1625000.0 / 24;
                     break;
                 }
+                case Sig::Dmr: {
+                    const double pos = t * 4800;
+                    const long k = static_cast<long>(pos), burst = k / 144;
+                    if (burst != s.burst) {
+                        s.before = s.levels.empty() ? 0.f : s.levels.back();
+                        dmr_burst(burst, *s.name != 0, s.levels);
+                        s.burst = burst;
+                    }
+                    const size_t i = static_cast<size_t>(k % 144);
+                    // From one level to the next in a third of a symbol.
+                    const float now = s.levels[i], last = i ? s.levels[i - 1] : s.before, turn = std::min(1.f, static_cast<float>(pos - static_cast<double>(k)) * 3);
+                    dev = 648 * (last + (now - last) * turn);
+                    break;
+                }
+                case Sig::Aprs: {
+                    const double pos = std::fmod(t * 1200, static_cast<double>(s.bits.size()));
+                    const int tone = s.bits[static_cast<size_t>(pos)];
+                    if (!tone) continue;
+                    s.mod = std::fmod(s.mod + (tone == 2 ? 1200 : 2200) * dt, 1.0);
+                    dev = 3000 * std::sin(w * s.mod);
+                    break;
+                }
                 case Sig::Sstv: {
                     const float hz = sstv_[static_cast<size_t>(t * 10000) % sstv_.size()];
                     if (hz <= 0) continue;
@@ -226,6 +408,7 @@ private:
                     break;
                 }
                 case Sig::Acars: {  // a burst every 0.8 seconds, the carrier only while it lasts
+                    if (static_cast<long>(t / 0.8) % 2 != (*s.name == 'o')) continue;
                     const double at = std::fmod(t, 0.8) * 2400;
                     const size_t k = static_cast<size_t>(at);
                     if (k >= s.starts.size()) continue;

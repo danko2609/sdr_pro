@@ -224,6 +224,7 @@ public:
     bool dmr() const { return dmr_on_ && !dmr_.status().empty(); }
     DmrDecoder::Brief brief() const { return dmr_on_ ? dmr_.brief() : DmrDecoder::Brief{}; }
     std::vector<DmrDecoder::Fact> detail() const { return dmr_on_ ? dmr_.lesson(dmr_known_) : std::vector<DmrDecoder::Fact>{}; }
+    DmrDecoder::Live live() const { return dmr_on_ ? dmr_.live() : DmrDecoder::Live{}; }
     int dcs() const { return dcs_on_ ? dcs_.code() : -1; }  // digital squelch code, -1 for none
     // DMR speech, from any call that is not encrypted.
     bool voice_here() const { return dmr_on_ && dmr_.voice_on(); }

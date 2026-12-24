@@ -9,8 +9,15 @@
 #include "bandplan.h"
 #include "cliplog.h"
 #include "engine.h"
+#include "geo.h"
 #include "gfx.h"
+#include "lessons.h"
+#include "listen.h"
+#include "morse.h"
+#include "msglog.h"
+#include "pairs.h"
 #include "platform.h"
+#include "stations.h"
 #include "store.h"
 
 class Ui {
@@ -25,8 +32,12 @@ public:
     void finish();  // saves everything
 
 private:
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Messages, Data, About, Hunt, Sky, Log };
-    enum class Entry { None, Frequency, Name, Pair };
+    Engine& eng_;
+    Store& store_;
+    ClipLog& log_;
+    Settings& set_;
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map };
+    enum class Entry { None, Frequency, Name, Pair, Town };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
     void apply();
@@ -46,7 +57,6 @@ private:
     void key_bands(const KeyPress& k);
     void key_saved(const KeyPress& k);
     void key_options(const KeyPress& k);
-    void key_messages(const KeyPress& k);
     void key_log(const KeyPress& k);
     void key_entry(const KeyPress& k);
     void key_identify(const KeyPress& k);
@@ -59,8 +69,138 @@ private:
     void draw_saved(Canvas& c);
     void draw_options(Canvas& c);
     void draw_help(Canvas& c);
-    void draw_messages(Canvas& c);
     void draw_log(Canvas& c);
+    void draw_waterfall(Canvas& c);
+
+    // The listening screens, in faces.cpp
+    Face face() const;
+    void listen_tick(long now);
+    bool on_air() const;  // something is being received here
+    void head(Canvas& c);
+    int log_mark(Canvas& c, int right);  // returns the x where it starts
+    void draw_face(Canvas& c);
+    void face_fm(Canvas& c);
+    void face_voice(Canvas& c);
+    void face_air(Canvas& c);
+    void face_dmr(Canvas& c);
+    void face_raw(Canvas& c);
+    void face_balloon(Canvas& c);
+    void face_sensors(Canvas& c);
+    void face_reports(Canvas& c, bool aircraft);
+    void voice_bars(Canvas& c, int x, int middle, int w, int h, Rgb col, bool live);
+    void over_strip(Canvas& c, int x, int y, int w, int h, Rgb strong, Rgb weak);
+    void lane(Canvas& c, int y, int which);
+    const Overs& overs() const;
+    // The keys behind Tab
+    void key_sheet(const KeyPress& k);
+    void draw_sheet(Canvas& c);
+    int section() const;
+    void open_section(int i);
+    void raw_toggle();
+    void log_toggle();
+    void hunt_here();
+    bool sheet_{false};
+    int sheet_at_{0};
+    bool esc_home_{false};  // the Esc being held went down on the listening screen
+    bool raw_{false};
+    double listen_freq_{0};
+    long dmr_at_{0}, voice_at_{0};  // when each was last heard here
+    std::deque<float> levels_;      // loudness, newest first
+    float level_top_{0.02f}, vu_left_{0}, vu_right_{0};
+    std::map<long, Overs> overs_;   // by kHz
+    std::vector<std::pair<long, BalloonFix>> flight_;  // seconds, and where the balloon was
+
+    // Learn, in learn.cpp and morse_ui.cpp
+    enum class Page { Home, Chapter, Lesson, Question, Find, Hear, Words, Send, Chart };
+    void open_learn();
+    void open_lesson(LessonAt at, bool from_listening = false);
+    void learn_here();  // the lesson for what is being heard
+    void turn(Page p);
+    void key_learn(const KeyPress& k);
+    void key_home(const KeyPress& k);
+    void key_chapter(const KeyPress& k);
+    void key_lesson(const KeyPress& k);
+    void key_question(const KeyPress& k);
+    void key_find(const KeyPress& k);
+    void learn_tick(long now);
+    void draw_learn(Canvas& c);
+    void draw_home(Canvas& c);
+    void draw_chapter(Canvas& c);
+    void draw_lesson(Canvas& c);
+    void draw_question(Canvas& c);
+    void draw_find(Canvas& c);
+    std::string now_here(Now n) const;  // what the lesson is about, on the channel received now
+    const Lesson& lesson() const { return chapters()[static_cast<size_t>(learn_chapter_)].lessons[static_cast<size_t>(learn_lesson_)]; }
+    Page page_{Page::Home};
+    Progress progress_;
+    int learn_tile_{0}, learn_chapter_{0}, learn_row_{0}, learn_top_{0}, learn_lesson_{0}, learn_step_{0};
+    bool learn_direct_{false};  // opened from the listening screen, so Esc goes back there
+    bool learn_found_{false};   // opened from the search
+    long learn_at_{0};          // when this step came up
+    int pick_{0}, picked_answer_{-1};
+    std::string find_;
+    std::vector<LessonAt> found_;
+    int find_row_{0};
+    Canvas small_;              // for the picture beside a list
+    // The Morse school
+    static constexpr int kMorseRows = 6;  // what comes before the lessons in its list
+    void key_morse_row(const KeyPress& k);
+    std::string morse_row(int i, bool value) const;
+    void say(const std::string& text, const morse::Timing& t);
+    void lamps(Canvas& c, int x, int y, const std::string& code, int size, Rgb ink, float since) const;
+    void next_task(long now);
+    void check_task(long now);
+    void key_hear(const KeyPress& k);
+    void key_send(const KeyPress& k);
+    void key_chart(const KeyPress& k);
+    void morse_tick(long now);
+    void draw_hear(Canvas& c);
+    void draw_send(Canvas& c);
+    void draw_chart(Canvas& c);
+    enum class Task { Meet, Ask, Right, Wrong, Grown, Rest };
+    morse::Course course_;
+    morse::Fist fist_;
+    Task task_{Task::Rest};
+    std::string asked_, typed_;
+    long task_at_{0}, said_at_{0};
+    float said_for_{0};
+    morse::Timing said_timing_;
+    long say_id_{0};
+    int missed_{0};       // in a row without an answer
+    long school_at_{0};   // when this sitting began
+    char sent_{0}, chart_{0};
+
+    // The log, in logs.cpp
+    enum class LogShow { Here, Groups, Clips, Messages };
+    struct Group {
+        double freq{0};
+        int clips{0}, messages{0};
+        long last{0};
+        int hours[24]{};
+        std::string kind;
+        Rgb ink{0};
+    };
+    void open_log(int tab);
+    bool log_back();  // one step back inside the log; false when there is none
+    void take_messages();
+    void save_picture(Picture& p, long when);
+    std::vector<int> clip_rows() const;
+    std::vector<int> message_rows() const;
+    const std::vector<Group>& groups();
+    void draw_clips(Canvas& c, const std::vector<int>& rows, bool with_freq);
+    void draw_notes(Canvas& c, const std::vector<int>& rows, bool with_freq);
+    void draw_groups(Canvas& c);
+    void draw_reading(Canvas& c, const Message& m);
+    void log_tune(double f, Mode m);
+    std::string place_name(double f) const;
+    void play_new();
+    LogShow log_show_{LogShow::Here};
+    bool log_from_groups_{false};
+    int log_tab_{0};         // 0 recordings, 1 messages
+    double log_freq_{0};
+    int log_row_{0}, log_top_{0};
+    std::vector<Group> groups_;
+    uint64_t groups_key_{0};
     void play_clip(int row);
     void stop_clip();
     void clean_step();
@@ -76,12 +216,65 @@ private:
     float last_symbols_{0};
     void draw_dual(Canvas& c);
     void pane(Canvas& c, int y, int h, double freq, Mode m, const std::vector<float>& data, bool focus, bool open, bool live);
-    struct PairGuess {
-        double freq;
-        std::string why;
-        int score;
-    };
+    using PairGuess = PairFinder::Candidate;
     std::vector<PairGuess> pair_guesses(double hz) const;
+    enum class PairCard { None, Notice, Repeater, Input };  // in pair_ui.cpp
+    PairCard pair_card();
+    bool key_pair_card(const KeyPress& k);  // true when the card took it
+    void draw_pair_card(Canvas& c, PairCard card);
+    void draw_pair(Canvas& c);
+    void pair_tick(long now);
+    void dual_on(int chosen);
+    void dual_off();
+    // The map, in map_ui.cpp
+    enum class MapPage { Live, Station, Where, Turn, Source };
+    void open_map();
+    void find_source();
+    void map_tick(long now);
+    void map_sources();
+    double map_freq() const;
+    bool has_home() const;
+    std::vector<const Station*> map_list() const;
+    MapView map_wanted() const;
+    void key_map(const KeyPress& k);
+    void key_where(const KeyPress& k);
+    void key_turn(const KeyPress& k);
+    void key_town(const KeyPress& k);
+    void ask_town();
+    void draw_map(Canvas& c);
+    void draw_marks(Canvas& c, const MapView& v, const std::vector<const Station*>& list);
+    void draw_where(Canvas& c);
+    void draw_turn(Canvas& c);
+    void draw_source(Canvas& c);
+    void draw_town(Canvas& c);
+    MapData map_;
+    Stations stations_;
+    Bearings bearings_;
+    MapPage map_page_{MapPage::Live};
+    MapView map_shown_;
+    Canvas map_base_;             // the land and towns, drawn again only when the view moves
+    bool map_moved_{true}, map_all_{false}, map_filled_{false};
+    double map_km_{0};            // the width picked with W and E, 0 to fit what there is
+    std::string map_pick_;
+    uint32_t map_talk_[2]{};      // who the map shows talking in each slot
+    Town map_home_[2];
+    bool map_home_known_[2]{};
+    std::string map_name_[2];
+    Place where_;                 // under the cross
+    double where_km_{40};
+    bool where_for_turn_{false};  // for a direction, not as the person's own place
+    std::vector<Town> towns_;
+    int town_row_{0};
+    Turn turn_;
+    int turn_way_{0}, turn_n_{0};
+    long turning_since_{0};
+    uint64_t turn_frame_{0};
+    float turn_sum_{0};
+    PairFinder finder_;
+    KnownPairs known_;
+    double pair_asked_{0};           // dual watch was asked for on a repeater, so it is explained first
+    double pair_heard_{0};           // the second frequency when the receiver was last looked at
+    std::vector<long> pair_closed_;  // kHz where the notice was sent away
     void dual_toggle();
     void next_pair();
     int pair_at_{0};  // which guess is in use, for G
@@ -98,7 +291,8 @@ private:
     void draw_entry(Canvas& c);
     void draw_missing(Canvas& c);
     void title(Canvas& c, const std::string& left, const std::string& right);
-    void hints(Canvas& c, const std::string& s);
+    // "Key What it does" pairs separated by |; ~ is a space inside the key. keys adds Tab at the end.
+    void hints(Canvas& c, const std::string& s, bool keys = false);
     void add_waterfall_row();
     void sort_hits();
     std::string station_label() const;
@@ -107,10 +301,6 @@ private:
     std::string option_value(int row) const;
     void stop_identify();
 
-    Engine& eng_;
-    Store& store_;
-    ClipLog& log_;
-    Settings& set_;
     Snapshot snap_;
     View view_{View::Explore};
     bool quit_{false}, dirty_{true}, mute_{false};
@@ -141,19 +331,16 @@ private:
     bool moved_{false};
     double picked_{0};  // frequency opened from the list, so D can return to it
 
-    std::vector<Message> messages_;
-    int message_row_{0}, unread_{0};
+    MessageLog messages_;
+    int unread_{0};
     bool reading_{false};  // one message shown whole
 
     // Transmission log
     std::vector<Clip> clips_;  // newest first
     uint64_t clips_version_{0};
     int clips_new_{0};         // not heard yet
-    long clip_id_{0};          // the one picked
-    int clip_top_{0};
     long clip_playing_{0};
     bool clips_all_{false};    // going through the new ones
-    long clips_clear_until_{0};
 
     int band_row_{0}, band_top_{0};
     int saved_row_{0}, saved_top_{0};
