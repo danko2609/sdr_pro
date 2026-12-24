@@ -24,6 +24,8 @@ std::string compass_word(double degrees);  // "north", "south-west"
 std::string place_text(const Place& p);    // "44.120 N 18.030 E"
 std::string plain(const std::string& utf8);  // accents taken off, lower case
 
+class Streets;
+
 struct Town {
     std::string name;
     Place at;
@@ -52,7 +54,8 @@ public:
     bool open_beside_program();  // ../share/map.bin, or assets/map/map.bin when run from the source
     bool ready() const { return data_ != nullptr; }
     // Land, water, borders, roads and the names of the larger towns.
-    void draw(Canvas& c, const MapView& v) const;
+    // With streets, those take the place of its roads and rivers where there are any.
+    void draw(Canvas& c, const MapView& v, const Streets* streets = nullptr) const;
     // Towns for a name being typed, the best first; country "" for any.
     std::vector<Town> towns(const std::string& name, const std::string& country, size_t most, bool whole_name = false) const;
     // Where an amateur's home town is. The country comes from the radio number's first digits.

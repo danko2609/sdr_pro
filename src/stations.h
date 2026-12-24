@@ -60,11 +60,13 @@ struct Turn {
     bool fit(double& degrees, double& give) const;
 };
 
+// One reading at one place: a direction, how strong the signal is there, or both.
 struct Bearing {
     double freq{0};
     Place from;
-    double degrees{0}, give{20};
+    double degrees{0}, give{20};  // give 0: no direction, only the strength
     long when{0};
+    double level{0};              // dB over the noise, 0 when not measured
 };
 
 struct Fix {
@@ -72,7 +74,9 @@ struct Fix {
     Place at;
     double major{0}, minor{0}, angle{0};  // km from the middle, and degrees from north, of the likely area
 };
-// Where the directions meet. They must have been taken from different places.
+// Where the directions meet and the strengths point to. A signal loses about 10 dB each time the
+// distance doubles, so several strengths narrow the place down as one gets close, where directions
+// are misled by walls. They must have been taken at different places.
 Fix cross(const std::vector<Bearing>& b);
 
 class Bearings {  // kept in a small file
@@ -80,6 +84,7 @@ public:
     explicit Bearings(std::string path);
     std::vector<Bearing> on(double freq) const;
     std::vector<double> freqs() const;
+    const Fix& fix(double freq) const;  // cross() of them, worked out once
     void add(const Bearing& b);
     void drop_last(double freq);
 
@@ -87,4 +92,6 @@ private:
     void save() const;
     std::string path_;
     std::vector<Bearing> all_;
+    mutable double fix_freq_{0};
+    mutable Fix fix_;
 };

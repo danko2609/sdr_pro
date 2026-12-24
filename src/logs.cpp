@@ -53,10 +53,9 @@ void Ui::take_messages() {
         stations_.message(m);
         if (!fresh || m.kind == "DMR") continue;  // who calls whom is on the DMR screen already
         const Face f = face();
-        const bool shown = (view_ == View::Explore && here && !set_.waterfall && !dual() && (f == Face::AirData || f == Face::Balloon || f == Face::Sensors || f == Face::Reports)) || view_ == View::Log;
+        const bool shown = (view_ == View::Explore && here && !set_.waterfall && !dual() && (f == Face::AirData || f == Face::Balloon || f == Face::Sensors || f == Face::Reports || f == Face::Dmr)) || view_ == View::Log;
         if (shown || view_ == View::Map) continue;
-        ++unread_;
-        toast(m.kind + ": " + m.from, 2200);
+        ++unread_;  // the J mark at the top counts them; nothing pops up over what is on the screen
     }
 }
 

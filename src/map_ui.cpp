@@ -58,7 +58,7 @@ std::vector<const Station*> Ui::map_list() const {
 // The places that crossed directions gave, one a frequency.
 void Ui::map_sources() {
     for (double f : bearings_.freqs()) {
-        const Fix x = cross(bearings_.on(f));
+        const Fix x = cross(bearings_.on(f));  // not the kept one, which is for the frequency in use
         const std::string name = mhz(f);
         if (!x.ok) {
             stations_.forget(f, "Source");
@@ -66,7 +66,7 @@ void Ui::map_sources() {
         }
         Station& s = stations_.put(name);
         s.name = name, s.kind = "Source", s.freq = f, s.at = x.at, s.placed = true;
-        s.text = "Found from " + std::to_string(bearings_.on(f).size()) + " directions, give or take " + far(x.major);
+        s.text = "Found from " + std::to_string(bearings_.on(f).size()) + " readings, give or take " + far(x.major);
         s.heard = std::max(s.heard, bearings_.on(f).back().when);
     }
 }
@@ -104,6 +104,11 @@ void Ui::map_tick(long now) {
     }
     if (view_ != View::Map) return;
     dirty_ = true;
+    if (level_since_) {
+        if (here && snap_.snr > 3 && snap_.frame != turn_frame_) level_seen_.push_back(snap_.snr);
+        turn_frame_ = snap_.frame;
+        if (now - level_since_ > 6000) strength_done();
+    }
     if (map_page_ == MapPage::Turn && turning_since_) {
         const bool heard = here && snap_.snr > 4 && snap_.frame != turn_frame_;
         turn_frame_ = snap_.frame;
@@ -142,8 +147,11 @@ MapView Ui::map_wanted() const {
     const auto list = map_list();
     const Station* pick = map_pick_.empty() ? nullptr : stations_.find(map_pick_);
     if (map_page_ == MapPage::Source) {
-        for (const Bearing& b : bearings_.on(set_.freq)) in.push_back(b.from), in.push_back(go_from(b.from, b.degrees, 4));
-        const Fix f = cross(bearings_.on(set_.freq));
+        const Fix& f = bearings_.fix(set_.freq);
+        for (const Bearing& b : bearings_.on(set_.freq)) {
+            in.push_back(b.from);
+            if (b.give > 0 && !f.ok) in.push_back(go_from(b.from, b.degrees, 4));
+        }
         if (f.ok)
             for (int d : {0, 90, 180, 270}) in.push_back(go_from(f.at, d, f.major * 1.3));
         v.cx = 110;
@@ -171,9 +179,12 @@ MapView Ui::map_wanted() const {
     v.middle = {(lo.lat + hi.lat) / 2, (lo.lon + hi.lon) / 2};
     const double wide = (hi.lon - lo.lon) * 111.19 * std::cos(v.middle.lat * M_PI / 180), tall = (hi.lat - lo.lat) * 111.19;
     const double across = v.cx < 160 ? 170 : 270, down = 96;  // pixels that may be used
-    const double least = map_page_ == MapPage::Source ? 6 : map_page_ == MapPage::Station ? 45 : 60;
-    v.km = std::clamp(std::max({wide * 320 / across, tall * 320 / down, least}), 4., 9000.);
+    const double least = map_page_ == MapPage::Source ? 0.5 : map_page_ == MapPage::Station ? 45 : 60;
+    v.km = std::clamp(std::max({wide * 320 / across, tall * 320 / down, least}), 0.4, 9000.);
     if (pick && pick->placed && map_km_ > 0) v.middle = pick->at;
+    if (map_page_ == MapPage::Source && map_km_ > 0 && bearings_.fix(set_.freq).ok) v.middle = bearings_.fix(set_.freq).at;
+    // Close enough for streets, one's own is what to look at.
+    else if (!pick && map_page_ == MapPage::Live && map_km_ > 0 && map_km_ < 30 && has_home()) v.middle = {set_.home_lat, set_.home_lon};
     if (map_km_ > 0) v.km = map_km_;
     return v;
 }
@@ -185,13 +196,13 @@ void Ui::key_map(const KeyPress& k) {
     if (map_page_ == MapPage::Turn) return key_turn(k);
     const bool in = ch == 'e' || k.key == Key::Right, out = ch == 'w' || k.key == Key::Left;
     if (in || out) {
-        map_km_ = std::clamp((map_km_ > 0 ? map_km_ : map_wanted().km) * (in ? 0.62 : 1.6), 4., 9000.);
+        map_km_ = std::clamp((map_km_ > 0 ? map_km_ : map_wanted().km) * (in ? 0.62 : 1.6), 0.3, 9000.);
         return;
     }
     if (map_page_ == MapPage::Source) {
         if (back) map_page_ = MapPage::Live, map_km_ = 0;
-        else if (k.key == Key::Enter || ch == 's') find_source();
-        else if (ch == 'd') bearings_.drop_last(set_.freq), map_sources(), map_km_ = 0, toast("Last direction removed", 1400);
+        else if (k.key == Key::Enter || ch == 's' || ch == 'm') find_source(ch == 'm');
+        else if (ch == 'd') bearings_.drop_last(set_.freq), map_sources(), map_km_ = 0, toast("Last one removed", 1400);
         return;
     }
     const auto list = map_list();
@@ -217,9 +228,9 @@ void Ui::key_map(const KeyPress& k) {
             map_all_ = !map_all_, map_pick_.clear(), map_km_ = 0, map_page_ = MapPage::Live;
             return toast(map_all_ ? "Everybody, on every frequency" : "Only " + mhz(set_.freq), 1600);
         case 'p':
-            where_for_turn_ = false;
+            where_for_turn_ = where_for_level_ = false;
             where_ = has_home() ? Place{set_.home_lat, set_.home_lon} : map_wanted().middle;
-            where_km_ = has_home() ? 40 : 600;
+            where_km_ = !has_home() ? 600 : streets_.covers(where_) ? 1.5 : 40;
             map_page_ = MapPage::Where;
             if (!has_home()) ask_town();
             return;
@@ -339,7 +350,7 @@ void Ui::draw_map(Canvas& c) {
         map_shown_.cx = want.cx, map_shown_.gap = want.gap;
         map_moved_ = true;
     }
-    if (map_moved_) map_.draw(map_base_, map_shown_), map_moved_ = false;
+    if (map_moved_) map_.draw(map_base_, map_shown_, &streets_), map_moved_ = false;
     c.px = map_base_.px;
     if (map_page_ == MapPage::Where) return draw_where(c);
     if (map_page_ == MapPage::Source) return draw_source(c);
@@ -385,6 +396,7 @@ void Ui::draw_map(Canvas& c) {
         if (s.home) fact("Registered in", s.town);
         if (s.reports > 1) fact("Reports", std::to_string(s.reports));
         if (s.placed && !s.home) {
+            if (const std::string on = street_text(s.at, 150); !on.empty()) fact("Street", on);
             fact("Position", fmt("%.3f, ", s.at.lat) + fmt("%.3f", s.at.lon));
         }
         return hints(c, I_UP I_DOWN " Next station|" + std::string(s.kind == "Source" ? I_ENTER " Directions" : I_ENTER " Messages") + "|T Tune there|Esc Back");
@@ -434,41 +446,58 @@ void Ui::key_town(const KeyPress& k) {
     if (k.key == Key::Tab) return void(town_row_ = n ? (town_row_ + 1) % n : 0);
     if (k.key == Key::Enter) {
         Place p;
-        if (typed_place(text_, p)) where_ = p, where_km_ = 10;
-        else if (n) where_ = towns_[static_cast<size_t>(town_row_)].at, where_km_ = 40;
+        if (typed_place(text_, p)) where_ = p, where_km_ = streets_.covers(p) ? 1 : 10;
+        else if (n) {
+            const Found& f = towns_[static_cast<size_t>(town_row_)];
+            where_ = f.at, where_km_ = f.street ? 0.7 : streets_.covers(f.at) ? 5 : 40;
+        }
         else return;
         entry_ = Entry::None;
         return;
     }
     if (k.key == Key::Backspace) text_.pop_back();
-    else if (k.ch >= 32 && text_.size() < 24) text_ += k.ch;
+    else if (k.ch >= 32 && text_.size() < 32) text_ += k.ch;
     town_row_ = 0;
-    towns_ = map_.towns(trim(text_), "", 4);
+    towns_.clear();
+    const std::string t = trim(text_);
+    if (t.empty()) return;
+    const bool know = has_home() || where_km_ < 100;
+    const auto streets = t.size() > 1 ? streets_.find(t, know ? &where_ : nullptr, 5) : std::vector<Street>();
+    const auto towns = map_.towns(t, "", 5);
+    // A few towns, then streets; more of one kind when there is little of the other.
+    const size_t first = std::min(towns.size(), std::max<size_t>(t.size() < 4 ? 3 : 2, 4 - std::min<size_t>(4, streets.size())));
+    for (size_t i = 0; i < first; ++i) towns_.push_back({towns[i].name, towns[i].country, towns[i].at, false});
+    for (const Street& x : streets)
+        if (towns_.size() < 4) towns_.push_back({x.name, x.town, x.at, true});
 }
 
 void Ui::draw_town(Canvas& c) {
     c.rect(0, 0, Canvas::W, Canvas::H, kInk, 190);
     c.round_rect(19, 24, 282, 126, 8, kLine), c.round_rect(20, 25, 280, 124, 7, kPanel);
-    c.text(font_small, 32, 30, where_for_turn_ ? "Which town are you in or near?" : "Which town do you live in or near?", kDim);
-    if (towns_.empty()) c.text(font_tiny, 32, 116, "Towns: GeoNames, CC BY 4.0. Map: Natural Earth", kDim);
+    c.text(font_small, 32, 30, where_for_turn_ || where_for_level_ ? "Which street or town are you in?" : "Your street or town?", kDim);
+    if (towns_.empty()) c.text(font_tiny, 32, 116, streets_.ready() ? "Streets: (c) OpenStreetMap contributors, Overture" : "Towns: GeoNames, CC BY 4.0. Map: Natural Earth", kDim);
     const int x = c.text(font_title, 32, 43, Canvas::fit(font_title, text_, 240), kAmber);
     if (millis() / 400 % 2) c.rect(x + 2, 44, 2, 17, kText);
     Place p;
     if (typed_place(text_, p)) c.text(font_body, 32, 68, place_text(p), kText);
-    else if (towns_.empty()) c.text(font_small, 32, 68, text_.empty() ? "Type its first letters. Coordinates work too:" : "No town begins with that", kDim), c.text(font_small, 32, 82, text_.empty() ? "44.203, 17.907" : "", kDim);
+    else if (towns_.empty()) c.text(font_small, 32, 68, text_.empty() ? "First letters are enough. Add the town if you like:" : "Nothing begins with that", kDim), c.text(font_small, 32, 82, text_.empty() ? streets_.ready() ? "\"titova zen\", or a position: 44.203, 17.907" : "44.203, 17.907" : "", kDim);
     else
         for (size_t i = 0; i < towns_.size(); ++i) {
             const int y = 66 + static_cast<int>(i) * 16;
             const bool on = static_cast<int>(i) == town_row_;
             if (on) c.round_rect(27, y - 1, 266, 16, 5, kLine);
-            c.text(font_body, 32, y, Canvas::fit(font_body, towns_[i].name, 200), on ? kText : kDim);
-            c.text_right(font_small, 288, y + 1, towns_[i].country, kDim);
+            c.text(font_body, 32, y, Canvas::fit(font_body, towns_[i].name, towns_[i].street ? 160 : 200), on ? kText : kDim);
+            c.text_right(font_small, 288, y + 1, Canvas::fit(font_small, towns_[i].in, 92), towns_[i].street ? kMint : kDim);
         }
     c.text(font_small, 32, 133, I_ENTER " Go there   Tab Next one   Esc Cancel", kDim);
 }
 
 void Ui::key_where(const KeyPress& k) {
     const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
+    if (level_since_) {  // it is measuring: only stopping makes sense
+        if (k.key == Key::Esc || k.key == Key::Backspace) level_since_ = 0;
+        return;
+    }
     const float step = k.repeat ? 10 : 4;
     MapView v;
     v.middle = where_, v.km = where_km_;
@@ -478,9 +507,11 @@ void Ui::key_where(const KeyPress& k) {
         case Key::Up: where_ = v.at(160, 86 - step); return;
         case Key::Down: where_ = v.at(160, 86 + step); return;
         case Key::Esc:
-        case Key::Backspace: map_page_ = where_for_turn_ && !bearings_.on(set_.freq).empty() ? MapPage::Source : MapPage::Live; return;
+        case Key::Backspace: map_page_ = (where_for_turn_ || where_for_level_) && !bearings_.on(set_.freq).empty() ? MapPage::Source : MapPage::Live; return;
         case Key::Enter:
-            if (where_for_turn_) {
+            if (where_for_level_) {
+                level_since_ = millis(), level_seen_.clear();
+            } else if (where_for_turn_) {
                 turn_ = Turn();
                 turn_way_ = 0, turning_since_ = 0;
                 map_page_ = MapPage::Turn;
@@ -490,12 +521,13 @@ void Ui::key_where(const KeyPress& k) {
                 set_.home_name = map_.nearest(where_, 60, t) ? t.name : "";
                 settings_at_ = millis() + 500;
                 map_page_ = MapPage::Live, map_km_ = 0;
-                toast(set_.home_name.empty() ? "Your place is set" : "Your place: near " + set_.home_name, 2000);
+                const std::string on = street_text(where_, 80);
+                toast(!on.empty() ? "Your place: " + on : set_.home_name.empty() ? "Your place is set" : "Your place: near " + set_.home_name, 2000);
             }
             return;
         default: break;
     }
-    if (ch == 'e' || ch == 'w') where_km_ = std::clamp(where_km_ * (ch == 'e' ? 0.5 : 2), 2., 5000.);
+    if (ch == 'e' || ch == 'w') where_km_ = std::clamp(where_km_ * (ch == 'e' ? 0.5 : 2), 0.25, 5000.);
     if (ch == 't') ask_town();
 }
 
@@ -507,19 +539,46 @@ void Ui::draw_where(Canvas& c) {
         c.line(x + 5 * a, y, x + 15 * a, y, 1.6f, kAmber), c.line(x, y + 5 * a, x, y + 15 * a, 1.6f, kAmber);
     }
     c.rect(0, 0, Canvas::W, 20, kInk, 215);
-    c.text(font_body, 8, 2, where_for_turn_ ? "Where are you standing now?" : "Where do you listen from?", kText);
+    c.text(font_body, 8, 2, where_for_turn_ || where_for_level_ ? "Where are you standing now?" : "Where do you listen from?", kText);
     c.text_right(font_small, 312, 4, far(where_km_) + " across", kDim);
-    panel(c, 8, 128, 200, 20);
+    panel(c, 8, 128, 232, 20);
     Town t;
     const std::string near = map_.nearest(where_, 60, t) ? km_between(t.at, where_) < 1.5 ? "In " + t.name : far(km_between(t.at, where_)) + " from " + t.name : place_text(where_);
-    c.text(font_small, 14, 132, Canvas::fit(font_small, near, 188), kText);
+    const std::string on = street_text(where_, 120);
+    c.text(font_small, 14, 132, Canvas::fit(font_small, on.empty() ? near : on, 220), kText);
     c.rect(0, 153, Canvas::W, 17, kInk, 225);
-    hints(c, "Arrows Move|W~E Zoom|T Town|" I_ENTER " Here|Esc Back");
+    if (level_since_) {
+        const float p = std::clamp(static_cast<float>(millis() - level_since_) / 6000, 0.f, 1.f);
+        panel(c, 40, 34, 240, 34);
+        c.text(font_body, 50, 36, "Turn round slowly, once", kMint);
+        c.text_right(font_body, 270, 36, snap_.snr > 3 ? fmt("%.0f dB", snap_.snr) : "Quiet", snap_.snr > 3 ? kAmber : kDim);
+        c.round_rect(50, 56, 220, 6, 3, kLine), c.round_rect(50, 56, std::max(6, static_cast<int>(220 * p)), 6, 3, kMint);
+        return hints(c, "Esc Stop");
+    }
+    hints(c, std::string(I_ENTER) + (where_for_level_ ? " Measure" : " Here") + "|T Street|Arrows Move|W~E Zoom|Esc Back");
 }
 
 // ---------------------------------------------------------------- finding a source
 
-void Ui::find_source() {
+// "Titova, by Skolska" for a spot in a street, or nothing.
+std::string Ui::street_text(const Place& p, double within) const {
+    std::string a, b;
+    if (!streets_.nearest(p, within, a, b)) return "";
+    return b.empty() ? a : a + ", by " + b;
+}
+
+void Ui::strength_done() {
+    level_since_ = 0;
+    if (level_seen_.size() < 8) return toast("Nothing was on the air. Wait for it, then Enter", 2200);
+    // The best while turning: one's own body is out of the way then.
+    std::sort(level_seen_.begin(), level_seen_.end());
+    const float best = level_seen_[level_seen_.size() * 9 / 10];
+    bearings_.add({set_.freq, where_, 0, 0, unix_now(), best});
+    map_sources();
+    map_page_ = MapPage::Source, map_km_ = 0;
+}
+
+void Ui::find_source(bool level) {
     if (dual()) return toast("One frequency at a time: leave dual watch first", 2200);
     if (view_ != View::Map) open_map();
     const auto have = bearings_.on(set_.freq);
@@ -527,9 +586,9 @@ void Ui::find_source() {
         map_page_ = MapPage::Source, map_km_ = 0;
         return;
     }
-    where_for_turn_ = true;
+    where_for_turn_ = !level, where_for_level_ = level, level_since_ = 0;
     where_ = !have.empty() ? have.back().from : has_home() ? Place{set_.home_lat, set_.home_lon} : map_wanted().middle;
-    where_km_ = have.empty() && !has_home() ? 600 : 20;
+    where_km_ = have.empty() && !has_home() ? 600 : streets_.covers(where_) ? 1.5 : 20;
     map_page_ = MapPage::Where;
     if (have.empty() && !has_home()) ask_town();
 }
@@ -547,7 +606,7 @@ void Ui::key_turn(const KeyPress& k) {
     const bool done = turn_way_ >= Turn::kWays;
     if (done) {
         if (k.key == Key::Enter && turn_.fit(deg, give)) {
-            bearings_.add({set_.freq, where_, deg, give, unix_now()});
+            bearings_.add({set_.freq, where_, deg, give, unix_now(), *std::max_element(turn_.level, turn_.level + Turn::kWays)});
             map_sources();
             map_page_ = MapPage::Source, map_km_ = 0;
         }
@@ -610,7 +669,7 @@ void Ui::draw_turn(Canvas& c) {
         c.text(font_small, 150, 26, "It comes from the", kDim);
         c.text(font_head, 150, 39, compass_word(deg), kAmber);
         c.text(font_body, 150, 66, fmt("%.0f\x7F, give or take ", deg) + fmt("%.0f\x7F", give), kText);
-        c.paragraph(font_small, 150, 88, 164, 13, 4, "Take another from a place some kilometres away. Where the two lines meet is the source.", kDim);
+        c.paragraph(font_small, 150, 88, 164, 13, 4, "Take another from a place well to the side. Where the lines meet is the source.", kDim);
         return hints(c, I_ENTER " Keep it|S Again|Esc Leave it");
     }
     c.text(font_head, 150, 28, "No clear side", kText);
@@ -620,13 +679,24 @@ void Ui::draw_turn(Canvas& c) {
 
 void Ui::draw_source(Canvas& c) {
     const auto all = bearings_.on(set_.freq);
-    const Fix f = cross(all);
+    const Fix& f = bearings_.fix(set_.freq);
     const MapView& v = map_shown_;
+    const auto ways = std::count_if(all.begin(), all.end(), [](const Bearing& b) { return b.give > 0; });
+    double low = 1e9, high = -1e9;
+    for (const Bearing& b : all)
+        if (b.level > 0) low = std::min(low, b.level), high = std::max(high, b.level);
     static const Rgb inks[] = {kSky, kMint, kViolet, kAmber};
     for (size_t i = 0; i < all.size(); ++i) {
         const Bearing& b = all[i];
         const Rgb ink = inks[i % 4];
         const float x = v.x(b.from), y = v.y(b.from);
+        if (b.give <= 0) {  // a strength: hot where it is loud
+            const float hot = high > low ? static_cast<float>((b.level - low) / (high - low)) : 0.5f;
+            c.disc(x, y, 7 + 5 * hot, heat(set_.palette, 0.35f + 0.6f * hot), 90);
+            c.disc(x, y, 4, heat(set_.palette, 0.35f + 0.6f * hot));
+            label(c, static_cast<int>(x) + 7, static_cast<int>(y) - 6, fmt("%.0f", b.level), kText);
+            continue;
+        }
         const double reach = f.ok ? km_between(b.from, f.at) + f.major * 1.6 : v.km * 0.45;
         std::vector<Canvas::Point> wedge{{x, y}};
         for (int k = -4; k <= 4; ++k) {
@@ -653,19 +723,21 @@ void Ui::draw_source(Canvas& c) {
     c.rect(0, 0, Canvas::W, 20, kInk, 215);
     int x = pill(c, 6, 5, "FIND", kRose, kInk) + 8;
     x = c.text(font_dial, x, 3, mhz(set_.freq), kAmber) + 8;
-    c.text(font_small, x, 5, std::to_string(all.size()) + (all.size() == 1 ? " direction" : " directions"), kDim);
+    c.text(font_small, x, 5, std::to_string(ways) + (ways == 1 ? " direction, " : " directions, ") + std::to_string(all.size() - static_cast<size_t>(ways)) + " strengths", kDim);
     panel(c, 218, 25, 97, 125);
     Town t;
     if (f.ok) {
         c.text(font_pill, 225, 28, "Probably here", kAmber);
-        if (map_.nearest(f.at, 60, t)) c.paragraph(font_small, 225, 41, 88, 12, 2, km_between(t.at, f.at) < 1.5 ? "In " + t.name : far(km_between(t.at, f.at)) + " " + compass_short(bearing(t.at, f.at)) + " of " + t.name, kText);
-        c.paragraph(font_tiny, 225, 69, 88, 11, 3, "The marked area is about " + far(f.major * 2) + " long.", kDim);
+        const std::string on = f.major < 0.6 ? street_text(f.at, 150) : "";
+        if (!on.empty()) c.paragraph(font_small, 225, 41, 88, 12, 3, on, kText);
+        else if (map_.nearest(f.at, 60, t)) c.paragraph(font_small, 225, 41, 88, 12, 2, km_between(t.at, f.at) < 1.5 ? "In " + t.name : far(km_between(t.at, f.at)) + " " + compass_short(bearing(t.at, f.at)) + " of " + t.name, kText);
+        c.paragraph(font_tiny, 225, 79, 88, 11, 2, "Within " + (f.major < 0.95 ? fmt("%.0f m", std::max(20., std::round(f.major * 100) * 10)) : far(f.major)), kDim);
     } else {
         c.text(font_pill, 225, 28, all.size() < 2 ? "One more" : "Not clear yet", kAmber);
-        c.paragraph(font_tiny, 225, 42, 88, 11, 5, all.size() < 2 ? "Go a few km sideways to this line and take another." : "The lines hardly cross. Take one from further to the side.", kDim);
+        c.paragraph(font_tiny, 225, 42, 88, 11, 5, ways == 0 ? "Measure in three or more places, or take a direction." : ways == 1 ? "Go well to the side of this line and take another." : "The lines hardly cross. Take one from further to the side.", kDim);
     }
     if (snap_.live.here && snap_.live.repeater) c.paragraph(font_tiny, 225, 104, 88, 11, 4, "This is a repeater: you find its mast, not who talks.", kRose);
-    else c.paragraph(font_tiny, 225, 104, 88, 11, 4, "Each one from a new place makes the area smaller.", kDim);
+    else c.paragraph(font_tiny, 225, 104, 88, 11, 4, f.ok && f.major < 3 ? "Go there and press M in a few streets. It gets louder as you get close." : "Each one from a new place makes the area smaller.", kDim);
     c.rect(0, 153, Canvas::W, 17, kInk, 225);
-    hints(c, I_ENTER " New direction|D Drop the last|W~E Zoom|Esc Map");
+    hints(c, I_ENTER " Direction|M Strength here|D Undo|W~E Zoom|Esc Map");
 }

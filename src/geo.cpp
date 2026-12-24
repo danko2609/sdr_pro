@@ -1,5 +1,7 @@
 #include "geo.h"
 
+#include "streets.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -327,14 +329,18 @@ void MapData::paths(Canvas& c, const MapView& v, int which, Rgb ink, float thick
     }
 }
 
-void MapData::draw(Canvas& c, const MapView& v) const {
+void MapData::draw(Canvas& c, const MapView& v, const Streets* streets) const {
     c.clear(0x080C18);
     if (!data_) return;
     area(c, v, kLand, 0x121A31, 0x2C3860);
     area(c, v, kLakes, 0x080C18, 0x1F4468);
-    if (v.km < 1500) paths(c, v, kRivers, 0x1F4468, 1, 255);
-    if (v.km < 1200) paths(c, v, kRoads, 0x2A3555, 1, 255);
+    const bool detailed = streets && streets->draw(c, v);
+    if (v.km < 1500 && !detailed) paths(c, v, kRivers, 0x1F4468, 1, 255);
+    if (v.km < 1200 && !detailed) paths(c, v, kRoads, 0x2A3555, 1, 255);
     paths(c, v, kBorders, 0x4A5788, 1.2f, 255);
+
+    if (detailed) streets->draw_names(c, v);
+    if (detailed && v.km < 2.5) return;
 
     // Names, the largest towns first, wherever there is still room.
     struct Box {
@@ -353,6 +359,6 @@ void MapData::draw(Canvas& c, const MapView& v) const {
         if (b.x1 > Canvas::W || std::any_of(taken.begin(), taken.end(), [&](const Box& o) { return b.x0 < o.x1 + 14 && o.x0 < b.x1 + 14 && b.y0 < o.y1 + 9 && o.y0 < b.y1 + 9; })) continue;
         taken.push_back(b);
         c.disc(static_cast<float>(x), static_cast<float>(y), 1.6f, 0x6B769B);
-        c.text(font_tiny, x + v.gap, y - 6, n.name, 0x7E88AE);
+        c.text(font_tiny, x + v.gap, y - 6, n.name, detailed ? 0xC3CBE6 : 0x7E88AE);
     }
 }

@@ -11,8 +11,9 @@ finds signals by itself, says what they probably are, and lets you listen.
 | ![The log of one frequency](docs/screenshots/log.png) | ![Sensors](docs/screenshots/sensors.png) |
 | ![Waterfall](docs/screenshots/explore.png) | ![Identify](docs/screenshots/identify.png) |
 | ![The live map](docs/screenshots/map.png) | ![Finding a source](docs/screenshots/find.png) |
+| ![Your place, by street](docs/screenshots/streets.png) | ![Discover](docs/screenshots/discover.png) |
 | ![A lesson](docs/screenshots/learn.png) | ![The Morse school](docs/screenshots/morse.png) |
-| ![Two frequencies](docs/screenshots/dual.png) | ![Discover](docs/screenshots/discover.png) |
+| ![Two frequencies](docs/screenshots/dual.png) | |
 
 Screenshots are from the built-in simulator; the callsigns and stations in them are made up.
 
@@ -40,7 +41,8 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 - **A screen for each kind of signal**: radio stations, two-way voice, airband, DMR, sensors, balloons and position
   reports each show what matters there. Y switches to the waterfall.
 - **Live map**: everybody who sends a position, with their track, and DMR callers at the town they are registered in.
-  Whoever is on the air pulses. The map comes with the app, and the place you type in for yourself stays on the device.
+  Whoever is on the air pulses. The map comes with the app, down to
+  streets and houses in Bosnia and Herzegovina. Your own place can be typed in as a street, and it stays on the device.
 - **Learn**: 50 short animated lessons with questions, and a Morse school for listening and sending.
 - **Two frequencies**: notices when only half of a conversation is heard, finds the frequency that answers and
   remembers it. On repeaters it says that both sides are heard already.
@@ -61,8 +63,9 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
   now and then after, never while something plays, so narrow channels stay centred as the stick warms up.
 - **Find a transmitter**: I opens a finder with one big reading, the best so far, the last 12 seconds, and beeps
   that climb in pitch as you get closer. S on the map takes directions instead: turn round once in two or three places,
-  with the Cardputer against your chest, and the app marks where the directions cross. One receiver can't place a signal
-  without moving.
+  with the Cardputer against your chest, and the app marks where the directions cross. M there
+  measures only the strength where you stand; a few of those narrow it down to a street or so. Walls and hills reflect
+  signals, so take more readings where the area stays large. One receiver can't place a signal without moving.
 
 ## Keys
 
@@ -129,6 +132,11 @@ The Meteor-M picture decoding is dbdexter-dev's meteor_demod and meteor_decode (
 
 The map is made by [tools/map_data.py](tools/map_data.py) from Natural Earth (public domain) and
 [GeoNames](https://www.geonames.org) towns ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), names reduced to plain letters).
+
+The street map is © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, available under the
+[Open Database License](https://opendatacommons.org/licenses/odbl/), taken from [Overture Maps](https://overturemaps.org) by
+[tools/street_data.py](tools/street_data.py). The same tool makes one for another country. Put its `streets_XX.bin` in
+`assets/map` before a build, or in the app's data folder.
 
 Fonts: Montserrat and DejaVu Sans Mono, with licences in [assets/fonts](assets/fonts).
 

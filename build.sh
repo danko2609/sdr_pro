@@ -6,7 +6,7 @@
 set -eu
 cd "$(dirname "$0")"
 FLAGS="-std=c++17 -O3 -ffast-math -Wall -Wextra"
-APP="src/analysis.cpp src/calibrate.cpp src/decode.cpp src/sstv.cpp src/stations.cpp src/dmr.cpp src/dmr_voice.cpp src/radio_ids.cpp src/sound.cpp src/audio.cpp src/bandplan.cpp src/cleaner.cpp src/cliplog.cpp src/dsp.cpp src/engine.cpp src/geo.cpp src/gfx.cpp src/lessons.cpp src/listen.cpp src/meteor.cpp src/morse.cpp src/msglog.cpp src/pairs.cpp src/samples.cpp src/scenes.cpp src/source_sim.cpp src/source_v4l2.cpp src/store.cpp"
+APP="src/analysis.cpp src/calibrate.cpp src/decode.cpp src/sstv.cpp src/stations.cpp src/dmr.cpp src/dmr_voice.cpp src/radio_ids.cpp src/sound.cpp src/audio.cpp src/bandplan.cpp src/cleaner.cpp src/cliplog.cpp src/dsp.cpp src/engine.cpp src/geo.cpp src/gfx.cpp src/lessons.cpp src/listen.cpp src/meteor.cpp src/morse.cpp src/msglog.cpp src/pairs.cpp src/samples.cpp src/scenes.cpp src/source_sim.cpp src/source_v4l2.cpp src/store.cpp src/streets.cpp"
 # mbelib, the AMBE+2 speech decoder, is C (ISC licence; see src/mbelib/COPYRIGHT).
 MBE="src/mbelib/mbelib.c src/mbelib/ambe3600x2450.c src/mbelib/ecc.c"
 # meteor_demod and meteor_decode, for weather satellite pictures, are C too (MIT; see src/meteor).
@@ -58,7 +58,7 @@ device)
     ${CROSS_CXX:-aarch64-linux-gnu-g++} $FLAGS -mcpu=cortex-a53 -static -s -o out/bin/sdr_pro $APP $UI out/mbe/*.o $NOISE -Wl,--whole-archive -lpthread -Wl,--no-whole-archive
     rm -rf out/mbe
     cp assets/icon.png out/share/icon.png
-    cp assets/map/map.bin out/share/map.bin
+    cp assets/map/*.bin out/share/
     sh tools/dmr_ids.sh out/share/dmrids.txt
     ;;
 *) echo "usage: $0 [native|test]" >&2; exit 2 ;;

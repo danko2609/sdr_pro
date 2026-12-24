@@ -408,6 +408,14 @@ void Ui::lane(Canvas& c, int y, int which) {
     }
 }
 
+// The latest data message on this channel, if it came in the last so many seconds.
+const Message* Ui::dmr_data(long within) const {
+    const Message* best = nullptr;
+    for (const MessageLog::Entry& e : messages_.all())
+        if (e.m.kind == "DMR data" && MessageLog::same(e.m.freq, set_.freq) && std::time(nullptr) - e.m.time <= within && (!best || e.m.time > best->time)) best = &e.m;
+    return best;
+}
+
 void Ui::face_dmr(Canvas& c) {
     const Overs& o = overs();
     const DmrDecoder::Live& l = snap_.live;
@@ -437,9 +445,15 @@ void Ui::face_dmr(Canvas& c) {
                                         {"Two time slots", "Two talks share this frequency by taking turns."},
                                         {"Talkgroups", "A call opens only the radios set to its group."},
                                         {"Quiet, but strong", "The transmitter stays on between calls."}};
+        c.round_rect(8, 117, 304, 33, 6, kPanel);
+        if (const Message* m = dmr_data(600)) {
+            c.text(font_pill, 16, 120, Canvas::fit(font_pill, "Data from " + m->from, 210), kViolet);
+            c.text_right(font_tiny, 304, 120, ago(std::time(nullptr) - m->time), kDim);
+            c.text(font_small, 16, 133, Canvas::fit(font_small, m->text, 288), kText);
+            return hints(c, "Y View|" I_UP I_DOWN " Seek|J Messages" + log_hint, true);
+        }
         size_t tip = static_cast<size_t>(millis() / 12000 % 4);
         if ((tip == 0 && code.empty()) || (tip == 3 && !l.here)) tip = 1;
-        c.round_rect(8, 117, 304, 33, 6, kPanel);
         c.text(font_body, 16, 118, tips[tip][0] + (tip == 0 ? code : ""), kViolet);
         c.text(font_small, 16, 133, tips[tip][1], kText);
         c.text(font_small, c.text(font_small, 304 - Canvas::width(font_small, "H More"), 126, "H ", kAmber), 126, "More", kDim);
@@ -477,6 +491,7 @@ void Ui::face_dmr(Canvas& c) {
     lane(c, 108, 1);
     c.text(font_tiny, 46, 124, "3 min ago", kDim);
     c.text_right(font_tiny, 312, 124, "now", kDim);
+    if (const Message* m = dmr_data(15)) c.text_centre(font_tiny, 196, 124, Canvas::fit(font_tiny, "Data from " + m->from + ": " + m->text, 176), kViolet);
     int x = 8;
     if (!code.empty()) {
         x = c.text(font_tiny, x, 139, "Colour code ", kDim);

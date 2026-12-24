@@ -36,6 +36,7 @@ bool action_row(int row) { return row == 11 || row == 12; }
 
 Ui::Ui(Engine& e, Store& s, ClipLog& l) : eng_(e), store_(s), log_(l), set_(s.settings), progress_(s.dir() + "/learned.txt"), course_(s.dir() + "/morse.txt"), bearings_(s.dir() + "/bearings.txt"), known_(s.dir() + "/pairs.txt"), messages_(s.dir() + "/messages.tsv") {
     map_.open_beside_program();
+    streets_.open_all(s.dir());
     // Pick up the last sweep, so Discover opens with what was already found.
     if (!store_.scan.hits.empty()) {
         std::vector<ScanHit> hits;
