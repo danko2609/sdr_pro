@@ -384,7 +384,7 @@ void Ui::face_air(Canvas& c) {
     c.text(font_tiny, 148, 129, "Short: weak", kAmber);
     fact(c, 226, 103, "Aircraft messages", "131.725");
     c.text(font_tiny, 226, 127, "Tune to read them", kDim);
-    hints(c, "J Messages|" I_UP I_DOWN " Seek|K Save|Y View", true);
+    hints(c, "J Messages|G Map|" I_UP I_DOWN " Seek|K Save|Y View", true);
 }
 
 // One time slot: who had it over the last three minutes, a colour for each talker.
@@ -484,7 +484,7 @@ void Ui::face_dmr(Canvas& c) {
     x = c.text(font_tiny, x, 139, "Speech ", kDim);
     c.text(font_small, x, 138, "Open", kMint);
     c.text_right(font_small, 312, 138, l.repeater ? "Repeater, both sides here" : "Straight from a radio", kSky);
-    hints(c, "Y View|H Learn|" I_UP I_DOWN " Seek|R Record" + log_hint, true);
+    hints(c, "G Map|Y View|H Learn|" I_UP I_DOWN " Seek" + log_hint, true);
 }
 
 void Ui::face_raw(Canvas& c) {
@@ -559,7 +559,7 @@ void Ui::face_balloon(Canvas& c) {
     std::strftime(start, sizeof start, "%H:%M", std::localtime(&t));
     c.text(font_tiny, x, y + h + 4, start, kDim);
     c.text_right(font_tiny, x + w, y + h + 4, "now", kDim);
-    hints(c, "J Messages|" I_UP I_DOWN " Seek|Y View|K Save", true);
+    hints(c, "G Map|J Messages|" I_UP I_DOWN " Seek|Y View", true);
 }
 
 void Ui::face_sensors(Canvas& c) {
@@ -654,16 +654,17 @@ void Ui::face_reports(Canvas& c, bool aircraft) {
     c.round_rect(6, 116, 308, 36, 6, kLine);
     c.round_rect(7, 117, 306, 34, 5, kInk);
     c.paragraph(font_small, 13, 119, 294, 13, 2, all[0]->text, kText);
-    hints(c, "J All messages|Y View|" I_LEFT I_RIGHT " Tune", true);
+    hints(c, "G Map|J All messages|Y View|" I_LEFT I_RIGHT " Tune", true);
 }
 
 // ---------------------------------------------------------------- the keys behind Tab
 
 int Ui::section() const {
     switch (view_) {
+        case View::Map: return 1;
         case View::Bands:
         case View::About:
-        case View::Sky: return 1;
+        case View::Sky:
         case View::Discover: return 2;
         case View::Log: return 3;
         case View::Help:
@@ -675,7 +676,7 @@ int Ui::section() const {
 void Ui::open_section(int i) {
     switch (i) {
         case 0: go(View::Explore); break;
-        case 1: go(View::Bands); break;
+        case 1: open_map(); break;
         case 2:
             if (view_ == View::Discover) break;
             go(View::Explore);
@@ -748,7 +749,7 @@ void Ui::draw_sheet(Canvas& c) {
     c.clear(kInk);
     title(c, "Keys", mhz(set_.freq) + " MHz, " + (face() == Face::Dmr ? "DMR" : mode_name(set_.mode)));
     log_mark(c, Canvas::W - 6);
-    static const char* sections[] = {"Listen", "Bands", "Discover", "Log", "Learn"};
+    static const char* sections[] = {"Listen", "Map", "Discover", "Log", "Learn"};
     for (int i = 0; i < 5; ++i) {
         const int x = 6 + i * 62;
         const bool on = i == sheet_at_;
@@ -771,7 +772,7 @@ void Ui::draw_sheet(Canvas& c) {
     key(264, 65, "W", "Wave", true);
     c.rect(8, 86, 304, 1, kLine);
     c.text(font_tiny, 8, 89, "These work any time", kDim);
-    static const char* keys[][2] = {{"Y", "View"}, {"U", "Dual"}, {"N", "Bands"}, {"J", "Messages"}, {"R", "Record"}, {"K", "Save"}, {"M", "Mode"}, {"L", "Saved"}, {"Q", "Squelch"}, {"V", "Volume"}, {"O", "Options"}, {"H", "Learn"}};
+    static const char* keys[][2] = {{"Y", "View"}, {"U", "Dual"}, {"G", "Map"}, {"N", "Bands"}, {"J", "Messages"}, {"R", "Record"}, {"K", "Save"}, {"M", "Mode"}, {"L", "Saved"}, {"Q", "Squelch"}, {"O", "Options"}, {"H", "Learn"}};
     for (int i = 0; i < 12; ++i) key(8 + i % 4 * 78, 103 + i / 4 * 17, keys[i][0], keys[i][1], false);
     hints(c, I_LEFT I_RIGHT " Pick|" I_ENTER " Open|Tab Close");
 }

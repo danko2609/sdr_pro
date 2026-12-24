@@ -8,13 +8,28 @@
 - DMR has a screen of its own, and the app goes to it by itself when it hears DMR. It shows who is
   talking, to which group, and the last three minutes of both time slots with a colour for each
   person.
+- Learn is a section of its own: 50 short lessons with moving pictures, from what a frequency is to
+  colour codes, talkgroups, time slots and repeaters. Each ends with a question, some play the sound
+  they are about, and they show what is on your own channel right now. H while listening opens the
+  lesson about what you hear. Type a word to find its lesson.
+- A Morse school in Learn: listen and type, starting with two letters and adding one whenever you
+  get nine of ten right. Also whole words, sending with a key that reads your hand, and a chart.
+- A live map: G, or Tab then 2. It shows everybody who sends a position (APRS, aircraft, balloons,
+  ships, DMR) with the way they went, and DMR callers at their home town. Whoever is on the air
+  pulses. The map of the world and its towns is in the app, so it works without internet.
+- Find where a signal comes from: S on the map. Turn round once in two or three places, and the app
+  draws the directions and marks where they cross.
+- Two frequencies: when you seem to hear only half of a conversation the app says so, listens in
+  the pauses for the frequency that answers, and remembers the pair. On a repeater it tells you
+  that you hear both sides already. Dual watch has a new screen that shows who is talking.
+- Positions from car and hand radios (Mic-E) are read as well.
 - The log is now off until you turn it on, for one frequency or for all of them. While it is on, a
   red LOG mark stays on the screen, and it fills in with a running time while something is being
   written. **If you relied on the log always being on, turn it on again: Tab, then X.**
 - Recordings and messages are kept by frequency. Opening the log shows only the frequency you are
   on; A shows all of them. Each DMR call is a recording of its own, with the caller's name.
 - Tab opens a helper with every key, and the letters under the arrows now work: Tab then Z, X, C or
-  F. Tab then 1 to 5 goes to Listen, Bands, Discover, the log and Help.
+  F. Tab then 1 to 5 goes to Listen, Map, Discover, the log and Learn. Bands is on N.
 - Hear the raw buzz of a DMR signal: Tab, then Z. The log still keeps the speech.
 - Smoother drawing: rounded shapes and lines without jagged edges, and larger names.
 

@@ -50,10 +50,11 @@ void Ui::take_messages() {
                 for (size_t i = flight_.size() - 2; i > 1; i -= std::min<size_t>(i, 2)) flight_.erase(flight_.begin() + static_cast<long>(i));
         }
         const bool fresh = messages_.add(m, set_.logs(m.freq));
+        stations_.message(m);
         if (!fresh || m.kind == "DMR") continue;  // who calls whom is on the DMR screen already
         const Face f = face();
         const bool shown = (view_ == View::Explore && here && !set_.waterfall && !dual() && (f == Face::AirData || f == Face::Balloon || f == Face::Sensors || f == Face::Reports)) || view_ == View::Log;
-        if (shown) continue;
+        if (shown || view_ == View::Map) continue;
         ++unread_;
         toast(m.kind + ": " + m.from, 2200);
     }

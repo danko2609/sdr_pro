@@ -13,7 +13,7 @@ elif command -v wget >/dev/null 2>&1; then
     wget -q -T 120 -O "$tmp" "$url" || rm -f "$tmp"
 fi
 if [ ! -s "$tmp" ]; then
-    echo "dmr_ids: could not fetch $url; building without callsigns" >&2
+    echo "dmr_ids: could not fetch $url; building without callsigns. DMR callers will show as numbers only." >&2
     rm -f "$tmp"
     exit 0
 fi

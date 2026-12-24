@@ -6,11 +6,13 @@
 #include <complex>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <random>
 #include <string>
 #include <thread>
 
 #include "dsp.h"
+#include "decode.h"
 #include "source.h"
 
 namespace {
@@ -77,7 +79,7 @@ std::vector<float> sstv_tones() {
     return t;
 }
 
-enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier, Acars, Sstv, Gsm, Dmr };
+enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier, Acars, Sstv, Gsm, Dmr, Aprs };
 struct Station {
     double freq;
     Sig type;
@@ -119,6 +121,46 @@ void acars_station(Station& s, const std::string& body) {
             ph += b == prev ? 1.0 : 0.5;
             prev = b;
         }
+}
+
+// APRS packets from made-up stations: one drives past Zenica, one stands still, one sends its
+// place the short way that car radios use (Mic-E). They take turns, one every two seconds.
+void aprs_station(Station& s) {
+    auto packet = [&](const char* to, const char* from, int ssid, const std::string& info) {
+        std::vector<uint8_t> f;
+        auto call = [&](const char* c, int id, bool last) {
+            const size_t n = std::strlen(c);
+            for (size_t i = 0; i < 6; ++i) f.push_back(static_cast<uint8_t>((i < n ? c[i] : ' ') << 1));
+            f.push_back(static_cast<uint8_t>(0x60 | id << 1 | (last ? 1 : 0)));
+        };
+        call(to, 0, false), call(from, ssid, true);
+        f.push_back(0x03), f.push_back(0xF0);
+        for (char ch : info) f.push_back(static_cast<uint8_t>(ch));
+        const uint16_t crc = crc_x25(f.data(), f.size());
+        f.push_back(static_cast<uint8_t>(crc & 255)), f.push_back(static_cast<uint8_t>(crc >> 8));
+        std::vector<uint8_t> b;
+        auto flag = [&](int n) { while (n--) for (int i = 0; i < 8; ++i) b.push_back(0x7E >> i & 1); };
+        flag(30);
+        int ones = 0;
+        for (uint8_t c : f)
+            for (int i = 0; i < 8; ++i) {
+                b.push_back(c >> i & 1);
+                ones = c >> i & 1 ? ones + 1 : 0;
+                if (ones == 5) b.push_back(0), ones = 0;
+            }
+        flag(3);
+        // A nought changes the tone, a one keeps it. 2 for 1200 Hz, 1 for 2200 Hz, 0 for silence.
+        uint8_t tone = 2;
+        for (uint8_t bit : b) s.bits.push_back(tone = bit ? tone : static_cast<uint8_t>(3 - tone));
+        while (s.bits.size() % 2400) s.bits.push_back(0);
+    };
+    for (int i = 0; i < 6; ++i) {
+        char t[80];
+        std::snprintf(t, sizeof t, "!44%05.2fN/017%05.2fE>135/032On the road", 18.0 - i * 1.4, 38.0 + i * 2.9);
+        packet("APRS", "E70XXC", 9, t);
+        packet("APRS", "E70XXE", 0, "!4332.10N/01817.40E_225/004t041h71b10122");
+        packet("TT2W30", "E70XXF", 7, std::string("`") + static_cast<char>(18 + 28) + static_cast<char>(12 + 88) + static_cast<char>(40 + 28) + "n;0>/");
+    }
 }
 
 // A DMR repeater for development: made-up radios take turns in slot 1, now and then one talks in
@@ -231,12 +273,18 @@ public:
         st_.push_back({121.0e6, Sig::Am, 0.02f, ""});
         st_.push_back({131.725e6, Sig::Acars, 0.04f, ""});
         acars_station(st_.back(), std::string("2.SP-LWA\x15H12\x02M01ALO0281#DFB REQUEST WEATHER EPWA") + "\x03");
+        st_.back().name = "even";
+        st_.push_back({131.725e6, Sig::Acars, 0.04f, "odd"});
+        acars_station(st_.back(), std::string("2.9A-XXB\x15H13\x02M02AXX0123#M1BPOSN43480E017210,142100,360") + "\x03");
         st_.push_back({438.8e6, Sig::Dmr, 0.05f, ""});
         st_.push_back({164.2875e6, Sig::Dmr, 0.04f, "secret"});
         // Half a conversation on each: a base and its vehicles, without a repeater.
         st_.push_back({168.5e6, Sig::Nfm, 0.04f, "base"});
         st_.push_back({163.9e6, Sig::Nfm, 0.03f, "car"});
         st_.push_back({145.6e6, Sig::Nfm, 0.03f, ""});
+        st_.push_back({144.8e6, Sig::Aprs, 0.04f, ""});
+        aprs_station(st_.back());
+        st_.push_back({147.5e6, Sig::Nfm, 0.05f, "turn"});  // as heard by somebody turning round in 24 seconds
         st_.push_back({145.8e6, Sig::Sstv, 0.03f, ""});
         sstv_ = sstv_tones();
         st_.push_back({446.00625e6 + 2 * 12.5e3, Sig::Nfm, 0.04f, ""});
@@ -312,7 +360,9 @@ private:
                     break;
                 }
                 case Sig::Nfm:
-                    if (*s.name) {  // they take turns, 9 seconds a round
+                    if (*s.name == 't') {
+                        amp *= static_cast<float>(std::pow(10, 0.6 * std::cos(w * (t / 24 - 0.65)) - 0.6));
+                    } else if (*s.name) {  // they take turns, 9 seconds a round
                         const double at = std::fmod(t, 9);
                         if (*s.name == 'b' ? at > 4 : at < 4.6 || at > 8.2) continue;
                     }
@@ -342,6 +392,14 @@ private:
                     dev = 648 * (last + (now - last) * turn);
                     break;
                 }
+                case Sig::Aprs: {
+                    const double pos = std::fmod(t * 1200, static_cast<double>(s.bits.size()));
+                    const int tone = s.bits[static_cast<size_t>(pos)];
+                    if (!tone) continue;
+                    s.mod = std::fmod(s.mod + (tone == 2 ? 1200 : 2200) * dt, 1.0);
+                    dev = 3000 * std::sin(w * s.mod);
+                    break;
+                }
                 case Sig::Sstv: {
                     const float hz = sstv_[static_cast<size_t>(t * 10000) % sstv_.size()];
                     if (hz <= 0) continue;
@@ -350,6 +408,7 @@ private:
                     break;
                 }
                 case Sig::Acars: {  // a burst every 0.8 seconds, the carrier only while it lasts
+                    if (static_cast<long>(t / 0.8) % 2 != (*s.name == 'o')) continue;
                     const double at = std::fmod(t, 0.8) * 2400;
                     const size_t k = static_cast<size_t>(at);
                     if (k >= s.starts.size()) continue;

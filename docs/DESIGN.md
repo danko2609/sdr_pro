@@ -45,6 +45,15 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
 - The log is off until it is switched on, for a frequency or for all, and says so on screen the whole time. With it off
   nothing is written; messages can still be read until the app closes. `cliplog` splits recordings when the talker
   changes; `msglog` keeps the messages.
+- `lessons` holds the words of Learn, `scenes` its moving pictures, `samples` its sounds and `morse` the school. A lesson
+  step is three lines at most, and a test checks that each fits and moves.
+- `pairs` looks for the other half of a conversation: it listens to likely partners only while the first is silent, and
+  calls it a pair once they have answered each other three times.
+- `geo` reads positions out of messages and draws the offline map from one file that is mapped into memory, so only the
+  part on screen costs anything. `stations` keeps who is where; `map_ui` draws it. The land is drawn again only when
+  the view moves. A dot is a place that was sent, a dashed ring a home town: the two never look alike.
+- Finding a source fits one wave through eight strengths taken while turning, and crosses such directions on a grid.
+  It says how large the likely area is and refuses to answer when the strengths show no clear side.
 - The arrows sit on F, X, Z and C, so letters printed there are reached through Tab, never alone.
 - `listen` decides which face suits what is heard and remembers who talked when; `faces` draws them, `logs` draws the
   log. A face follows what is really received, so DMR brings up its own wherever it turns up.

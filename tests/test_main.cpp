@@ -25,6 +25,7 @@
 #include "meteor.h"
 #include "meteor/shim.h"
 #include "engine.h"
+#include "geo.h"
 #include "gfx.h"
 #include "lessons.h"
 #include "listen.h"
@@ -32,6 +33,7 @@
 #include "pairs.h"
 #include "ui_kit.h"
 #include "msglog.h"
+#include "stations.h"
 #include "store.h"
 #include "radio_ids.h"
 
@@ -1804,11 +1806,105 @@ static void test_pair_finder() {
     std::remove(path.c_str());
 }
 
+static void test_places() {
+    Place p;
+    auto near = [&](double lat, double lon) { return std::fabs(p.lat - lat) < 0.002 && std::fabs(p.lon - lon) < 0.002; };
+    CHECK(find_place("12000 m high, rising 5.1 m/s, 44.120 N 18.030 E, drifting 62 km/h", p) && near(44.12, 18.03), "a balloon's place is read from its message");
+    CHECK(find_place("Position: 43.85123 S, 18.40456 W", p) && near(-43.85123, -18.40456), "and a DMR radio's");
+    CHECK(find_place("From the plane. Position report: POSN43480E017210,142100,360", p) && near(43.8, 17.35), "an aircraft's, in tenths of a minute (%.3f %.3f)", p.lat, p.lon);
+    CHECK(find_place("N4421.5 W01736.0", p) && near(44.3583, -17.6) && find_place("N44.21,E018.05", p) && near(44.21, 18.05), "and in its other spellings");
+    CHECK(!find_place("From the plane. REQUEST WEATHER EPWA, FL360, gate N12 E4", p) && !find_place("0.000 N 0.000 E", p) && !find_place("-2 C, humidity 77%, wind 16 km/h N", p), "nothing is read where there is none");
+    CHECK(typed_place("44.203, 17.907", p) && near(44.203, 17.907) && !typed_place("Zenica", p) && !typed_place("144.8 1", p), "coordinates can be typed");
+    const Place zenica{44.2034, 17.9077}, sarajevo{43.8486, 18.3564};
+    CHECK(std::fabs(km_between(zenica, sarajevo) - 53.4) < 1 && compass_word(bearing(zenica, sarajevo)) == "south-east", "Zenica to Sarajevo is %.0f km %s", km_between(zenica, sarajevo), compass_word(bearing(zenica, sarajevo)).c_str());
+    const Place q = go_from(zenica, 70, 30);
+    CHECK(std::fabs(km_between(zenica, q) - 30) < 0.05 && std::fabs(bearing(zenica, q) - 70) < 0.5, "directions and distances agree");
+
+    // A Mic-E packet, as car radios send: 44 27.30 N, 18 12.40 E, 23 knots.
+    std::vector<uint8_t> f;
+    for (const char* c : {"TT2W30", "E70XXF"})
+        for (int i = 0; i < 7; ++i) f.push_back(static_cast<uint8_t>(i < 6 ? c[i] << 1 : 0x60 | (*c == 'E')));
+    for (int c : {0x03, 0xF0, 0x60, 18 + 28, 12 + 88, 40 + 28, int('n'), int(';'), int('0'), int('>'), int('/')}) f.push_back(static_cast<uint8_t>(c));
+    Report r;
+    CHECK(AprsDecoder::parse(f.data(), f.size(), r) && find_place(r.text, p) && near(44.455, 18.2067) && r.text.find("43 km/h") != std::string::npos, "a car's short position report is read: %s", r.text.c_str());
+
+    MapData m;
+    CHECK(m.open("../assets/map/map.bin") || m.open("assets/map/map.bin"), "the map opens");
+    Town t;
+    CHECK(m.home_of(2180123, "Živinice, centar", t) && t.name == "Zivinice" && !std::strcmp(t.country, "BA") && std::fabs(t.at.lat - 44.45) < 0.05, "a home town is found in the radio's own country (%s)", t.name.c_str());
+    CHECK(m.home_of(2320001, "Wien", t) && t.name == "Vienna" && m.home_of(2200001, "Beograd", t) && t.name == "Belgrade" && !m.home_of(2180001, "Nowhereville", t), "by the name people there use as well");
+    CHECK(m.country_of(3101234) == "US" && m.country_of(262999) == "DE" && m.country_of(123).empty(), "the number says the country");
+    CHECK(m.towns("zeni", "", 4).size() >= 1 && m.towns("zeni", "", 4)[0].name == "Zenica", "towns come up while typing");
+    MapView v;
+    v.middle = {44, 15.5}, v.km = 300;
+    Canvas c;
+    m.draw(c, v);
+    auto at = [&](double lat, double lon) { return c.px[static_cast<size_t>(v.y({lat, lon})) * Canvas::W + static_cast<size_t>(v.x({lat, lon}))]; };
+    CHECK(at(43.6, 14.6) == Canvas::pack(0x080C18) && at(44.62, 16.55) == Canvas::pack(0x121A31), "the Adriatic is water and Bosnia is land");
+}
+
+static void test_stations() {
+    Stations s;
+    auto say = [&](long when, const char* from, const char* text, const char* kind = "APRS", double freq = 144.8e6) {
+        Message m;
+        m.time = when, m.freq = freq, m.kind = kind, m.from = from, m.text = text;
+        s.message(m);
+    };
+    say(1000, "E70XXC-9", "44.300 N 17.630 E"), say(1200, "E70XXC-9", "44.250 N 17.700 E"), say(1100, "E70XXC-9", "44.280 N 17.660 E"), say(1300, "E70XXC-9", "On the road");
+    const Station* c = s.find("E70XXC-9");
+    CHECK(c && c->track.size() == 3 && c->track[1].when == 1100 && std::fabs(c->at.lat - 44.25) < 1e-6 && c->heard == 1300, "a moving station leaves a track in the right order");
+    say(1300, "E70XXE", "Hello");
+    CHECK(!s.find("E70XXE"), "who never sent a place is not on the map");
+    Town z;
+    z.name = "Zenica", z.at = {44.2, 17.9};
+    s.talks(2000, 438.8e6, 0, "E70XXA", &z);
+    CHECK(s.find("E70XXA")->live && s.find("E70XXA")->home && s.list(0, 0)[0]->name == "E70XXA", "who talks is first, in the home town");
+    say(2010, "E70XXA Amir", "Position: 44.10000 N, 18.00000 E", "DMR data", 438.8e6);
+    s.talks(2020, 438.8e6, 0, "E70XXA", &z);
+    CHECK(!s.find("E70XXA")->home && std::fabs(s.find("E70XXA")->at.lat - 44.1) < 1e-6, "until it sends where it really is");
+    s.talks(2030, 438.8e6, 0, "E70XXB", nullptr);
+    CHECK(!s.find("E70XXA")->live && s.find("E70XXB")->live && !s.find("E70XXB")->placed, "one talker a slot, also one whose place is unknown");
+    s.quiet(0);
+    CHECK(!s.find("E70XXB")->live && s.list(438.8e6, 0).size() == 2 && s.list(144.8e6, 1250).size() == 1, "the list goes by frequency and time");
+}
+
+static void test_finding() {
+    const Place source{44.20, 17.90};
+    std::mt19937 rng(3);
+    std::normal_distribution<float> n(0, 1.2f);
+    auto turn = [&](double towards) {
+        Turn t;
+        for (int i = 0; i < Turn::kWays; ++i) t.taken[i] = i != 5, t.level[i] = 20 + 5 * static_cast<float>(std::cos((i * 45 - towards) * kPi / 180)) + n(rng);
+        return t;
+    };
+    std::vector<Bearing> b;
+    double worst = 0;
+    for (const Place& from : {Place{44.10, 17.70}, Place{44.33, 17.80}, Place{44.12, 18.10}}) {
+        Bearing x;
+        x.freq = 147.5e6, x.from = from;
+        const double real = bearing(from, source);
+        CHECK(turn(real).fit(x.degrees, x.give), "a turn gives a direction");
+        worst = std::max(worst, std::fabs(std::remainder(x.degrees - real, 360)));
+        b.push_back(x);
+    }
+    const Fix f = cross(b);
+    CHECK(worst < 25 && f.ok && km_between(f.at, source) < f.major * 2 && f.major < 12, "three of them (off by up to %.0f degrees) find the source to %.1f km, within %.1f", worst, km_between(f.at, source), f.major);
+    CHECK(!cross({b[0]}).ok && !cross({b[0], b[0]}).ok, "one place is not enough");
+    Turn flat;
+    for (int i = 0; i < Turn::kWays; ++i) flat.taken[i] = true, flat.level[i] = 20 + n(rng) * 0.5f;
+    double d, g;
+    CHECK(!flat.fit(d, g), "the same strength all round is no direction");
+    const std::string path = "/tmp/sdr_pro_bearings_" + std::to_string(getpid());
+    { Bearings k(path); k.add(b[0]), k.add(b[1]), k.add(b[2]), k.drop_last(147.5e6); }
+    CHECK(Bearings(path).on(147.5e6).size() == 2 && Bearings(path).on(145e6).empty(), "directions are kept for each frequency");
+    std::remove(path.c_str());
+}
+
 int main(int argc, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
     // Names after the program run only those checks, which is quicker while working on one thing.
-    static const std::pair<const char*, void (*)()> quick[] = {{"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}};
+    static const std::pair<const char*, void (*)()> quick[] = {{"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}};
     if (argc > 1) {
         for (int i = 1; i < argc; ++i)
             for (const auto& q : quick)
@@ -1849,6 +1945,9 @@ int main(int argc, char** argv) {
     test_lessons();
     test_morse();
     test_pair_finder();
+    test_places();
+    test_stations();
+    test_finding();
     check_identify(96.5e6, Mode::WFM, 100e3, Kind::BroadcastFm, "FM radio station");
     check_identify(118.1e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft or tower voice");
     check_identify(131.725e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft text (ACARS)");

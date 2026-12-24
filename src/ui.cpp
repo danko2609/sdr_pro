@@ -34,7 +34,8 @@ bool action_row(int row) { return row == 11 || row == 12; }
 
 }  // namespace
 
-Ui::Ui(Engine& e, Store& s, ClipLog& l) : eng_(e), store_(s), log_(l), set_(s.settings), progress_(s.dir() + "/learned.txt"), course_(s.dir() + "/morse.txt"), known_(s.dir() + "/pairs.txt"), messages_(s.dir() + "/messages.tsv") {
+Ui::Ui(Engine& e, Store& s, ClipLog& l) : eng_(e), store_(s), log_(l), set_(s.settings), progress_(s.dir() + "/learned.txt"), course_(s.dir() + "/morse.txt"), bearings_(s.dir() + "/bearings.txt"), known_(s.dir() + "/pairs.txt"), messages_(s.dir() + "/messages.tsv") {
+    map_.open_beside_program();
     // Pick up the last sweep, so Discover opens with what was already found.
     if (!store_.scan.hits.empty()) {
         std::vector<ScanHit> hits;
@@ -358,6 +359,7 @@ bool Ui::update() {
         } else if (!snap_.wide.empty() && snap_.frame != before && !snap_.seeking) {
             add_waterfall_row();
             listen_tick(now);
+            map_tick(now);
             if (view_ == View::Hunt && !snap_.calibrating) {
                 // Quick to rise and a little slower to fall, so a passing dip doesn't hide the trend.
                 const float v = std::max(0.f, snap_.snr);
@@ -542,6 +544,7 @@ void Ui::key(const KeyPress& k) {
         return;
     }
     if (view_ == View::Learn) return key_learn(k);
+    if (view_ == View::Map) return key_map(k);
     if (view_ == View::Explore) {
         if (key_pair_card(k)) return;
         if (dual() && k.key == Key::Esc) return esc_home_ = false, dual_off();
@@ -593,7 +596,8 @@ void Ui::key(const KeyPress& k) {
             else if (k.key == Key::Right || k.key == Key::Down) help_page_ = std::min(5, help_page_ + 1);
             else open_learn();
             break;
-        case View::Learn: break;  // has had it already
+        case View::Learn:
+        case View::Map: break;  // have had it already
     }
 }
 
@@ -662,7 +666,7 @@ void Ui::key_explore(const KeyPress& k) {
         }
         case 'g':
             if (dual()) next_pair();
-            else toast("Dual watch first: tap U twice", 1800);
+            else open_map();
             break;
         case 'm': set_mode(static_cast<Mode>((static_cast<int>(set_.mode) + 1) % static_cast<int>(Mode::Count))); break;
         case 'a':
@@ -1020,6 +1024,7 @@ void Ui::key_options(const KeyPress& k) {
 }
 
 void Ui::key_entry(const KeyPress& k) {
+    if (entry_ == Entry::Town) return key_town(k);
     if (entry_ == Entry::Pair) {
         if (k.key == Key::Esc) entry_ = Entry::None;
         else if (k.key == Key::Enter) {
@@ -1123,10 +1128,11 @@ void Ui::draw(Canvas& c) {
         case View::About: draw_about(c); break;
         case View::Help: draw_help(c); break;
         case View::Learn: draw_learn(c); break;
+        case View::Map: draw_map(c); break;
         case View::Hunt: draw_hunt(c); break;
         case View::Sky: draw_sky(c); break;
     }
-    if (view_ != View::Explore && view_ != View::Log && view_ != View::Learn) log_mark(c, Canvas::W - 6);
+    if (view_ != View::Explore && view_ != View::Log && view_ != View::Learn && view_ != View::Map) log_mark(c, Canvas::W - 6);
     if (snap_.calibrating && snap_.connected && (view_ == View::Explore || view_ == View::Hunt)) {
         c.round_rect(60, 52, 200, 32, 5, kPanel);
         c.text_centre(font_body, 160, 53, "Checking the tuning", kText);
@@ -1502,7 +1508,7 @@ void Ui::draw_help(Canvas& c) {
          {"Tab", "All keys, and the four below"}, {"Tab Z", "Raw buzz of a DMR signal"}, {"Tab X", "Log on or off here"}, {"Tab C", "Voice cleaner: off to strong"}, {"Tab F", "Find where a signal comes from"}},
         {{"Y", "Listening screen or waterfall"}, {"M", "Mode: WFM NFM AM USB LSB CW"}, {"A", "Filter width"}, {"S", "Tuning step"}, {"V B", "Volume down, up"}, {"Space", "Mute"},
          {"Q", "Squelch: silence the noise"}, {"R", "Record to a WAV file"}, {"W E", "Waterfall: zoom out, in"}},
-        {{"D", "Discover: sweep a band"}, {"N", "Bands and what lives there"}, {"L", "Bookmarks and history"}, {"K", "Save a bookmark"}, {"U U", "Dual watch on and off"}, {"G", "Dual: next likely partner"},
+        {{"D", "Discover: sweep a band"}, {"N", "Bands and what lives there"}, {"L", "Bookmarks and history"}, {"K", "Save a bookmark"}, {"U U", "Dual watch on and off"}, {"G", "Live map. In dual: other guess"},
          {"Tab W", "Wave, eye and symbols of data"}, {"O", "Options"}, {"Esc", "Hold it to close the app"}},
         {{"Tab 4", "Open the log"}, {"J", "Its messages"}, {"Enter", "Play, or read"}, {"A", "This frequency, or all of them"}, {"P", "Play everything new"},
          {"T", "Tune to where it was"}, {"D", "Delete"}, {"LOG", "The log is on here"}, {"LOG 0:06", "Writing to the card right now"}},
@@ -1697,6 +1703,7 @@ void Ui::draw_identify(Canvas& c) {
 }
 
 void Ui::draw_entry(Canvas& c) {
+    if (entry_ == Entry::Town) return draw_town(c);
     c.rect(0, 0, Canvas::W, Canvas::H, kInk, 150);
     c.round_rect(19, 44, 282, 80, 7, kLine);
     c.round_rect(20, 45, 280, 78, 6, kPanel);
@@ -1794,6 +1801,8 @@ void Ui::key_hunt(const KeyPress& k) {
     } else if (ch == ' ') {
         mute_ = !mute_;
         apply();
+    } else if (ch == 's') {
+        find_source();
     } else if (ch == 'i') {
         go(View::Explore);
     }
@@ -1849,7 +1858,7 @@ void Ui::draw_hunt(Canvas& c) {
     else if (now > 30) tip = "Strong. If it stops rising, take the antenna off to pin it down.";
     else tip = "Hold it to your chest and turn slowly: it is weakest when your back faces the transmitter.";
     c.paragraph(font_small, 6, 131, 308, 12, 2, tip, tip_ink);
-    hints(c, I_LEFT I_RIGHT " Tune|" I_ENTER " New best|T " + std::string(hunt_sound_ == 1 ? "Sound" : "Beeps") + "|V B Volume|Esc Back");
+    hints(c, I_LEFT I_RIGHT " Tune|" I_ENTER " New best|T " + std::string(hunt_sound_ == 1 ? "Sound" : "Beeps") + "|S On the map|Esc Back");
 }
 
 // ---------------------------------------------------------------- bookmark scan and busy hours

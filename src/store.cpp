@@ -63,6 +63,9 @@ void Store::load() {
         else if (k == "waterfall") settings.waterfall = i != 0;
         else if (k == "skip_dmr") settings.skip_dmr = i != 0;
         else if (k == "watch" && (d == 0 || (d >= 50e6 && d <= 948e6))) settings.watch = d;
+        else if (k == "home_lat") settings.home_lat = std::atof(v.c_str());
+        else if (k == "home_lon") settings.home_lon = std::atof(v.c_str());
+        else if (k == "home_name") settings.home_name = v;
         else if (k == "watch_mode") mode_from_name(v, settings.watch_mode);
         else if (k == "auto_ppm") settings.auto_ppm = i != 0;
         else if (k == "gsm") settings.gsm = d >= 935e6 && d <= 948e6 ? d : 0;
@@ -144,6 +147,10 @@ bool Store::save_settings() const {
     char more[100];
     std::snprintf(more, sizeof more, "auto_ppm=%d\ngsm=%.0f\nwaterfall=%d\nlog_all=%d\n", settings.auto_ppm, settings.gsm, settings.waterfall, settings.log_all);
     std::string out = std::string(b) + more;
+    if (settings.home_lat != 0 || settings.home_lon != 0) {
+        std::snprintf(more, sizeof more, "home_lat=%.5f\nhome_lon=%.5f\n", settings.home_lat, settings.home_lon);
+        out += more + ("home_name=" + settings.home_name + "\n");
+    }
     for (double f : settings.log_on) {
         std::snprintf(more, sizeof more, "log=%.0f\n", f);
         out += more;

@@ -81,6 +81,8 @@ struct Settings {
     bool waterfall{false};  // show the spectrum instead of the listening screen
     bool skip_dmr{true};   // watching: leave out digital voice, which is only a buzz here
     bool auto_ppm{true};   // measure the receiver's error on phone masts by itself
+    double home_lat{0}, home_lon{0};  // where the person listens from, typed in; both 0 when not
+    std::string home_name;
     double gsm{0};         // the phone mast channel that worked last time, 0 for none
 };
 

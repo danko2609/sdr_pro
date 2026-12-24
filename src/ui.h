@@ -9,6 +9,7 @@
 #include "bandplan.h"
 #include "cliplog.h"
 #include "engine.h"
+#include "geo.h"
 #include "gfx.h"
 #include "lessons.h"
 #include "listen.h"
@@ -16,6 +17,7 @@
 #include "msglog.h"
 #include "pairs.h"
 #include "platform.h"
+#include "stations.h"
 #include "store.h"
 
 class Ui {
@@ -34,8 +36,8 @@ private:
     Store& store_;
     ClipLog& log_;
     Settings& set_;
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn };
-    enum class Entry { None, Frequency, Name, Pair };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map };
+    enum class Entry { None, Frequency, Name, Pair, Town };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
     void apply();
@@ -224,6 +226,50 @@ private:
     void pair_tick(long now);
     void dual_on(int chosen);
     void dual_off();
+    // The map, in map_ui.cpp
+    enum class MapPage { Live, Station, Where, Turn, Source };
+    void open_map();
+    void find_source();
+    void map_tick(long now);
+    void map_sources();
+    double map_freq() const;
+    bool has_home() const;
+    std::vector<const Station*> map_list() const;
+    MapView map_wanted() const;
+    void key_map(const KeyPress& k);
+    void key_where(const KeyPress& k);
+    void key_turn(const KeyPress& k);
+    void key_town(const KeyPress& k);
+    void ask_town();
+    void draw_map(Canvas& c);
+    void draw_marks(Canvas& c, const MapView& v, const std::vector<const Station*>& list);
+    void draw_where(Canvas& c);
+    void draw_turn(Canvas& c);
+    void draw_source(Canvas& c);
+    void draw_town(Canvas& c);
+    MapData map_;
+    Stations stations_;
+    Bearings bearings_;
+    MapPage map_page_{MapPage::Live};
+    MapView map_shown_;
+    Canvas map_base_;             // the land and towns, drawn again only when the view moves
+    bool map_moved_{true}, map_all_{false}, map_filled_{false};
+    double map_km_{0};            // the width picked with W and E, 0 to fit what there is
+    std::string map_pick_;
+    uint32_t map_talk_[2]{};      // who the map shows talking in each slot
+    Town map_home_[2];
+    bool map_home_known_[2]{};
+    std::string map_name_[2];
+    Place where_;                 // under the cross
+    double where_km_{40};
+    bool where_for_turn_{false};  // for a direction, not as the person's own place
+    std::vector<Town> towns_;
+    int town_row_{0};
+    Turn turn_;
+    int turn_way_{0}, turn_n_{0};
+    long turning_since_{0};
+    uint64_t turn_frame_{0};
+    float turn_sum_{0};
     PairFinder finder_;
     KnownPairs known_;
     double pair_asked_{0};           // dual watch was asked for on a repeater, so it is explained first

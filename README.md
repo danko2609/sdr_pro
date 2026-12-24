@@ -10,7 +10,9 @@ finds signals by itself, says what they probably are, and lets you listen.
 | ![DMR](docs/screenshots/dmr.png) | ![A radio station](docs/screenshots/radio.png) |
 | ![The log of one frequency](docs/screenshots/log.png) | ![Sensors](docs/screenshots/sensors.png) |
 | ![Waterfall](docs/screenshots/explore.png) | ![Identify](docs/screenshots/identify.png) |
-| ![Discover](docs/screenshots/discover.png) | ![Bands](docs/screenshots/bands.png) |
+| ![The live map](docs/screenshots/map.png) | ![Finding a source](docs/screenshots/find.png) |
+| ![A lesson](docs/screenshots/learn.png) | ![The Morse school](docs/screenshots/morse.png) |
+| ![Two frequencies](docs/screenshots/dual.png) | ![Discover](docs/screenshots/discover.png) |
 
 Screenshots are from the built-in simulator; the callsigns and stations in them are made up.
 
@@ -37,6 +39,11 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 - **Voice cleaner**: takes hiss, clicks and steady whistles out of narrow FM, AM and SSB voices. C changes how much.
 - **A screen for each kind of signal**: radio stations, two-way voice, airband, DMR, sensors, balloons and position
   reports each show what matters there. Y switches to the waterfall.
+- **Live map**: everybody who sends a position, with their track, and DMR callers at the town they are registered in.
+  Whoever is on the air pulses. The map comes with the app, and the place you type in for yourself stays on the device.
+- **Learn**: 50 short animated lessons with questions, and a Morse school for listening and sending.
+- **Two frequencies**: notices when only half of a conversation is heard, finds the frequency that answers and
+  remembers it. On repeaters it says that both sides are heard already.
 - **Transmission log**: keeps what is said while you are away, sorted by frequency. It is off until you turn it on with
   Tab, then X, and a red LOG mark shows whenever it is on.
 - **Tells speech from music**: a VOICE or MUSIC tag on what you are listening to, and on signals in the list.
@@ -53,7 +60,9 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 - **Stays on frequency by itself**: it measures the receiver's crystal error on a GSM phone mast when it opens and
   now and then after, never while something plays, so narrow channels stay centred as the stick warms up.
 - **Find a transmitter**: I opens a finder with one big reading, the best so far, the last 12 seconds, and beeps
-  that climb in pitch as you get closer.
+  that climb in pitch as you get closer. S on the map takes directions instead: turn round once in two or three places,
+  with the Cardputer against your chest, and the app marks where the directions cross. One receiver can't place a signal
+  without moving.
 
 ## Keys
 
@@ -68,20 +77,20 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 | L | Bookmarks and history | Q | Squelch |
 | K | Save a bookmark | P | Peak hold |
 | O | Options | T | Waterfall colours |
-| H | Help | R | Record |
+| H | Learn about what is heard | R | Record |
 | J | Log of this frequency | U U | Dual watch on and off |
 | Y | Waterfall, or the listening screen | U | Move between the two |
 | I | Find where a signal comes from | M | Watch for traffic (Discover) |
 | Tab | All keys, and the sections 1 to 5 | Tab Z | Raw buzz of a DMR signal |
 | Tab C | Voice cleaner | Tab X | Log on or off here |
-| Tab F | Find where a signal comes from | | |
+| Tab F | Find where a signal comes from | G | Live map |
 
 In Bookmarks: M scans them, P sets the priority channel, S leaves one out of the scan, and B shows its busy hours.
 B shows busy hours in Discover and History too.
 
-Dual watch: tap U twice to turn it on, once to move between the two frequencies. On a
-repeater or duplex channel the other half is filled in for you. Each frequency gets its own
-pane, and K offers to save both under one bookmark.
+Dual watch: tap U twice to turn it on, once to move between the two frequencies. On a repeater or
+duplex channel the other half is filled in for you; elsewhere the app tries the likely ones in the pauses until one
+answers. G picks the next guess, Y shows both spectra, and K offers to save both under one bookmark.
 
 Dual watch and Discover's watch stay silent on DMR, because its repeaters send idle filler and data most of the time.
 Options has a switch, *DMR while watching*, to include it.
@@ -117,6 +126,9 @@ spkg build --docker # the .spkg package for the Cardputer
 It is plain C++17 (and mbelib and RNNoise, in C) with no other libraries, in one static program. The design is described in [docs/DESIGN.md](docs/DESIGN.md).
 
 The Meteor-M picture decoding is dbdexter-dev's meteor_demod and meteor_decode (MIT), in [src/meteor](src/meteor).
+
+The map is made by [tools/map_data.py](tools/map_data.py) from Natural Earth (public domain) and
+[GeoNames](https://www.geonames.org) towns ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), names reduced to plain letters).
 
 Fonts: Montserrat and DejaVu Sans Mono, with licences in [assets/fonts](assets/fonts).
 
