@@ -305,6 +305,7 @@ bool Engine::play_block(size_t n) {
             pcm_ = std::move(play_pcm_);
             play_pcm_.clear();
             pcm_at_ = 0;
+            made_ = play_id_ < 0;
             audio_.hush(30);  // from one sound to another without a click
             cleaner_.reset();
         }
@@ -338,9 +339,9 @@ void Engine::play_alone(const Tuning& t) {
     if (!audio_on_) return;
     while (!quit_ && audio_.buffered() < AudioOut::kGoal) {
         if (!play_block(kPiece)) return;
-        cleaner_.run(left_, t.clean);
+        cleaner_.run(left_, made_ ? 0 : t.clean);
         right_ = left_;
-        audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level, cleaner_.speech());
+        audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level && !made_, made_ || cleaner_.speech());
         if (!audio_.working()) return;
     }
 }
@@ -744,11 +745,13 @@ void Engine::listen() {
     // A clip from the log takes the place of the radio, after a recording has had its share.
     const size_t n_out = left_.size();
     const bool clip = snap_.playing != 0 || !pcm_.empty();
+    bool made = false;
     if (clip && wav_.active()) wav_.write(left_, right_);
     if (play_block(n_out)) {
-        cleaner_.run(left_, t.clean);
+        made = made_;
+        cleaner_.run(left_, made ? 0 : t.clean);
         right_ = left_;
-        worth = cleaner_.speech();
+        worth = made || cleaner_.speech();
     } else {
         // One voice, the same on both sides. Music is left nearly alone, and a voice close to the
         // noise, or one put together by the DMR decoder, keeps some of it, because the network may take the two for one another.
@@ -761,6 +764,7 @@ void Engine::listen() {
         if (t.hunt == 0) worth = worth && cleaner_.speech();
         if (!clip && wav_.active()) wav_.write(left_, right_);
         if (t.hunt == 1) hunt_tone(left_, right_, snap_.snr);
+        if (t.quiet) std::fill(left_.begin(), left_.end(), 0.f), std::fill(right_.begin(), right_.end(), 0.f);
     }
     for (const auto& [ear, at] : {std::pair<const std::vector<float>*, float*>{&left_, &loud_left_}, {&right_, &loud_right_}}) {
         float p = 0;
@@ -768,7 +772,7 @@ void Engine::listen() {
         *at = std::sqrt(p / static_cast<float>(std::max<size_t>(1, ear->size())));
     }
     // The finder's beeps keep one loudness: their pitch and pace carry the news, not the levelling.
-    if (audio_on_) audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level && t.hunt != 1, worth);
+    if (audio_on_) audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level && t.hunt != 1 && !made, worth);
 
     wide_help_.wait();
     log_worst_ = std::max(log_worst_, seconds() - began);

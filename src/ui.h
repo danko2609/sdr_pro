@@ -10,7 +10,9 @@
 #include "cliplog.h"
 #include "engine.h"
 #include "gfx.h"
+#include "lessons.h"
 #include "listen.h"
+#include "morse.h"
 #include "msglog.h"
 #include "platform.h"
 #include "store.h"
@@ -27,7 +29,7 @@ public:
     void finish();  // saves everything
 
 private:
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn };
     enum class Entry { None, Frequency, Name, Pair };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
@@ -94,13 +96,72 @@ private:
     int sheet_at_{0};
     bool esc_home_{false};  // the Esc being held went down on the listening screen
     bool raw_{false};
-    bool explain_{false};   // the DMR explanation was opened by itself, without the identify card
     double listen_freq_{0};
     long dmr_at_{0}, voice_at_{0};  // when each was last heard here
     std::deque<float> levels_;      // loudness, newest first
     float level_top_{0.02f}, vu_left_{0}, vu_right_{0};
     std::map<long, Overs> overs_;   // by kHz
     std::vector<std::pair<long, BalloonFix>> flight_;  // seconds, and where the balloon was
+
+    // Learn, in learn.cpp and morse_ui.cpp
+    enum class Page { Home, Chapter, Lesson, Question, Find, Hear, Words, Send, Chart };
+    void open_learn();
+    void open_lesson(LessonAt at, bool from_listening = false);
+    void learn_here();  // the lesson for what is being heard
+    void turn(Page p);
+    void key_learn(const KeyPress& k);
+    void key_home(const KeyPress& k);
+    void key_chapter(const KeyPress& k);
+    void key_lesson(const KeyPress& k);
+    void key_question(const KeyPress& k);
+    void key_find(const KeyPress& k);
+    void learn_tick(long now);
+    void draw_learn(Canvas& c);
+    void draw_home(Canvas& c);
+    void draw_chapter(Canvas& c);
+    void draw_lesson(Canvas& c);
+    void draw_question(Canvas& c);
+    void draw_find(Canvas& c);
+    std::string now_here(Now n) const;  // what the lesson is about, on the channel received now
+    const Lesson& lesson() const { return chapters()[static_cast<size_t>(learn_chapter_)].lessons[static_cast<size_t>(learn_lesson_)]; }
+    Page page_{Page::Home};
+    Progress progress_;
+    int learn_tile_{0}, learn_chapter_{0}, learn_row_{0}, learn_top_{0}, learn_lesson_{0}, learn_step_{0};
+    bool learn_direct_{false};  // opened from the listening screen, so Esc goes back there
+    bool learn_found_{false};   // opened from the search
+    long learn_at_{0};          // when this step came up
+    int pick_{0}, picked_answer_{-1};
+    std::string find_;
+    std::vector<LessonAt> found_;
+    int find_row_{0};
+    Canvas small_;              // for the picture beside a list
+    // The Morse school
+    static constexpr int kMorseRows = 6;  // what comes before the lessons in its list
+    void key_morse_row(const KeyPress& k);
+    std::string morse_row(int i, bool value) const;
+    void say(const std::string& text, const morse::Timing& t);
+    void lamps(Canvas& c, int x, int y, const std::string& code, int size, Rgb ink, float since) const;
+    void next_task(long now);
+    void check_task(long now);
+    void key_hear(const KeyPress& k);
+    void key_send(const KeyPress& k);
+    void key_chart(const KeyPress& k);
+    void morse_tick(long now);
+    void draw_hear(Canvas& c);
+    void draw_send(Canvas& c);
+    void draw_chart(Canvas& c);
+    enum class Task { Meet, Ask, Right, Wrong, Grown, Rest };
+    morse::Course course_;
+    morse::Fist fist_;
+    Task task_{Task::Rest};
+    std::string asked_, typed_;
+    long task_at_{0}, said_at_{0};
+    float said_for_{0};
+    morse::Timing said_timing_;
+    long say_id_{0};
+    int missed_{0};       // in a row without an answer
+    long school_at_{0};   // when this sitting began
+    char sent_{0}, chart_{0};
 
     // The log, in logs.cpp
     enum class LogShow { Here, Groups, Clips, Messages };

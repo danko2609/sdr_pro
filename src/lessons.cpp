@@ -1,0 +1,355 @@
+#include "lessons.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+
+// Texts are at most three lines on the screen; a test checks that.
+const std::vector<Chapter>& chapters() {
+    using S = Scene;
+    static const std::vector<Chapter> all = {
+        {"Radio basics", {
+            {"waves", "Radio waves", "wave wavelength frequency hertz mhz metre", {
+                {S::Waves, 0, "An antenna pushes electricity back and forth, and waves leave it in every direction, as fast as light. Nothing but air is needed."},
+                {S::Waves, 1, "Frequency is how many waves pass each second. 100 MHz means a hundred million of them. It is the number you tune to."},
+                {S::Waves, 2, "The faster they come, the shorter each one is. At 100 MHz a wave is 3 metres long, at 446 MHz only 67 centimetres."}},
+                "What does 100 MHz tell you?", {"How strong it is", "Waves in one second", "How far it reaches"}, 1, "Mega is a million, and one hertz is one wave a second."},
+            {"spectrum", "Who lives where", "band bands spectrum allocation", {
+                {S::Ruler, 0, "The spectrum is shared out like land. Every kind of user has a stretch of its own, called a band. This receiver covers 50 to 948 MHz."},
+                {S::Ruler, 1, "Radio stations live from 87.5 to 108 MHz. They are strong and always on, so this is the best place to begin."},
+                {S::Ruler, 2, "Aircraft sit right above, up to 137 MHz. Then come amateurs from 144 to 146 and ships near 156 to 162."},
+                {S::Ruler, 5, "Around 430 to 470 MHz are amateurs again, small remotes, licence-free walkie-talkies and company radios. Much DMR is here."}},
+                "Where would you look for aircraft voices?", {"88 to 108 MHz", "430 to 440 MHz", "118 to 137 MHz"}, 2, "Airband voice starts at 118 MHz, just above the radio stations.", Now::None, Sample::None, 0},
+            {"waterfall", "Reading the waterfall", "waterfall spectrum peak trace width view", {
+                {S::Spectrum, 0, "The line shows how strong the radio is at each frequency. A signal stands up as a peak. The grass along the bottom is noise."},
+                {S::Spectrum, 1, "Below it, each moment is painted as one row and slides down. A steady signal draws a stripe, a short one only a dash."},
+                {S::Spectrum, 2, "Width tells a lot. A radio station is wide, a walkie-talkie narrow, and plain Morse hardly more than a hair."},
+                {S::Spectrum, 3, "A thin line that never changes is often no signal at all, but a charger or a screen near by. Move the antenna and see."}},
+                "What draws a short dash in the waterfall?", {"A brief transmission", "A radio station", "The noise"}, 0, "Time runs down the picture, so a dash is something that came and went.", Now::Strength},
+            {"noise", "Signal and noise", "snr db decibel noise strength floor", {
+                {S::Strength, 0, "What counts is how far a signal stands above the noise. That is measured in decibels, dB. Here it is 30 dB above, which is excellent."},
+                {S::Strength, 1, "Every 10 dB is ten times the power, and 3 dB is about double. So 20 dB is a hundred times, and 30 dB a thousand."},
+                {S::Strength, 2, "Chargers, screens and LED lamps lift the noise and swallow weak signals. A short walk from them can beat a bigger antenna."}},
+                "A signal grows by 10 dB. Its power is now", {"10 percent more", "Twice as much", "Ten times as much"}, 2, "Decibels multiply: every 10 dB is another factor of ten.", Now::Strength, Sample::Hiss},
+            {"reach", "How far it reaches", "range distance horizon line sight height hill", {
+                {S::Reach, 0, "At these frequencies waves travel nearly straight. When the ground curves away or a hill stands between, little gets through."},
+                {S::Reach, 1, "So height beats power. A hand radio at head height sees about 5 kilometres of flat land, one on a 100 metre hill about 40."},
+                {S::Reach, 2, "That is why repeaters stand on mountains, and why you hear an aircraft 300 kilometres away but not a radio in the next valley."}},
+                "What helps most to hear further?", {"More volume", "More height", "A longer cable"}, 1, "The higher the antenna, the further away its horizon is."},
+            {"antenna", "Antennas", "antenna aerial length whip polarisation vertical", {
+                {S::Antenna, 0, "An antenna works best when its length fits the wave. A common whip is a quarter wave: 75 cm for radio stations, 17 cm at 446 MHz."},
+                {S::Antenna, 1, "Most two-way radios send with the antenna upright. Hold yours upright too, since one lying flat can lose most of the signal."},
+                {S::Antenna, 2, "Outdoors beats indoors, a window beats a corner, and a stick antenna likes to stand on a piece of metal."}},
+                "Which whip fits 446 MHz?", {"17 centimetres", "75 centimetres", "3 metres"}, 0, "Divide 7500 by the frequency in MHz and you have the quarter wave in cm."},
+            {"modulation", "How sound gets on it", "am fm ssb modulation digital fsk mode carrier", {
+                {S::Modulation, 0, "A bare wave carries nothing. To send a voice, something about the wave has to change along with the sound."},
+                {S::Modulation, 1, "AM changes how strong it is. It is simple, and aircraft still use it. Every crackle in the air gets in as well."},
+                {S::Modulation, 2, "FM changes how fast it swings. The strength does not matter, so crackle is ignored. Radio stations and most walkie-talkies use it."},
+                {S::Modulation, 3, "Digital radios jump between a few fixed steps, and each step stands for bits. To the ear that is a buzz until it is decoded."}},
+                "What does FM change to carry sound?", {"The strength", "The frequency", "The direction"}, 1, "Frequency modulation: louder sound swings the frequency further.", Now::None, Sample::Crackle},
+            {"receiver", "How this receiver works", "sdr software receiver tuner ppm crystal", {
+                {S::Chain, 0, "The antenna picks up everything at once. The tuner lets one slice of 2 MHz through and moves it down to where it can be measured."},
+                {S::Chain, 1, "A converter then measures it two million times a second. From there on it is only numbers. Software does all the rest."},
+                {S::Chain, 2, "That is why it is called software defined radio. A new kind of signal needs a new program, not a new radio."}},
+                "What does the software do?", {"Everything after measuring", "Only the screen", "It makes signals stronger"}, 0, "Filtering, decoding and sound are all arithmetic on the measured numbers."}}},
+        {"FM and RDS", {
+            {"broadcast", "Radio stations", "fm broadcast station wfm music", {
+                {S::Modulation, 2, "A station swings its frequency up to 75 kHz to each side. That wide swing is what makes music sound clean."},
+                {S::Spectrum, 2, "So it needs about 200 kHz of room, as much as sixteen walkie-talkie channels. On the waterfall it is a wide, busy band."},
+                {S::Ruler, 1, "Up and Down jump from station to station. When the bars are full, wait a few seconds and the name appears."}},
+                "Why is a radio station so wide?", {"It is far away", "It is in stereo only", "Its frequency swings far"}, 2, "A wide swing gives low noise, and that takes room.", Now::Station, Sample::None, 0, Mode::WFM},
+            {"stereo", "Stereo", "stereo pilot 19 khz left right multiplex", {
+                {S::Multiplex, 0, "Left and right added together are sent first. An old radio plays only this, and misses nothing but the sides."},
+                {S::Multiplex, 1, "The difference between left and right hides higher up, where ears cannot hear. A quiet tone at 19 kHz, the pilot, tells that it is there."},
+                {S::Multiplex, 2, "Add the two for left, subtract for right. In a weak signal the hidden part gets noisy, so a radio may fall back to mono."}},
+                "What does the pilot tone tell a radio?", {"The volume", "That there is stereo", "The station name"}, 1, "No pilot at 19 kHz means mono.", Now::Station, Sample::None, 0, Mode::WFM},
+            {"rds", "Station name and text", "rds ps rt radiotext name pi", {
+                {S::Rds, 0, "Next to the music runs a slow data signal called RDS. The name has 8 letters and comes two at a time, so it fills in bit by bit."},
+                {S::Rds, 1, "A second line holds up to 64 letters: the song, the show or an advert. Not every station fills it in."},
+                {S::Multiplex, 3, "It rides at 57 kHz, three times the pilot, with only 1187 bits a second. So a weak station plays well before its name shows."}},
+                "Why does a name appear in pieces?", {"Two letters are sent at a time", "The radio is slow", "The station is far away"}, 0, "Four pieces make the eight letters, and lost ones come round again.", Now::Text, Sample::None, 0, Mode::WFM},
+            {"capture", "The stronger one wins", "capture effect interference af alternative", {
+                {S::Capture, 0, "When two FM stations share a frequency, you do not hear a mix. The radio locks to the stronger one and the other vanishes."},
+                {S::Capture, 1, "Driving between two towns, it can flip from one to the other within a few metres. That is called the capture effect."},
+                {S::Rds, 2, "RDS also lists the other frequencies of the same station. A car radio tries them and hops across without you noticing."}},
+                "Two FM signals on one frequency. You hear", {"Both together", "The stronger one", "Neither, always"}, 1, "FM locks to the stronger one. With AM you would hear both.", Now::Station}}},
+        {"Two-way radio", {
+            {"simplex", "Taking turns", "simplex ptt talk push over", {
+                {S::Simplex, 0, "Most hand radios use one frequency for both sides. You press to talk and let go to listen. Only one can talk at a time."},
+                {S::Simplex, 1, "If two press together, a listener hears the stronger one or only a mess, and neither of the two knows it."},
+                {S::Simplex, 0, "That is why people say 'over'. On this kind of channel one frequency gives you the whole conversation."}},
+                "On one shared frequency you hear", {"Both sides, in turn", "Only the caller", "Only the base"}, 0, "Everybody sends on it, one after another.", Now::Strength, Sample::Clash, 446.00625e6},
+            {"repeaters", "Repeaters", "repeater relay mountain input output shift offset", {
+                {S::Repeater, 0, "A hand radio does not reach far. A repeater on a mountain listens on one frequency and sends all it hears on another, much stronger."},
+                {S::Repeater, 1, "It has to use two, because it listens and sends at the same moment. On one frequency it would only hear itself."},
+                {S::Repeater, 2, "The gap is usually fixed: 0.6 MHz for amateurs at 145 MHz and often 7.6 MHz at 438. Ships use 4.6 MHz."},
+                {S::Repeater, 3, "Listen to the output. It carries everybody, since each voice goes through the repeater. The input only helps if the talker is close to you."}},
+                "Which side of a repeater do you listen to?", {"Its input", "Its output", "Both, always"}, 1, "Its output repeats everybody, from high up.", Now::Pair},
+            {"pairs", "Two frequencies", "duplex split pair dual watch downlink uplink base", {
+                {S::Pair, 0, "Some networks have a pair but do not repeat. The base sends on one frequency, the vehicles answer on the other."},
+                {S::Pair, 1, "On one of them you hear half a conversation: questions with pauses where the answers should be. That is the clue."},
+                {S::Pair, 2, "Tap U twice and SDR Pro watches both. Then the answers fill the gaps. The base is easier to hear, the vehicles only when near."},
+                {S::Repeater, 3, "A repeater needs none of this. DMR repeaters too send both sides on their output, so one frequency is enough there."}},
+                "When do you need both frequencies?", {"On every repeater", "With radio stations", "When nobody repeats the answers"}, 2, "Half a conversation on a channel is the sign of a pair without a repeater.", Now::Pair},
+            {"tones", "Hidden tones", "ctcss dcs tone pl subtone privacy code", {
+                {S::Tone, 0, "Many radios send a low hum under the voice, between 67 and 254 Hz. Speakers cut it, so nobody notices. It is called CTCSS."},
+                {S::Tone, 1, "A radio set to that tone opens its speaker only when the hum fits. So several groups can share one channel in peace."},
+                {S::Tone, 2, "Boxes call this a privacy code, but nothing is hidden: SDR Pro hears everyone and shows the tone. DCS does the same with a slow code."}},
+                "Does a privacy code hide the talk?", {"Yes, completely", "Only at night", "No, anyone can hear it"}, 2, "It only decides when a speaker opens. The voice itself is open.", Now::Tone, Sample::None, 446.00625e6},
+            {"squelch", "Squelch", "squelch mute hiss threshold silence", {
+                {S::Squelch, 0, "With no signal, an FM receiver hisses loudly. Squelch keeps the speaker shut while there is only noise."},
+                {S::Squelch, 1, "When something rises above the line, the sound opens. When it ends, the silence is back."},
+                {S::Squelch, 2, "Set it too high and weak voices are lost. Too low and it crackles. Q goes through the steps: pick the lowest one that stays quiet."}},
+                "A weak voice never comes through. Try", {"A lower squelch", "A higher squelch", "Another band"}, 0, "The line may simply be above that voice.", Now::Strength, Sample::Hiss},
+            {"channels", "Channels and PMR446", "pmr446 channel spacing licence free walkie talkie", {
+                {S::Channels, 0, "A band is cut into channels at fixed steps, mostly 12.5 kHz. Radios show a number, but behind it is always a frequency."},
+                {S::Channels, 1, "PMR446 needs no licence in Europe: 16 channels just above 446 MHz with half a watt. Children, hikers and building sites use it."},
+                {S::Channels, 2, "A strong radio close by can spill into the next channel. If a voice sounds rough and thin, try one step up or down."}},
+                "What is channel 1 of PMR446?", {"A secret code", "446.00625 MHz", "A repeater"}, 1, "A channel number is just a short name for a frequency.", Now::None, Sample::None, 446.00625e6},
+            {"spelling", "The spelling alphabet", "alphabet alfa bravo charlie phonetic nato spell call sign", {
+                {S::Spelling, 0, "On a bad link B, D and P sound alike. So letters are spoken as words everybody knows: Alfa, Bravo, Charlie and so on."},
+                {S::Spelling, 1, "You will hear it in callsigns. Amateurs, pilots and ships all use the same 26 words, whatever language they speak."},
+                {S::Spelling, 2, "An amateur callsign begins with its country. E7 is Bosnia and Herzegovina, 9A Croatia, S5 Slovenia, YU Serbia, DL Germany."}},
+                "Echo Seven Alfa is", {"E7A", "A7E", "EA7"}, 0, "Each word stands for its first letter."},
+            {"trunked", "Networks that hop", "trunk trunking control channel tier iii tetra", {
+                {S::Trunk, 0, "Large networks share a handful of channels. One of them, the control channel, sends all the time and tells each radio where to go."},
+                {S::Trunk, 1, "A call gets whichever channel is free, and the next answer may be on another. That is why a talk can stop in the middle."},
+                {S::Trunk, 2, "The channel that never goes quiet and only buzzes is the control channel. The voices are on its neighbours."}},
+                "A signal that buzzes day and night is often", {"A broken radio", "A control channel", "An aircraft"}, 1, "It keeps the whole network in step, so it never stops."},
+            {"finding", "Finding a transmitter", "find locate direction fox hunt bearing map source", {
+                {S::Finder, 0, "One receiver cannot tell where a signal comes from. It only knows how strong it is. But strength changes as you move."},
+                {S::Finder, 1, "Tab, then F opens the finder. It beeps higher and faster as the signal grows. Walk, and keep to where it climbs."},
+                {S::Finder, 2, "Hold the antenna close to your chest and turn around slowly. Your body blocks the signal: at the weakest point it is behind you."},
+                {S::Finder, 3, "Do that from two or three places and draw the lines on a map. Where they cross is the transmitter, or close to it."}},
+                "Your body blocks the signal most when it is", {"In front of you", "Above you", "Behind you"}, 2, "You stand between it and the antenna on your chest.", Now::Strength}}},
+        {"DMR", {
+            {"dmr", "What DMR is", "dmr digital mobile radio tier", {
+                {S::Vocoder, 0, "Digital Mobile Radio turns a voice into numbers before it is sent. Companies, taxis, security and amateurs use it."},
+                {S::Slots, 0, "It fits two conversations into a channel that used to hold one, and sends names, texts and positions along with them."},
+                {S::Capture, 2, "An analog voice drowns in hiss little by little. A digital one stays clear to the edge, then breaks up and is gone."}},
+                "What happens at the edge of DMR range?", {"It gets quieter", "It breaks up, then stops", "It turns to hiss"}, 1, "The numbers arrive right or they do not. There is little in between.", Now::Slots, Sample::Buzz},
+            {"slots", "Time slots", "slot timeslot tdma ts1 ts2 lane", {
+                {S::Slots, 0, "Two conversations share one frequency by taking turns, 30 milliseconds each. It is too quick for the ear, so both sound unbroken."},
+                {S::Slots, 1, "The radio puts each half back together. Slot 1 and slot 2 are like two separate channels, with different people on them."},
+                {S::Slots, 2, "That is why the DMR screen has two lanes. When both are busy, SDR Pro plays one, and the lane it plays is lit."}},
+                "How many calls fit on one DMR channel?", {"One", "Two", "Sixteen"}, 1, "Two time slots, so two calls at once.", Now::Slots},
+            {"colour", "Colour code", "color colour code cc", {
+                {S::Colour, 0, "A number from 0 to 15 in every burst. Two repeaters may share a frequency far apart, and the code tells their radios whose it is."},
+                {S::Colour, 1, "A radio set to code 1 stays silent when it hears code 7, even if that one is stronger. It is like a door number, not a lock."},
+                {S::Colour, 2, "SDR Pro needs no setting: it reads the code and shows it. If it changes on the same frequency, you are hearing another repeater."}},
+                "What is a colour code for?", {"Telling repeaters apart", "Hiding the speech", "Colouring the screen"}, 0, "Repeaters on the same frequency use different codes.", Now::Colour},
+            {"talkgroup", "Talkgroup", "talk group tg target private call", {
+                {S::Group, 0, "A number that says who the call is for. Every radio receives it, but only those set to that group open the speaker."},
+                {S::Group, 1, "In a company, drivers may be group 1 and the workshop group 2. They share the channel and never hear each other."},
+                {S::Group, 2, "A call can also go to a single radio. That is a private call. It is private only because the others keep quiet, not because it is locked."},
+                {S::Linked, 1, "In amateur networks a group spans many repeaters. By custom 91 is worldwide, and 218 is Bosnia and Herzegovina."}},
+                "Who receives a call to talkgroup 218?", {"Only group 218", "Nobody else can", "All, but only 218 plays it"}, 2, "The group is a filter inside each radio, so SDR Pro can play every open call.", Now::Group},
+            {"radioid", "Radio ID", "id caller name callsign radioid", {
+                {S::RadioId, 0, "Each radio sends its own number with every call. So you see who is talking even before they say a word."},
+                {S::RadioId, 1, "Amateur numbers are listed in public. SDR Pro looks them up in its own copy and shows callsign, name and town."},
+                {S::RadioId, 2, "The first digits are the country, as in mobile phones: 218 is Bosnia and Herzegovina. Company radios just use small numbers."}},
+                "Where does the name on the screen come from?", {"The radio sends it", "A public list", "The repeater"}, 1, "The radio sends its number, and the list gives the name for it.", Now::Id},
+            {"idle", "Quiet but strong", "idle silent filler repeater quiet strong nothing hear", {
+                {S::Idle, 0, "A DMR repeater often keeps sending when nobody talks. It sends filler, so radios stay in step with its clock."},
+                {S::Idle, 1, "So the bars are full and you hear nothing. That is normal. The signal is there, just without a voice in it."},
+                {S::Idle, 2, "Leave it running. When somebody talks, their name comes up and the speech starts by itself. The strip shows who was there before."}},
+                "A strong DMR channel is silent. Most likely", {"The app is broken", "It is locked", "Nobody is talking"}, 2, "The repeater sends filler between the calls.", Now::Idle},
+            {"vocoder", "From voice to numbers", "vocoder ambe codec robot robotic speech", {
+                {S::Vocoder, 0, "The radio does not send the sound itself. Every 20 milliseconds it measures the voice: how high, how loud and which shape."},
+                {S::Vocoder, 1, "All that fits in 49 bits. A phone call uses about 26 times as many. The other end builds a new voice from the numbers."},
+                {S::Vocoder, 2, "That is why voices sound a little like a robot, and music or wind sounds strange. It only knows how to describe speech."}},
+                "Why does DMR sound a bit robotic?", {"The speech is rebuilt", "The signal is weak", "The speaker is small"}, 0, "You hear a voice made anew from a few numbers.", Now::Speech},
+            {"buzz", "The raw buzz", "raw buzz noise 4fsk symbol level", {
+                {S::Buzz, 0, "Without decoding, DMR is a harsh buzz. The signal jumps between four levels, 4800 times a second."},
+                {S::Buzz, 1, "Four levels can stand for two bits: 00, 01, 10 or 11. So 4800 jumps carry 9600 bits a second."},
+                {S::Slots, 0, "The drumming inside the buzz is the change of time slots, about 33 bursts a second. With practice you know DMR by ear."},
+                {S::Buzz, 0, "To hear it on a DMR channel press Tab, then Z. Again brings the speech back."}},
+                "How many bits does one jump carry?", {"One", "Two", "Four"}, 1, "Four levels give four choices, and that is two bits.", Now::None, Sample::Buzz},
+            {"late", "Joining in the middle", "late entry superframe header terminator frame", {
+                {S::Frames, 0, "A call begins with a header: who, and to which group. Then come bursts of speech in sets of six, a little over a third of a second."},
+                {S::Frames, 1, "Between the speech, the same facts are repeated in small pieces. Four of them make the whole again."},
+                {S::Frames, 1, "So whoever tunes in late still learns who is talking, within a moment. On the screen the name appears just after the voice."}},
+                "You tune in during a call. The name comes", {"Never", "At the end", "Within a moment"}, 2, "It is repeated in every set of six bursts."},
+            {"encrypted", "Encrypted calls", "encryption encrypted key privacy lock secret aes", {
+                {S::Lock, 0, "Some networks mix the speech with a secret key. Only radios holding the same key can undo it."},
+                {S::Lock, 1, "To everybody else it is noise. SDR Pro does not try to break it, and stays silent instead of playing garble."},
+                {S::Lock, 2, "Who calls and which group is usually still sent openly, so that much is shown, with a lock beside it."}},
+                "What can be seen of an encrypted call?", {"The speech", "Who calls whom", "The key"}, 1, "The label on the outside is readable, the content is not.", Now::Speech},
+            {"dmrdata", "Texts and positions", "sms text gps position data arrive register", {
+                {S::DmrData, 0, "DMR carries more than voices. Radios send short texts, check in when switched on, and answer whether they are in range."},
+                {S::DmrData, 1, "Some report where they are, by themselves or when asked. If it is sent openly, SDR Pro reads it and keeps it with the messages."},
+                {S::Idle, 1, "To the ear it is a short buzz without a voice. J shows what came in on this frequency."}},
+                "A short burst without a voice is often", {"A fault", "An echo", "Data, like a text"}, 2, "Texts, positions and check-ins go out in short bursts."},
+            {"linked", "Repeaters in a network", "network brandmeister internet hotspot link roaming", {
+                {S::Linked, 0, "Many repeaters are joined over the internet. Talk into one, and every repeater carrying that group sends you out."},
+                {S::Linked, 1, "So a small radio in Mostar can talk to Japan. The last stretch is always radio, the long way is cable."},
+                {S::Linked, 2, "A group you call can stay switched on for some minutes. That is why far voices suddenly appear on a local repeater."}},
+                "How does a hand radio reach another country?", {"By satellite", "Through linked repeaters", "With more power"}, 1, "The internet covers the distance between the repeaters.", Now::Group}}},
+        {"Aircraft", {
+            {"sky", "Why you hear the plane", "aircraft plane pilot tower range altitude", {
+                {S::Sky, 0, "An aircraft at 10 kilometres height sees more than 350 kilometres in every direction. Nothing stands between it and you."},
+                {S::Sky, 1, "The tower's antenna is near the ground, behind houses and hills. So you often hear the pilot's answer, but not the question."},
+                {S::Sky, 2, "On the Air screen each transmission is a bar. The tall ones are most likely in the air, the short ones on the ground."}},
+                "You hear only one side. It is mostly", {"The tower", "The pilot", "The weather"}, 1, "The pilot is high up and in plain sight.", Now::Strength, Sample::None, 0, Mode::AM},
+            {"flight", "Who talks to whom", "tower ground approach area atis control delivery", {
+                {S::Handoff, 0, "A flight is handed along. Ground guides it to the runway, Tower lets it take off, Approach leads it away, Area watches it at height."},
+                {S::Handoff, 0, "Each has its own frequency. At the end of a call you hear the next one read out, like 'contact 134.1'. Type it and follow."},
+                {S::Handoff, 1, "Pilots repeat every instruction, so an error is caught at once. Big airports also send recorded weather, the ATIS, round the clock."}},
+                "Why do pilots repeat what they are told?", {"To catch mistakes", "The radio is bad", "To save time"}, 0, "It is called a readback, and the controller listens for errors.", Now::None, Sample::None, 0, Mode::AM},
+            {"amair", "Why aircraft use AM", "am airband 121.5 emergency guard whistle", {
+                {S::BothHeard, 0, "With FM the stronger signal hides the weaker. A pilot in need could be covered up and nobody would know."},
+                {S::BothHeard, 1, "With AM both are heard, with a whistle between them. The controller knows that two were calling and asks again."},
+                {S::BothHeard, 2, "121.500 MHz is kept free for emergencies, everywhere in the world. It is almost always silent, and that is good."}},
+                "Two pilots call at once in AM. You hear", {"Both, and a whistle", "The stronger only", "Silence"}, 0, "Their carriers beat against each other, and that is the whistle.", Now::None, Sample::Clash, 121.5e6, Mode::AM},
+            {"names833", "Channel names", "8.33 channel spacing 25 khz name", {
+                {S::Spacing, 0, "The old steps of 25 kHz ran out. In Europe each was cut into three, 8.33 kHz apart, to make room."},
+                {S::Spacing, 1, "Exact frequencies would be hard to say, so channels have short names. 118.010 really means 118.0083 MHz."},
+                {S::Spacing, 1, "Type the name just as you hear it or read it on a chart. SDR Pro tunes to the frequency that it stands for."}},
+                "Channel 118.010 is", {"Exactly 118.010 MHz", "A typing error", "A name for 118.0083 MHz"}, 2, "Names were chosen to be easy to say and hard to mix up.", Now::None, Sample::None, 118.0083e6, Mode::AM},
+            {"acars", "Aircraft messages", "acars data link text message airline", {
+                {S::Acars, 0, "Aircraft also send texts to their airline, called ACARS. A short burst of tones, half a second long, on a few fixed channels."},
+                {S::Acars, 1, "Take-off and landing times, weather, gate and engine reports. Many are codes only the airline understands."},
+                {S::Acars, 0, "In Europe try 131.725 and 131.525 MHz. Near a busy route something arrives every few minutes. The registration and flight are in it."}},
+                "What is ACARS?", {"A pilot's voice", "A kind of radar", "Text from aircraft"}, 2, "Short data messages between an aircraft and its airline.", Now::None, Sample::Acars, 131.725e6, Mode::AM}}},
+        {"Data signals", {
+            {"bits", "Bits on the air", "bit fsk baud symbol data digital afsk", {
+                {S::Bits, 0, "Data is only ones and zeros. The simplest way to send them is two tones: high for one, low for zero."},
+                {S::Bits, 1, "Eight bits in a row can stand for one letter. The receiver only needs to know how fast they come. That speed is the baud rate."},
+                {S::Bits, 2, "Before the data comes a pattern everybody knows. It says where the first bit starts, like a knock on the door."}},
+                "What does the baud rate say?", {"How loud it is", "How fast symbols come", "How long the text is"}, 1, "At 1200 baud there are 1200 symbols a second.", Now::None, Sample::Afsk},
+            {"check", "Is it right?", "crc check error correction fec parity hamming", {
+                {S::Check, 0, "Noise can flip a bit. So the sender adds a few extra ones, worked out from the rest. If they do not fit, something is wrong."},
+                {S::Check, 1, "With enough extra bits the receiver can even tell which one flipped, and turn it back. DMR and satellites live from this."},
+                {S::Check, 0, "SDR Pro shows a message only when the check fits. Better nothing than something false."}},
+                "What are the extra bits for?", {"Finding errors", "Hiding the text", "Going faster"}, 0, "They must match the message, or it is thrown away or repaired."},
+            {"aprs", "Positions by radio", "aprs position gps map tracker ax25", {
+                {S::Aprs, 0, "Amateurs send their place and a short note on 144.800 MHz. It is called APRS. Cars, hikers, balloons and weather stations use it."},
+                {S::Aprs, 1, "Relay stations on hills hear a packet and send it once more, so it travels much further than the little transmitter could."},
+                {S::Aprs, 0, "Each packet is a rasp of about a second. SDR Pro reads callsign, place, speed and text out of it."}},
+                "Where does Europe send APRS?", {"144.800 MHz", "100.000 MHz", "433.920 MHz"}, 0, "One frequency for all, so everybody hears everybody.", Now::None, Sample::Afsk, 144.8e6},
+            {"balloons", "Weather balloons", "radiosonde balloon rs41 weather sonde", {
+                {S::Balloon, 0, "Weather services let balloons go, often twice a day, around noon and midnight UTC. A small transmitter hangs below."},
+                {S::Balloon, 1, "It climbs about 5 metres a second and reports its place, and usually temperature and humidity, all the way up."},
+                {S::Balloon, 2, "Around 30 kilometres high the balloon bursts, and the box falls by parachute. Some people track them and collect them."}},
+                "How high do weather balloons get?", {"About 3 kilometres", "About 30 kilometres", "Into orbit"}, 1, "Three times as high as airliners fly.", Now::None, Sample::None, 403e6},
+            {"sensors", "Sensors and remotes", "433 868 sensor thermometer remote doorbell meter ook", {
+                {S::Sensor, 0, "On 433.92 MHz, garden thermometers call out a short burst about once a minute. Nobody answers: they only talk, to save the battery."},
+                {S::Sensor, 1, "Most just switch the carrier on and off, and the length of the pauses gives the bits. It is as simple as data gets."},
+                {S::Sensor, 2, "Doorbells and car keys share the frequency. A car key sends a new code every time, so a copied one is worthless."}},
+                "How do most of these sensors send bits?", {"In stereo", "By switching on and off", "By voice"}, 1, "It is called on-off keying.", Now::None, Sample::None, 433.92e6},
+            {"pagers", "Pagers and ships", "pocsag pager ais ship vessel", {
+                {S::Pager, 0, "Pagers still exist, in hospitals and fire brigades. Text goes out from strong towers to everybody, and only one pager beeps."},
+                {S::Pager, 1, "Such texts may be personal. In many countries what is not meant for you must not be passed on or used."},
+                {S::Ship, 0, "Ships send name, place, course and speed every few seconds on 161.975 and 162.025 MHz. It is meant to be read by all, so none collide."}},
+                "Why do ships send their position?", {"For the captain's log", "To avoid collisions", "To get music"}, 1, "Everybody near by sees who is where and where they are heading.", Now::None, Sample::Pager, 162.025e6},
+            {"pictures", "Pictures by radio", "sstv picture image satellite meteor iss lrpt weather", {
+                {S::Picture, 0, "Slow-scan TV sends a picture as tones: low for dark, high for bright, line after line. One picture takes one or two minutes."},
+                {S::Picture, 1, "The space station does it now and then on 145.800 MHz. Then a simple antenna is enough, because it flies right above you."},
+                {S::Satellite, 0, "Weather satellites circle over the poles and send the ground below them live, near 137 MHz. A pass lasts about ten minutes."}},
+                "In slow-scan TV a high tone means", {"A bright dot", "A dark dot", "The end"}, 0, "Brightness is turned into pitch.", Now::None, Sample::Sstv, 145.8e6},
+            {"closed", "What stays closed", "encrypted tetra gsm phone police law legal", {
+                {S::Closed, 0, "Phones, police radio and many company networks are encrypted. You can see that they are there, and nothing more."},
+                {S::Closed, 1, "SDR Pro names them and leaves them alone. It reads only what is sent openly."},
+                {S::Closed, 2, "Receiving is not the same as being allowed to use it. The rules differ from country to country, so look up yours."}},
+                "SDR Pro finds an encrypted network. It", {"Breaks the key", "Names it, and that is all", "Records the calls"}, 1, "Without the key there is nothing to hear."}}},
+        {"Morse school", {
+            {"morse", "What Morse is", "morse cw telegraph dit dah", {
+                {S::MorseShape, 0, "Two sounds make every letter: a short one, dit, and a long one, dah. K is dah dit dah. It has its own little rhythm."},
+                {S::MorseShape, 1, "Letters used often are short. E is one dit, T one dah. Rare ones like Q and Y are long."},
+                {S::MorseShape, 2, "It needs only a carrier switched on and off, so it is very narrow and gets through when voices are lost in noise."}},
+                "Why is E just one dit?", {"It comes first", "It is used most", "By accident"}, 1, "In English E is the most common letter, so it got the shortest code.", Now::None, Sample::Morse},
+            {"learnmorse", "How to learn it", "koch farnsworth method practice", {
+                {S::MorseLearn, 0, "Learn sounds, not dots on paper. Whoever counts dots gets stuck. Hear the whole letter as one sound, like a word."},
+                {S::MorseLearn, 1, "So letters come at full speed from the first day, with long pauses between them. Later only the pauses shrink."},
+                {S::MorseLearn, 2, "Begin with two letters. When 9 of 10 are right, one more joins. The school does this for you and repeats the hard ones more often."},
+                {S::MorseLearn, 3, "Ten to fifteen minutes a day beat two hours on Sunday. Stop while it is still fun."}},
+                "What should you learn?", {"The dots and dashes", "The sound of each letter", "The chart by heart"}, 1, "Counting is too slow. A sound is known at once.", Now::None, Sample::Morse},
+            {"timing", "Timing", "wpm speed paris unit spacing", {
+                {S::MorseTime, 0, "A dah is as long as three dits. Between the sounds of one letter is a pause of one dit."},
+                {S::MorseTime, 1, "Between letters pause three dits, between words seven. Good pauses matter more than speed when you send."},
+                {S::MorseTime, 2, "Speed is counted in words a minute, with PARIS as the standard word. At 20, one dit lasts 60 milliseconds."}},
+                "How long is the pause between two letters?", {"One dit", "Three dits", "Ten dits"}, 1, "Three dits, as long as one dah.", Now::None, Sample::Morse},
+            {"cwcalls", "Calls and short forms", "cq 73 qth q code abbreviation", {
+                {S::MorseCall, 0, "CQ means 'calling anyone'. A call goes CQ CQ DE and then the callsign. DE is French for 'from', and K invites an answer."},
+                {S::MorseCall, 1, "Q codes save time: QTH is my place, QRM is interference, QSL is confirmed. They mean the same in every language."},
+                {S::MorseCall, 2, "Politeness is short too. TU is thank you, 73 is best regards. And 599 says you are heard perfectly."}},
+                "What does CQ mean?", {"Calling anyone", "Good bye", "Say again"}, 0, "Anybody who hears it may answer.", Now::None, Sample::Morse}}},
+    };
+    return all;
+}
+
+LessonAt lesson_by_id(const std::string& id) {
+    const auto& ch = chapters();
+    for (size_t c = 0; c < ch.size(); ++c)
+        for (size_t l = 0; l < ch[c].lessons.size(); ++l)
+            if (id == ch[c].lessons[l].id) return {static_cast<int>(c), static_cast<int>(l)};
+    return {};
+}
+
+static std::string lower(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::vector<LessonAt> look_up(const std::string& typed) {
+    std::string w = lower(typed);
+    while (!w.empty() && w.back() == ' ') w.pop_back();
+    while (!w.empty() && w.front() == ' ') w.erase(0, 1);
+    std::vector<std::pair<int, LessonAt>> found;
+    if (w.empty()) return {};
+    // Where a word begins counts more than its inside, and the title more than the text.
+    auto starts = [&](const std::string& s) {
+        for (size_t at = s.find(w); at != std::string::npos; at = s.find(w, at + 1))
+            if (at == 0 || !std::isalnum(static_cast<unsigned char>(s[at - 1]))) return true;
+        return false;
+    };
+    const auto& ch = chapters();
+    for (size_t c = 0; c < ch.size(); ++c)
+        for (size_t l = 0; l < ch[c].lessons.size(); ++l) {
+            const Lesson& x = ch[c].lessons[l];
+            const std::string title = lower(x.title), words = " " + std::string(x.words) + " ";
+            int score = 0;
+            if (words.find(" " + w + " ") != std::string::npos) score = 5;
+            else if (title.rfind(w, 0) == 0) score = 4;
+            else if (starts(title)) score = 3;
+            else if (starts(words)) score = 2;
+            else if (w.size() > 2)
+                for (const Step& s : x.steps)
+                    if (starts(lower(s.text))) score = 1;
+            if (score) found.push_back({score, {static_cast<int>(c), static_cast<int>(l)}});
+        }
+    std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<LessonAt> out;
+    for (const auto& f : found) out.push_back(f.second);
+    return out;
+}
+
+Progress::Progress(std::string path) : path_(std::move(path)) {
+    if (std::FILE* f = std::fopen(path_.c_str(), "r")) {
+        char id[64];
+        while (std::fscanf(f, "%63s", id) == 1) done_.insert(id);
+        std::fclose(f);
+    }
+}
+
+void Progress::finish(const std::string& id) {
+    if (!done_.insert(id).second) return;
+    if (std::FILE* f = std::fopen(path_.c_str(), "a")) {
+        std::fprintf(f, "%s\n", id.c_str());
+        std::fclose(f);
+    }
+}
+
+int Progress::done_in(int c) const {
+    int n = 0;
+    for (const Lesson& l : chapters()[static_cast<size_t>(c)].lessons) n += done(l.id);
+    return n;
+}
+
+int Progress::next_in(int c) const {
+    const auto& l = chapters()[static_cast<size_t>(c)].lessons;
+    for (size_t i = 0; i < l.size(); ++i)
+        if (!done(l[i].id)) return static_cast<int>(i);
+    return 0;
+}

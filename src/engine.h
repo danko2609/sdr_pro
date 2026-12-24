@@ -37,6 +37,7 @@ struct Tuning {
     int clean{0};             // voice cleaner, 0 for off; see Cleaner
     bool log{false};          // keep each transmission on `freq` in the log
     bool log_watch{false};    // and on `watch`
+    bool quiet{false};        // only what is given to play() is heard, not the radio
     bool raw{false};          // DMR: let the buzz itself be heard instead of the speech
 };
 constexpr int kSquelchSteps = 6;
@@ -199,7 +200,8 @@ public:
     bool calibration(Calibration& out);  // once, when a measurement is done
     // The transmission log. Set once, before anything is played; it must outlive the engine.
     void log_to(ClipLog* log);
-    // Plays a clip in place of the radio, which goes on receiving meanwhile.
+    // Plays a clip in place of the radio, which goes on receiving meanwhile. An id below 0 is for
+    // sounds made by the app, which are played exactly as they are.
     void play(long id, std::vector<int16_t> pcm);
     void stop_playing();
 
@@ -220,6 +222,7 @@ private:
     void keep_clips(const Tuning& t, double hear, bool together, bool speech);
     bool play_block(size_t n);  // fills left_ and right_ from the clip; false when none is playing
     void play_alone(const Tuning& t);
+    bool made_{false};  // what is playing was made by the app
     int narrow_skip_{0};
     void scan_step();
     void seek_step();

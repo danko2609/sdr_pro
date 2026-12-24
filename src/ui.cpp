@@ -34,7 +34,7 @@ bool action_row(int row) { return row == 11 || row == 12; }
 
 }  // namespace
 
-Ui::Ui(Engine& e, Store& s, ClipLog& l) : eng_(e), store_(s), log_(l), set_(s.settings), messages_(s.dir() + "/messages.tsv") {
+Ui::Ui(Engine& e, Store& s, ClipLog& l) : eng_(e), store_(s), log_(l), set_(s.settings), progress_(s.dir() + "/learned.txt"), course_(s.dir() + "/morse.txt"), messages_(s.dir() + "/messages.tsv") {
     // Pick up the last sweep, so Discover opens with what was already found.
     if (!store_.scan.hits.empty()) {
         std::vector<ScanHit> hits;
@@ -98,6 +98,7 @@ void Ui::apply() {
         t.meteor = true;
         t.squelch = 0;
     }
+    if (view_ == View::Learn && page_ >= Page::Hear) t.quiet = true, t.mute = false;
     if (view_ == View::Hunt) {
         t.hunt = hunt_sound_;
         t.squelch = 0;  // the finder has to hear the weakest trace
@@ -121,7 +122,8 @@ void Ui::go(View v) {
     }
     if (view_ == View::Log && v != View::Log) stop_clip();
     if (view_ == View::Sky && v != View::Sky) sky_leave();
-    const bool hunt = view_ == View::Hunt || v == View::Hunt;
+    const bool hunt = view_ == View::Hunt || v == View::Hunt || view_ == View::Learn;
+    if (view_ == View::Learn && v != View::Learn && snap_.playing < 0) eng_.stop_playing();
     view_ = v;
     dirty_ = true;
     if (hunt) apply();
@@ -425,6 +427,7 @@ bool Ui::update() {
     }
     check_tuning(now);
     if (view_ == View::Sky) sky_tick(now);
+    if (view_ == View::Learn) learn_tick(now);
     if (scanner_) scanner_step(now);
     note_activity(now);
     double f;
@@ -518,6 +521,7 @@ void Ui::key(const KeyPress& k) {
     const bool home = view_ == View::Explore && entry_ == Entry::None && !identifying_ && !busy_card_ && !sheet_;
     if (k.release) {
         quit_hold_ = 0;
+        if (view_ == View::Learn && page_ == Page::Send && !sheet_) key_send(k);  // a Morse key is all about letting go
         if (k.key == Key::Esc && esc_home_ && home && k.held < 900) toast("Hold Esc to close SDR Pro", 1400);
         return;
     }
@@ -540,20 +544,17 @@ void Ui::key(const KeyPress& k) {
         busy_card_ = false;
         return;
     }
+    if (view_ == View::Learn) return key_learn(k);
     const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
     const bool back = k.key == Key::Esc || k.key == Key::Backspace;
     if (view_ == View::About && back) return go(View::Bands);
     if (view_ == View::Log && back && log_back()) return;
+    if (view_ == View::Help && back) return open_learn();
     if (view_ != View::Explore && back) return go(View::Explore);
     if (k.key == Key::Char && ch == 'h' && view_ != View::Help) {
-        // On a DMR channel the explanation of what is being heard, elsewhere the keys.
-        if (view_ == View::Explore && face() == Face::Dmr && !snap_.detail.empty() && !dual()) {
-            identifying_ = detail_ = explain_ = true;
-            detail_row_ = 0;
-            return;
-        }
-        help_page_ = 0;
-        return go(View::Help);
+        // On the listening screen the lesson about what is being heard, elsewhere the whole section.
+        if (view_ == View::Explore) return learn_here();
+        return open_learn();
     }
     switch (view_) {
         case View::Explore: key_explore(k); break;
@@ -589,8 +590,9 @@ void Ui::key(const KeyPress& k) {
         case View::Help:
             if (k.key == Key::Left || k.key == Key::Up) help_page_ = std::max(0, help_page_ - 1);
             else if (k.key == Key::Right || k.key == Key::Down) help_page_ = std::min(5, help_page_ + 1);
-            else go(View::Explore);
+            else open_learn();
             break;
+        case View::Learn: break;  // has had it already
     }
 }
 
@@ -1061,14 +1063,14 @@ void Ui::key_entry(const KeyPress& k) {
 }
 
 void Ui::stop_identify() {
-    detail_ = explain_ = false;
+    detail_ = false;
     identifying_ = false;
     if (work_.valid()) work_.wait(), work_ = {};
 }
 
 void Ui::key_identify(const KeyPress& k) {
     const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
-    if (!explain_ && k.key == Key::Enter && !finding_.guesses.empty()) {
+    if (k.key == Key::Enter && !finding_.guesses.empty()) {
         const Finding r = finding_;
         stop_identify();
         double f = set_.freq;
@@ -1083,8 +1085,6 @@ void Ui::key_identify(const KeyPress& k) {
         const std::string name = finding_.guesses[0].name;
         stop_identify();
         save_bookmark(set_.freq, set_.mode, trim(snap_.rds.ps).empty() ? name : trim(snap_.rds.ps));
-    } else if (explain_ && k.key != Key::Up && k.key != Key::Down) {
-        stop_identify();  // it was opened by itself, so there is no card behind it
     } else if (ch == 'i' && !snap_.detail.empty()) {
         detail_ = !detail_;
         detail_row_ = 0;
@@ -1121,10 +1121,11 @@ void Ui::draw(Canvas& c) {
         case View::Log: draw_log(c); break;
         case View::About: draw_about(c); break;
         case View::Help: draw_help(c); break;
+        case View::Learn: draw_learn(c); break;
         case View::Hunt: draw_hunt(c); break;
         case View::Sky: draw_sky(c); break;
     }
-    if (view_ != View::Explore && view_ != View::Log) log_mark(c, Canvas::W - 6);
+    if (view_ != View::Explore && view_ != View::Log && view_ != View::Learn) log_mark(c, Canvas::W - 6);
     if (snap_.calibrating && snap_.connected && (view_ == View::Explore || view_ == View::Hunt)) {
         c.round_rect(60, 52, 200, 32, 5, kPanel);
         c.text_centre(font_body, 160, 53, "Checking the tuning", kText);
@@ -1516,7 +1517,7 @@ void Ui::draw_help(Canvas& c) {
         c.text(font_body, 10, y, Canvas::fit(font_body, pages[help_page_][i][0], col - 14), kAmber);
         c.text(font_body, col, y, Canvas::fit(font_body, pages[help_page_][i][1], Canvas::W - col - 6), kText);
     }
-    hints(c, I_LEFT I_RIGHT " Page|Esc Back");
+    hints(c, I_LEFT I_RIGHT " Page|Esc Learn");
 }
 
 // A band's own page: what lives there, how it is arranged, and what can be got out of it.
@@ -1630,7 +1631,7 @@ void Ui::draw_detail(Canvas& c) {
         c.paragraph(font_small, 10, y + 16, 300, 12, 4, f.text, kText);
         y += 16 + 12 * lines + 7;
     }
-    hints(c, explain_ ? I_UP I_DOWN " More|Esc Close" : I_UP I_DOWN " More|I Back|Esc Close");
+    hints(c, I_UP I_DOWN " More|I Back|Esc Close");
 }
 
 void Ui::draw_identify(Canvas& c) {

@@ -439,7 +439,7 @@ void Ui::face_dmr(Canvas& c) {
         c.round_rect(8, 117, 304, 33, 6, kPanel);
         c.text(font_body, 16, 118, tips[tip][0] + (tip == 0 ? code : ""), kViolet);
         c.text(font_small, 16, 133, tips[tip][1], kText);
-        if (!snap_.detail.empty()) c.text(font_small, c.text(font_small, 304 - Canvas::width(font_small, "H More"), 126, "H ", kAmber), 126, "More", kDim);
+        c.text(font_small, c.text(font_small, 304 - Canvas::width(font_small, "H More"), 126, "H ", kAmber), 126, "More", kDim);
         return hints(c, "Y View|" I_UP I_DOWN " Seek|J Messages" + log_hint, true);
     }
 
@@ -664,7 +664,8 @@ int Ui::section() const {
         case View::Sky: return 1;
         case View::Discover: return 2;
         case View::Log: return 3;
-        case View::Help: return 4;
+        case View::Help:
+        case View::Learn: return 4;
         default: return 0;
     }
 }
@@ -679,7 +680,7 @@ void Ui::open_section(int i) {
             key_explore({Key::Char, 'd'});
             break;
         case 3: open_log(0); break;
-        default: help_page_ = 0, go(View::Help); break;
+        default: open_learn(); break;
     }
 }
 
@@ -703,7 +704,7 @@ void Ui::key_sheet(const KeyPress& k) {
         case 'c': return clean_step();
         case 'f': return hunt_here();
         case 'w': return go(View::Data);
-        case 'h': help_page_ = 0; return go(View::Help);
+        case 'h': return open_learn();
         default: break;
     }
     if (ch >= '0' && ch <= '9') return;
@@ -745,7 +746,7 @@ void Ui::draw_sheet(Canvas& c) {
     c.clear(kInk);
     title(c, "Keys", mhz(set_.freq) + " MHz, " + (face() == Face::Dmr ? "DMR" : mode_name(set_.mode)));
     log_mark(c, Canvas::W - 6);
-    static const char* sections[] = {"Listen", "Bands", "Discover", "Log", "Help"};
+    static const char* sections[] = {"Listen", "Bands", "Discover", "Log", "Learn"};
     for (int i = 0; i < 5; ++i) {
         const int x = 6 + i * 62;
         const bool on = i == sheet_at_;
@@ -768,7 +769,7 @@ void Ui::draw_sheet(Canvas& c) {
     key(264, 65, "W", "Wave", true);
     c.rect(8, 86, 304, 1, kLine);
     c.text(font_tiny, 8, 89, "These work any time", kDim);
-    static const char* keys[][2] = {{"Y", "View"}, {"U", "Dual"}, {"N", "Bands"}, {"J", "Messages"}, {"R", "Record"}, {"K", "Save"}, {"M", "Mode"}, {"L", "Saved"}, {"Q", "Squelch"}, {"V", "Volume"}, {"O", "Options"}, {"H", "Help"}};
+    static const char* keys[][2] = {{"Y", "View"}, {"U", "Dual"}, {"N", "Bands"}, {"J", "Messages"}, {"R", "Record"}, {"K", "Save"}, {"M", "Mode"}, {"L", "Saved"}, {"Q", "Squelch"}, {"V", "Volume"}, {"O", "Options"}, {"H", "Learn"}};
     for (int i = 0; i < 12; ++i) key(8 + i % 4 * 78, 103 + i / 4 * 17, keys[i][0], keys[i][1], false);
     hints(c, I_LEFT I_RIGHT " Pick|" I_ENTER " Open|Tab Close");
 }
