@@ -10,7 +10,8 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
 
 ## Rules
 
-1. The frequency is always the biggest thing on the listening screen.
+1. The listening screen leads with who or what is heard; the frequency is always in the top line. Each kind of signal
+   has a face of its own, and the waterfall is one key away.
 2. The bottom bar always shows the keys that work right now.
 3. Say what a signal *is* before its numbers, and say what the guess is based on.
 4. Colour never carries meaning alone: there is a word or a number next to it.
@@ -41,6 +42,12 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
 - `cliplog` is fed by the radio thread and writes from a thread of its own, since a memory card can stall for a
   second. A clip starts a moment before the signal was noticed and ends where it stopped. Clips are kept as they were
   received and cleaned when played. While one plays, the radio goes on receiving and logging.
+- The log is off until it is switched on, for a frequency or for all, and says so on screen the whole time. With it off
+  nothing is written; messages can still be read until the app closes. `cliplog` splits recordings when the talker
+  changes; `msglog` keeps the messages.
+- The arrows sit on F, X, Z and C, so letters printed there are reached through Tab, never alone.
+- `listen` decides which face suits what is heard and remembers who talked when; `faces` draws them, `logs` draws the
+  log. A face follows what is really received, so DMR brings up its own wherever it turns up.
 - One tuner does one thing: it never sweeps while something is playing.
 - `audio` hands finished sound to a ring buffer and pours it into the player from its own
   thread. It keeps a fixed reserve of a fifth of a second. A retune uses some up and the silence around the retune

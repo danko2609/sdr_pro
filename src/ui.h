@@ -10,6 +10,8 @@
 #include "cliplog.h"
 #include "engine.h"
 #include "gfx.h"
+#include "listen.h"
+#include "msglog.h"
 #include "platform.h"
 #include "store.h"
 
@@ -25,7 +27,7 @@ public:
     void finish();  // saves everything
 
 private:
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Messages, Data, About, Hunt, Sky, Log };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log };
     enum class Entry { None, Frequency, Name, Pair };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
@@ -46,7 +48,6 @@ private:
     void key_bands(const KeyPress& k);
     void key_saved(const KeyPress& k);
     void key_options(const KeyPress& k);
-    void key_messages(const KeyPress& k);
     void key_log(const KeyPress& k);
     void key_entry(const KeyPress& k);
     void key_identify(const KeyPress& k);
@@ -59,8 +60,79 @@ private:
     void draw_saved(Canvas& c);
     void draw_options(Canvas& c);
     void draw_help(Canvas& c);
-    void draw_messages(Canvas& c);
     void draw_log(Canvas& c);
+    void draw_waterfall(Canvas& c);
+
+    // The listening screens, in faces.cpp
+    Face face() const;
+    void listen_tick(long now);
+    bool on_air() const;  // something is being received here
+    void head(Canvas& c);
+    int log_mark(Canvas& c, int right);  // returns the x where it starts
+    void draw_face(Canvas& c);
+    void face_fm(Canvas& c);
+    void face_voice(Canvas& c);
+    void face_air(Canvas& c);
+    void face_dmr(Canvas& c);
+    void face_raw(Canvas& c);
+    void face_balloon(Canvas& c);
+    void face_sensors(Canvas& c);
+    void face_reports(Canvas& c, bool aircraft);
+    void voice_bars(Canvas& c, int x, int middle, int w, int h, Rgb col, bool live);
+    void over_strip(Canvas& c, int x, int y, int w, int h, Rgb strong, Rgb weak);
+    void lane(Canvas& c, int y, int which);
+    const Overs& overs() const;
+    // The keys behind Tab
+    void key_sheet(const KeyPress& k);
+    void draw_sheet(Canvas& c);
+    int section() const;
+    void open_section(int i);
+    void raw_toggle();
+    void log_toggle();
+    void hunt_here();
+    bool sheet_{false};
+    int sheet_at_{0};
+    bool esc_home_{false};  // the Esc being held went down on the listening screen
+    bool raw_{false};
+    bool explain_{false};   // the DMR explanation was opened by itself, without the identify card
+    double listen_freq_{0};
+    long dmr_at_{0}, voice_at_{0};  // when each was last heard here
+    std::deque<float> levels_;      // loudness, newest first
+    float level_top_{0.02f}, vu_left_{0}, vu_right_{0};
+    std::map<long, Overs> overs_;   // by kHz
+    std::vector<std::pair<long, BalloonFix>> flight_;  // seconds, and where the balloon was
+
+    // The log, in logs.cpp
+    enum class LogShow { Here, Groups, Clips, Messages };
+    struct Group {
+        double freq{0};
+        int clips{0}, messages{0};
+        long last{0};
+        int hours[24]{};
+        std::string kind;
+        Rgb ink{0};
+    };
+    void open_log(int tab);
+    bool log_back();  // one step back inside the log; false when there is none
+    void take_messages();
+    void save_picture(Picture& p, long when);
+    std::vector<int> clip_rows() const;
+    std::vector<int> message_rows() const;
+    const std::vector<Group>& groups();
+    void draw_clips(Canvas& c, const std::vector<int>& rows, bool with_freq);
+    void draw_notes(Canvas& c, const std::vector<int>& rows, bool with_freq);
+    void draw_groups(Canvas& c);
+    void draw_reading(Canvas& c, const Message& m);
+    void log_tune(double f, Mode m);
+    std::string place_name(double f) const;
+    void play_new();
+    LogShow log_show_{LogShow::Here};
+    bool log_from_groups_{false};
+    int log_tab_{0};         // 0 recordings, 1 messages
+    double log_freq_{0};
+    int log_row_{0}, log_top_{0};
+    std::vector<Group> groups_;
+    uint64_t groups_key_{0};
     void play_clip(int row);
     void stop_clip();
     void clean_step();
@@ -98,7 +170,8 @@ private:
     void draw_entry(Canvas& c);
     void draw_missing(Canvas& c);
     void title(Canvas& c, const std::string& left, const std::string& right);
-    void hints(Canvas& c, const std::string& s);
+    // "Key What it does" pairs separated by |; ~ is a space inside the key. keys adds Tab at the end.
+    void hints(Canvas& c, const std::string& s, bool keys = false);
     void add_waterfall_row();
     void sort_hits();
     std::string station_label() const;
@@ -141,19 +214,16 @@ private:
     bool moved_{false};
     double picked_{0};  // frequency opened from the list, so D can return to it
 
-    std::vector<Message> messages_;
-    int message_row_{0}, unread_{0};
+    MessageLog messages_;
+    int unread_{0};
     bool reading_{false};  // one message shown whole
 
     // Transmission log
     std::vector<Clip> clips_;  // newest first
     uint64_t clips_version_{0};
     int clips_new_{0};         // not heard yet
-    long clip_id_{0};          // the one picked
-    int clip_top_{0};
     long clip_playing_{0};
     bool clips_all_{false};    // going through the new ones
-    long clips_clear_until_{0};
 
     int band_row_{0}, band_top_{0};
     int saved_row_{0}, saved_top_{0};

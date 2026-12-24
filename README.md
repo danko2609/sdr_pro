@@ -7,11 +7,12 @@ finds signals by itself, says what they probably are, and lets you listen.
 
 | | |
 |---|---|
-| ![Explore](docs/screenshots/explore.png) | ![Identify](docs/screenshots/identify.png) |
-| ![Discover](docs/screenshots/discover.png) | ![Whole range](docs/screenshots/whole.png) |
-| ![Bands](docs/screenshots/bands.png) | ![A digital radio signal](docs/screenshots/dmr.png) |
+| ![DMR](docs/screenshots/dmr.png) | ![A radio station](docs/screenshots/radio.png) |
+| ![The log of one frequency](docs/screenshots/log.png) | ![Sensors](docs/screenshots/sensors.png) |
+| ![Waterfall](docs/screenshots/explore.png) | ![Identify](docs/screenshots/identify.png) |
+| ![Discover](docs/screenshots/discover.png) | ![Bands](docs/screenshots/bands.png) |
 
-Screenshots are from a Cardputer Zero with its antenna connected.
+Screenshots are from the built-in simulator; the callsigns and stations in them are made up.
 
 ## What it does
 
@@ -23,7 +24,7 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 - **Reads what is open**: weather sensors and remotes on 433 MHz, amateur positions and weather (APRS), ship
   reports (AIS), pager text (POCSAG), weather balloons (RS41), aircraft text (ACARS), utility meters on 868.95
   (wireless M-Bus: who the meter is, and the reading when it isn't encrypted), DMR channel details and Morse
-  identifiers. They collect in Messages, on the J key; I there shows a message whole.
+  identifiers. They collect in the log by frequency, on the J key; Enter there shows a message whole.
 - **Pictures**: SSTV from radio amateurs and from the space station on 145.800 (Robot, Martin, Scottie and PD
   modes), drawn as they come in and saved in the app's pictures folder.
 - **Airband**: aircraft and towers in AM, with the sound trimmed to the voice band so there is less hiss. Type
@@ -31,9 +32,13 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 - **DMR speech**: unencrypted DMR calls are played as speech from the first burst received, also when the signal is
   weak or a little off frequency. Each channel's colour code, tuning and openness are remembered. *Identify*, then I,
   explains what the channel says about itself. Calls are played with the caller's callsign, name and town from the
-  public RadioID.net list. Encrypted calls stay silent. Each call is noted in Messages.
+  public RadioID.net list. Encrypted calls stay silent. The DMR screen comes up by itself and shows who is
+  talking in each time slot. Tab, then Z, plays the raw buzz instead.
 - **Voice cleaner**: takes hiss, clicks and steady whistles out of narrow FM, AM and SSB voices. C changes how much.
-- **Transmission log**: keeps what is said while you are away, to play back with X.
+- **A screen for each kind of signal**: radio stations, two-way voice, airband, DMR, sensors, balloons and position
+  reports each show what matters there. Y switches to the waterfall.
+- **Transmission log**: keeps what is said while you are away, sorted by frequency. It is off until you turn it on with
+  Tab, then X, and a red LOG mark shows whenever it is on.
 - **Tells speech from music**: a VOICE or MUSIC tag on what you are listening to, and on signals in the list.
 - **Remembers** what a sweep found between sessions. It sweeps only while Discover is open, never while you listen.
 - **Bands**: what lives where in Europe, in plain words.
@@ -64,10 +69,12 @@ Screenshots are from a Cardputer Zero with its antenna connected.
 | K | Save a bookmark | P | Peak hold |
 | O | Options | T | Waterfall colours |
 | H | Help | R | Record |
-| J | Messages | U U | Dual watch on and off |
-| Y | The data itself | U | Move between the two |
+| J | Log of this frequency | U U | Dual watch on and off |
+| Y | Waterfall, or the listening screen | U | Move between the two |
 | I | Find where a signal comes from | M | Watch for traffic (Discover) |
-| C | Voice cleaner | X | Transmission log |
+| Tab | All keys, and the sections 1 to 5 | Tab Z | Raw buzz of a DMR signal |
+| Tab C | Voice cleaner | Tab X | Log on or off here |
+| Tab F | Find where a signal comes from | | |
 
 In Bookmarks: M scans them, P sets the priority channel, S leaves one out of the scan, and B shows its busy hours.
 B shows busy hours in Discover and History too.

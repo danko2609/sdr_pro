@@ -261,24 +261,32 @@ void Engine::keep_clips(const Tuning& t, double hear, bool together, bool speech
         log = clips_;
     }
     if (!log) return;
-    if (!t.log) {
-        log->end(0);
-        log->end(1);
-        return;
-    }
     ClipLog::Channel c;
-    c.freq = hear;
-    c.mode = mode_;
-    c.signal = signal_ || speech;
-    // On a DMR channel the ear gets the decoded speech and silence in the pauses, so a clip of the
-    // buzz the signal makes before the decoder has it would hold nothing anybody wants to hear.
-    c.skip = ((decoders_.dmr_active() || dmr_pause_) && !speech) || t.meteor;
-    c.snr = snap_.snr;
-    c.tone = demod_.ctcss();
-    c.dcs = decoders_.dcs();
-    c.tag = speech ? Tag::Voice : sound_.now();
-    log->feed(0, c, plain_);
-    if (!together) return log->end(1);
+    if (watch_side_ ? !t.log_watch : !t.log) {
+        log->end(0);
+    } else {
+        c.freq = hear;
+        c.mode = mode_;
+        // A repeater stays on the air between calls: there it is the speech that counts.
+        c.signal = speech ? decoders_.voice_playing() : signal_;
+        // On a DMR channel the ear gets the decoded speech and silence in the pauses, so a clip of the
+        // buzz the signal makes before the decoder has it would hold nothing anybody wants to hear.
+        c.skip = ((decoders_.dmr_active() || dmr_pause_) && !speech) || t.meteor;
+        c.snr = snap_.snr;
+        c.tone = demod_.ctcss();
+        c.dcs = decoders_.dcs();
+        c.tag = speech ? Tag::Voice : sound_.now();
+        if (speech) {
+            const DmrDecoder::Live l = decoders_.live();
+            if (l.heard >= 0 && l.lane[l.heard].from) {
+                const DmrDecoder::Lane& a = l.lane[l.heard];
+                c.who = DmrDecoder::who(a.from, false);
+                c.to = (a.group ? "group " : "radio ") + std::to_string(a.to);
+            }
+        }
+        log->feed(0, c, plain_);
+    }
+    if (!together || !t.log_watch) return log->end(1);
     c = {};
     c.freq = t.watch;
     c.mode = t.watch_mode;
@@ -676,15 +684,17 @@ void Engine::listen() {
     if (snap_.open && snap_.snr > 7) sound_.push(left_);
     else if (snap_.snr < 4) sound_.reset();
     const double took = static_cast<double>(block_.size()) / kRate;
-    hushed_ = t.skip_dmr && gate_.hold(hear, decoders_.dmr_active(), snap_.snr > 7, took);
+    raw_now_ = t.raw && decoders_.dmr_active();
+    hushed_ = t.skip_dmr && !t.raw && gate_.hold(hear, decoders_.dmr_active(), snap_.snr > 7, took);
     // On a channel known for DMR, the hiss of the pauses and the first moment of a call, before
     // it is recognised, stay silent. Ordinary speech there comes through after a second.
     if (hear != dmr_quiet_freq_) dmr_quiet_freq_ = hear, dmr_other_ = 0;
     if (decoders_.dmr_active()) dmr_other_ = 0;
     else if (snap_.snr > 7) dmr_other_ += took;
-    const bool dmr_pause = decoders_.dmr_before() && dmr_other_ < 1.0;
+    const bool dmr_pause = !t.raw && decoders_.dmr_before() && dmr_other_ < 1.0;
     dmr_pause_ = dmr_pause;
-    if (t.log) plain_ = left_;
+    const bool log = watch_side_ ? t.log_watch : t.log;
+    if (log) plain_ = left_;
     // A satellite's data is only a hiss to the ear.
     const float target = (hang_ > 0 || t.squelch == 0) && !hushed_ && !dmr_pause && !t.meteor ? (together ? 0.75f : 1.f) : 0.f;
     for (size_t i = 0; i < left_.size(); ++i) {
@@ -696,11 +706,14 @@ void Engine::listen() {
     bool dmr_speech = false;
     // DMR speech takes the place of the buzz the demodulator makes of it.
     if (decoders_.voice_here() && (decoders_.dmr_active() || decoders_.voice_playing())) {
-        decoders_.take_voice(left_.data(), left_.size());
-        right_ = left_;
-        hushed_ = false;
+        spare_.assign(left_.size(), 0.f);
+        decoders_.take_voice(spare_.data(), spare_.size());
         dmr_speech = true;
-        if (t.log) plain_ = left_;
+        if (log) plain_ = spare_;  // the log keeps the speech, also while the buzz is played
+        if (!t.raw) {
+            left_ = right_ = spare_;
+            hushed_ = false;
+        }
     }
 
     const bool watch_open = together && hang_b_ > 0;
@@ -739,15 +752,20 @@ void Engine::listen() {
     } else {
         // One voice, the same on both sides. Music is left nearly alone, and a voice close to the
         // noise, or one put together by the DMR decoder, keeps some of it, because the network may take the two for one another.
-        const bool may_clean = voice_mode(mode_) && (!together || voice_mode(t.watch_mode)) && t.hunt == 0 && !t.meteor;
+        const bool may_clean = !raw_now_ && voice_mode(mode_) && (!together || voice_mode(t.watch_mode)) && t.hunt == 0 && !t.meteor;
         const float weak = mode_ == Mode::NFM ? 8.f : 12.f;
-        const float keep = sound_.now() == Tag::Music ? 0.7f : std::max(snap_.snr, together ? watch_snr_ : -99.f) < weak || dmr_speech ? 0.35f : 0.f;
+        const float keep = sound_.now() == Tag::Music ? 0.7f : std::max(snap_.snr, together ? watch_snr_ : -99.f) < weak || (dmr_speech && !t.raw) ? 0.35f : 0.f;
         cleaner_.run(left_, may_clean ? t.clean : 0, keep);
         if (cleaner_.active() && voice_mode(mode_)) right_ = left_;
         // In the pauses between words nothing is left to bring up but the last of the noise.
         if (t.hunt == 0) worth = worth && cleaner_.speech();
         if (!clip && wav_.active()) wav_.write(left_, right_);
         if (t.hunt == 1) hunt_tone(left_, right_, snap_.snr);
+    }
+    for (const auto& [ear, at] : {std::pair<const std::vector<float>*, float*>{&left_, &loud_left_}, {&right_, &loud_right_}}) {
+        float p = 0;
+        for (float v : *ear) p += v * v;
+        *at = std::sqrt(p / static_cast<float>(std::max<size_t>(1, ear->size())));
     }
     // The finder's beeps keep one loudness: their pitch and pace carry the news, not the levelling.
     if (audio_on_) audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level && t.hunt != 1, worth);
@@ -852,6 +870,7 @@ void Engine::publish_spectrum() {
 
     std::lock_guard<std::mutex> g(m_);
     ++snap_.frame;
+    snap_.tuned = last_freq_;
     snap_.centre = centre_;
     snap_.wide.resize(kWide);
     snap_.narrow.resize(kNarrow);
@@ -889,6 +908,12 @@ void Engine::publish_spectrum() {
     snap_.decoded = decoders_.status();
     snap_.detail = decoders_.detail();
     snap_.brief = decoders_.brief();
+    snap_.live = decoders_.live();
+    snap_.dmr_known = decoders_.dmr_before() && dmr_other_ < 1.0;
+    snap_.raw = raw_now_;
+    snap_.loud_left = loud_left_;
+    snap_.loud_right = loud_right_;
+    snap_.loud = std::max(loud_left_, loud_right_);
     snap_.dcs = decoders_.dcs();
     // A slice of the demodulated signal, so the data view can draw what the bits look like.
     const std::vector<float>& disc = demod_.discriminator();

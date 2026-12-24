@@ -80,6 +80,22 @@ public:
         std::string colour, group, from, now;
     };
     Brief brief() const;
+    // Both time slots as they are this moment, for the screen.
+    struct Lane {
+        bool talking{false}, encrypted{false}, group{true}, emergency{false};
+        uint32_t from{0}, to{0};  // 0 until the call has said
+    };
+    struct Live {
+        bool here{false};      // DMR within the last three seconds
+        bool repeater{false};  // sent by a station that passes both sides on
+        bool data{false};      // a data message within the last second
+        int colour{-1};
+        int heard{-1};         // the lane whose speech is played
+        float quality{0};      // 0..1
+        std::string alias;     // the name the talking radio sends along
+        Lane lane[2];
+    };
+    Live live() const;
     std::vector<Fact> lesson(const DmrKnown& before) const;
 
     // Voice: every burst of one time slot, in order, for DmrVoice.

@@ -23,6 +23,16 @@ bool replace_file(const std::string& path, const std::string& text) {
 }
 }  // namespace
 
+bool Settings::logs(double f) const {
+    return log_all || std::any_of(log_on.begin(), log_on.end(), [&](double x) { return std::fabs(x - f) < 1500; });
+}
+
+void Settings::set_log(double f, bool on) {
+    log_on.erase(std::remove_if(log_on.begin(), log_on.end(), [&](double x) { return std::fabs(x - f) < 1500; }), log_on.end());
+    if (on) log_on.push_back(f);
+    else log_all = false;
+}
+
 Store::Store(std::string dir) : dir_(std::move(dir)) { mkdir(dir_.c_str(), 0700); }
 
 void Store::load() {
@@ -46,7 +56,11 @@ void Store::load() {
         else if (k == "peaks") settings.peaks = i != 0;
         else if (k == "level") settings.level = i != 0;
         else if (k == "clean") settings.clean = std::clamp(i, 0, 3);
-        else if (k == "clips") settings.clips = i != 0;
+        // "clips" is what the log was called when it was on by default. It is left unread on
+        // purpose, so the log starts switched off for everyone.
+        else if (k == "log_all") settings.log_all = i != 0;
+        else if (k == "log" && d >= 50e6 && d <= 948e6 && !settings.logs(d)) settings.log_on.push_back(d);
+        else if (k == "waterfall") settings.waterfall = i != 0;
         else if (k == "skip_dmr") settings.skip_dmr = i != 0;
         else if (k == "watch" && (d == 0 || (d >= 50e6 && d <= 948e6))) settings.watch = d;
         else if (k == "watch_mode") mode_from_name(v, settings.watch_mode);
@@ -124,12 +138,17 @@ void Store::load() {
 bool Store::save_settings() const {
     char b[900];
     std::snprintf(b, sizeof b,
-                  "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nvolume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nwatch=%.0f\nwatch_mode=%s\nlevel=%d\nskip_dmr=%d\nclean=%d\nclips=%d\n", settings.freq,
+                  "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nvolume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nwatch=%.0f\nwatch_mode=%s\nlevel=%d\nskip_dmr=%d\nclean=%d\n", settings.freq,
                   mode_name(settings.mode), settings.width, settings.step, settings.volume, settings.squelch, settings.palette, settings.zoom, settings.ppm, settings.peaks,
-                  settings.watch, mode_name(settings.watch_mode), settings.level, settings.skip_dmr, settings.clean, settings.clips);
+                  settings.watch, mode_name(settings.watch_mode), settings.level, settings.skip_dmr, settings.clean);
     char more[100];
-    std::snprintf(more, sizeof more, "auto_ppm=%d\ngsm=%.0f\n", settings.auto_ppm, settings.gsm);
-    return replace_file(dir_ + "/settings.ini", std::string(b) + more);
+    std::snprintf(more, sizeof more, "auto_ppm=%d\ngsm=%.0f\nwaterfall=%d\nlog_all=%d\n", settings.auto_ppm, settings.gsm, settings.waterfall, settings.log_all);
+    std::string out = std::string(b) + more;
+    for (double f : settings.log_on) {
+        std::snprintf(more, sizeof more, "log=%.0f\n", f);
+        out += more;
+    }
+    return replace_file(dir_ + "/settings.ini", out);
 }
 
 bool Store::save_bookmarks() const {

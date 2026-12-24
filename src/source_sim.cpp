@@ -77,7 +77,7 @@ std::vector<float> sstv_tones() {
     return t;
 }
 
-enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier, Acars, Sstv, Gsm };
+enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier, Acars, Sstv, Gsm, Dmr };
 struct Station {
     double freq;
     Sig type;
@@ -86,6 +86,9 @@ struct Station {
     std::vector<uint8_t> bits{};
     double phase{0}, mod{0};
     std::vector<double> starts{};  // ACARS: the tone's phase at the start of each bit, in cycles
+    long burst{-1};                // DMR: the one being sent, its levels, and the end of the one before
+    std::vector<float> levels{};
+    float before{0};
 };
 
 // An ACARS block as a plane sends it: bits low first, each character with odd parity, then
@@ -118,6 +121,103 @@ void acars_station(Station& s, const std::string& body) {
         }
 }
 
+// A DMR repeater for development: made-up radios take turns in slot 1, now and then one talks in
+// slot 2, and between calls both slots carry filler. The numbers are not anybody's.
+struct SimCall {
+    double from, to;  // seconds into the loop
+    int slot;
+    uint32_t who, group;
+    bool secret;
+};
+constexpr double kDmrLoop = 40;
+const std::vector<SimCall>& sim_calls(bool secret) {
+    static const std::vector<SimCall> open = {{1, 11, 0, 9990001, 218, false}, {12.5, 18, 0, 9990002, 218, false}, {19.5, 30, 0, 9990001, 218, false}, {8, 14, 1, 9990003, 91, false}};
+    static const std::vector<SimCall> locked = {{1, 16, 0, 9990455, 9004, true}, {18, 32, 0, 9990456, 9004, true}};
+    return secret ? locked : open;
+}
+
+// One burst of 30 ms, 144 symbols of -3 to 3, the part between the bursts included.
+void dmr_burst(long number, bool secret, std::vector<float>& out) {
+    // Speech of a kind: 36 frames of voice parameters as a radio would code them.
+    static const uint8_t speech[324] = {
+#include "sim_speech.inc"
+    };
+    const int slot = static_cast<int>(number & 1), colour = secret ? 5 : 1;
+    const double at = std::fmod(static_cast<double>(number) * 0.03, kDmrLoop);
+    const SimCall* call = nullptr;
+    for (const SimCall& c : sim_calls(secret))
+        if (c.slot == slot && at >= c.from && at < c.to) call = &c;
+    std::vector<uint8_t> bits;
+    auto put = [&](uint64_t v, int n) { for (int i = n; i-- > 0;) bits.push_back(static_cast<uint8_t>(v >> i & 1)); };
+    auto coded = [](uint32_t w, uint32_t poly, int degree, int top) {  // check bits of a cyclic code, then parity
+        uint32_t r = w;
+        for (int i = top; i >= degree; --i)
+            if (r >> i & 1) r ^= poly << (i - degree);
+        w |= r;
+        return w << 1 | static_cast<uint32_t>(__builtin_popcount(w) & 1);
+    };
+    // Between the bursts: which slot the next one is.
+    static const int where[7] = {0, 4, 8, 12, 14, 18, 22};
+    const int cach[7] = {0, slot, 0, 0, slot, slot, slot};  // with its Hamming (7,4) check bits
+    uint8_t between[24]{};
+    for (int i = 0; i < 7; ++i) between[where[i]] = static_cast<uint8_t>(cach[i]);
+    bits.insert(bits.end(), between, between + 24);
+
+    if (!call) {
+        const double before = std::fmod(at + kDmrLoop - 0.06, kDmrLoop);
+        bool ended = false;
+        for (const SimCall& c : sim_calls(secret)) ended |= c.slot == slot && before >= c.from && before < c.to;
+        const uint32_t type = coded(static_cast<uint32_t>(colour << 4 | (ended ? 2 : 9)) << 11, 0xC75, 11, 18);
+        uint32_t filler = static_cast<uint32_t>(number) * 2654435761u + 7;
+        auto noise = [&](int n) { for (int i = 0; i < n; ++i) filler = filler * 1664525u + 1013904223u, bits.push_back(static_cast<uint8_t>(filler >> 31)); };
+        noise(98);
+        put(type >> 10, 10);
+        put(0xDFF57D75DF5D, 48);
+        put(type & 1023, 10);
+        noise(98);
+    } else {
+        const long n = static_cast<long>((at - call->from) / 0.06 + 0.001);
+        const uint8_t* v = speech + n % 12 * 27;
+        for (int i = 0; i < 108; ++i) bits.push_back(static_cast<uint8_t>(v[i / 8] >> (7 - i % 8) & 1));
+        const int part = static_cast<int>(n % 6);
+        if (part == 0) {
+            put(0x755FD7DF75F7, 48);
+        } else {
+            // Who is calling whom goes out in four pieces, for anybody who joins late.
+            uint8_t lc[9] = {0, 0, static_cast<uint8_t>(call->secret ? 0x40 : 0), static_cast<uint8_t>(call->group >> 16), static_cast<uint8_t>(call->group >> 8), static_cast<uint8_t>(call->group),
+                             static_cast<uint8_t>(call->who >> 16), static_cast<uint8_t>(call->who >> 8), static_cast<uint8_t>(call->who)};
+            int sum = 0;
+            for (uint8_t b : lc) sum += b;
+            sum %= 31;
+            uint8_t d[128]{};
+            int k = 0;
+            for (int r = 0; r < 7; ++r) {
+                for (int c = 0; c < (r < 2 ? 11 : 10); ++c, ++k) d[16 * r + c] = static_cast<uint8_t>(lc[k / 8] >> (7 - k % 8) & 1);
+                if (r >= 2) d[16 * r + 10] = static_cast<uint8_t>(sum >> (6 - r) & 1);
+                static const int check[5][7] = {{0, 1, 2, 3, 5, 7, 8}, {1, 2, 3, 4, 6, 8, 9}, {2, 3, 4, 5, 7, 9, 10}, {0, 1, 2, 4, 6, 7, 10}, {0, 2, 5, 6, 8, 9, 10}};
+                for (int j = 0; j < 5; ++j)
+                    for (int i : check[j]) d[16 * r + 11 + j] ^= d[16 * r + i];
+            }
+            for (int c = 0; c < 16; ++c)
+                for (int r = 0; r < 7; ++r) d[112 + c] ^= d[16 * r + c];
+            uint8_t sent[128];
+            for (int i = 0, b = 0; i < 128; ++i) {
+                sent[i] = d[b];
+                b += 16;
+                if (b > 127) b -= 127;
+            }
+            const int lcss = part == 1 ? 1 : part == 4 ? 2 : part == 5 ? 0 : 3;
+            const uint32_t emb = coded(static_cast<uint32_t>(colour << 3 | (call->secret ? 4 : 0) | lcss) << 8, 0x139, 8, 14);
+            put(emb >> 8, 8);
+            for (int i = 0; i < 32; ++i) bits.push_back(part == 5 ? 0 : sent[(part - 1) * 32 + i]);
+            put(emb & 255, 8);
+        }
+        for (int i = 108; i < 216; ++i) bits.push_back(static_cast<uint8_t>(v[i / 8] >> (7 - i % 8) & 1));
+    }
+    out.clear();
+    for (size_t i = 0; i + 1 < bits.size(); i += 2) out.push_back((bits[i] ? -1.f : 1.f) * (bits[i + 1] ? 3.f : 1.f));
+}
+
 class SimSource final : public Source {
 public:
     SimSource(bool realtime, float ppm) : realtime_(realtime), ppm_(ppm), start_(std::chrono::steady_clock::now()) {
@@ -131,6 +231,8 @@ public:
         st_.push_back({121.0e6, Sig::Am, 0.02f, ""});
         st_.push_back({131.725e6, Sig::Acars, 0.04f, ""});
         acars_station(st_.back(), std::string("2.SP-LWA\x15H12\x02M01ALO0281#DFB REQUEST WEATHER EPWA") + "\x03");
+        st_.push_back({438.8e6, Sig::Dmr, 0.05f, ""});
+        st_.push_back({164.2875e6, Sig::Dmr, 0.04f, "secret"});
         st_.push_back({145.6e6, Sig::Nfm, 0.03f, ""});
         st_.push_back({145.8e6, Sig::Sstv, 0.03f, ""});
         sstv_ = sstv_tones();
@@ -216,6 +318,20 @@ private:
                     const double frame = std::fmod(t, 120e-3 / 26 * 10);
                     if (frame < 148 / 270833.0) dev = 1625000.0 / 24;
                     else dev = (sym_[static_cast<size_t>(t * 270833.0) & 4095] & 1 ? 1 : -1) * 1625000.0 / 24;
+                    break;
+                }
+                case Sig::Dmr: {
+                    const double pos = t * 4800;
+                    const long k = static_cast<long>(pos), burst = k / 144;
+                    if (burst != s.burst) {
+                        s.before = s.levels.empty() ? 0.f : s.levels.back();
+                        dmr_burst(burst, *s.name != 0, s.levels);
+                        s.burst = burst;
+                    }
+                    const size_t i = static_cast<size_t>(k % 144);
+                    // From one level to the next in a third of a symbol.
+                    const float now = s.levels[i], last = i ? s.levels[i - 1] : s.before, turn = std::min(1.f, static_cast<float>(pos - static_cast<double>(k)) * 3);
+                    dev = 648 * (last + (now - last) * turn);
                     break;
                 }
                 case Sig::Sstv: {

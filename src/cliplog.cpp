@@ -7,6 +7,7 @@
 #include <ctime>
 #include <dirent.h>
 #include <fstream>
+#include <sstream>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -32,6 +33,28 @@ void wav_header(std::FILE* f, uint32_t samples) {
     put(40, samples * 2, 4);
     std::fseek(f, 0, SEEK_SET);
     std::fwrite(h, 1, sizeof h, f);
+}
+
+// The loudness of a whole clip in 24 steps, each a hexadecimal digit.
+std::string shape_of(const std::vector<float>& loud) {
+    constexpr size_t kSteps = 24;
+    std::string s;
+    if (loud.empty()) return s;
+    const float top = std::max(1e-6f, *std::max_element(loud.begin(), loud.end()));
+    for (size_t i = 0; i < kSteps; ++i) {
+        const size_t a = i * loud.size() / kSteps, b = std::max(a + 1, (i + 1) * loud.size() / kSteps);
+        float v = 0;
+        for (size_t k = a; k < b && k < loud.size(); ++k) v = std::max(v, loud[k]);
+        s += "0123456789abcdef"[std::clamp(static_cast<int>(v / top * 15.99f), 0, 15)];
+    }
+    return s;
+}
+
+// A name as it can stand in one field of the list.
+std::string field(std::string s) {
+    for (char& c : s)
+        if (c == ',' || c == '\n' || c == '\r') c = ' ';
+    return s;
 }
 
 // Kinds that are only a buzz or a whistle to listen to.
@@ -61,7 +84,9 @@ std::string ClipLog::path(long id) const { return dir_ + "/" + std::to_string(id
 
 void ClipLog::feed(int which, const Channel& c, const std::vector<float>& audio) {
     Take& t = takes_[which];
-    if (t.clip.freq != c.freq || t.clip.mode != c.mode) {
+    // Another voice starting straight after is a transmission of its own.
+    const bool other = t.going && !c.who.empty() && !t.clip.who.empty() && c.who != t.clip.who;
+    if (t.clip.freq != c.freq || t.clip.mode != c.mode || other) {
         end(which);
         t.clip = Clip{};
         t.clip.freq = c.freq;
@@ -91,6 +116,7 @@ void ClipLog::feed(int which, const Channel& c, const std::vector<float>& audio)
         t.good = t.quiet = t.loudest = 0;
         std::fill(std::begin(t.as), std::end(t.as), 0.f);
         t.written = 0;
+        t.loud.clear();
         const double f = t.clip.freq;
         const Mode m = t.clip.mode;
         t.clip = Clip{};
@@ -108,7 +134,10 @@ void ClipLog::feed(int which, const Channel& c, const std::vector<float>& audio)
     if (c.signal) {
         t.good += took;
         t.quiet = 0;
-        if (!t.low.empty()) t.loudest = std::max(t.loudest, std::sqrt(power / static_cast<float>(t.low.size())));
+        const float loud = t.low.empty() ? 0.f : std::sqrt(power / static_cast<float>(t.low.size()));
+        t.loudest = std::max(t.loudest, loud);
+        while (static_cast<float>(t.loud.size()) * 0.05f < t.good) t.loud.push_back(loud);
+        if (!c.who.empty()) t.clip.who = c.who, t.clip.to = c.to;
         t.clip.snr = std::max(t.clip.snr, c.snr);
         if (c.tone > 0) t.clip.tone = c.tone;
         if (c.dcs >= 0) t.clip.dcs = c.dcs;
@@ -120,6 +149,7 @@ void ClipLog::feed(int which, const Channel& c, const std::vector<float>& audio)
                 push({Job::Open, which, t.clip, {}});
             }
             t.written += static_cast<long>(t.wait.size());
+            writing_[which] = static_cast<float>(t.written) / kRate;
             push({Job::Data, which, {}, std::move(t.wait)});
             t.wait.clear();
         }
@@ -141,6 +171,7 @@ void ClipLog::end(int which) {
 void ClipLog::finish(Take& t, int which) {
     if (!t.going) return;
     t.going = false;
+    writing_[which] = -1;
     if (!t.opened) {
         t.wait.clear();
         return;
@@ -154,6 +185,7 @@ void ClipLog::finish(Take& t, int which) {
     t.as[0] = 0;
     const auto most = std::max_element(std::begin(t.as), std::end(t.as));
     t.clip.tag = *most > 0 ? static_cast<Tag>(most - std::begin(t.as)) : Tag::None;
+    t.clip.shape = shape_of(t.loud);
     const bool keep = t.loudest > 0.015f && !worthless(t.clip.tag);  // an empty carrier is silent
     push({keep ? Job::Keep : Job::Drop, which, t.clip, {}});
 }
@@ -261,9 +293,9 @@ bool ClipLog::save_index() {
     std::string out;
     for (const Clip& c : [this] { std::lock_guard<std::mutex> g(m_); return clips_; }()) {
         char b[200];
-        std::snprintf(b, sizeof b, "%ld,%ld,%.0f,%s,%.2f,%.1f,%.1f,%d,%d,%d\n", c.id, c.when, c.freq, mode_name(c.mode), static_cast<double>(c.seconds), static_cast<double>(c.snr),
+        std::snprintf(b, sizeof b, "%ld,%ld,%.0f,%s,%.2f,%.1f,%.1f,%d,%d,%d,", c.id, c.when, c.freq, mode_name(c.mode), static_cast<double>(c.seconds), static_cast<double>(c.snr),
                       static_cast<double>(c.tone), c.dcs, static_cast<int>(c.tag), c.heard);
-        out += b;
+        out += b + field(c.who) + "," + field(c.to) + "," + c.shape + "\n";
     }
     const std::string at = dir_ + "/clips.csv", tmp = at + ".tmp";
     std::FILE* f = std::fopen(tmp.c_str(), "w");
@@ -277,11 +309,17 @@ void ClipLog::read_index() {
     for (std::string line; std::getline(in, line);) {
         Clip c;
         char mode[16] = "";
-        int tag = 0, heard = 0;
-        if (std::sscanf(line.c_str(), "%ld,%ld,%lf,%15[^,],%f,%f,%f,%d,%d,%d", &c.id, &c.when, &c.freq, mode, &c.seconds, &c.snr, &c.tone, &c.dcs, &tag, &heard) != 10) continue;
+        int tag = 0, heard = 0, rest = 0;
+        if (std::sscanf(line.c_str(), "%ld,%ld,%lf,%15[^,],%f,%f,%f,%d,%d,%d%n", &c.id, &c.when, &c.freq, mode, &c.seconds, &c.snr, &c.tone, &c.dcs, &tag, &heard, &rest) != 10) continue;
         if (!mode_from_name(mode, c.mode) || access(path(c.id).c_str(), R_OK) != 0) continue;
         c.tag = static_cast<Tag>(std::clamp(tag, 0, static_cast<int>(Tag::Count) - 1));
         c.heard = heard != 0;
+        // Lists from before 0.7 end here.
+        std::istringstream more(line.substr(std::min(line.size(), static_cast<size_t>(rest) + 1)));
+        std::getline(more, c.who, ',');
+        std::getline(more, c.to, ',');
+        std::getline(more, c.shape);
+        if (c.shape.size() != 24) c.shape.clear();
         clips_.push_back(c);
         next_id_ = std::max(next_id_, c.id + 1);
     }
@@ -299,6 +337,8 @@ void ClipLog::read_index() {
 }
 
 // ---------------------------------------------------------------- screen
+
+float ClipLog::writing() const { return std::max(writing_[0].load(), writing_[1].load()); }
 
 std::vector<Clip> ClipLog::list() const {
     std::lock_guard<std::mutex> g(m_);

@@ -72,7 +72,13 @@ struct Settings {
     double watch{0};       // dual watch: the second frequency, 0 for off
     Mode watch_mode{Mode::NFM};
     int clean{2};          // voice cleaner: 0 off, 1 light, 2 medium, 3 strong
-    bool clips{true};      // keep each transmission in the log
+    // The log is off until it is asked for: on some frequencies, or on every one.
+    bool log_all{false};
+    std::vector<double> log_on;
+    bool logs(double f) const;      // is what is heard here being kept?
+    bool logging() const { return log_all || !log_on.empty(); }
+    void set_log(double f, bool on);  // turning one off also ends "every frequency"
+    bool waterfall{false};  // show the spectrum instead of the listening screen
     bool skip_dmr{true};   // watching: leave out digital voice, which is only a buzz here
     bool auto_ppm{true};   // measure the receiver's error on phone masts by itself
     double gsm{0};         // the phone mast channel that worked last time, 0 for none

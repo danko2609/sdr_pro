@@ -8,10 +8,16 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 FONTS = [  # name, file, pixel size
+    ("kTiny", "Montserrat-SemiBold.ttf", 9),
     ("kSmall", "Montserrat-SemiBold.ttf", 10),
     ("kBody", "Montserrat-SemiBold.ttf", 12),
     ("kTitle", "Montserrat-Bold.ttf", 15),
+    ("kHead", "Montserrat-Bold.ttf", 20),
+    ("kHero", "Montserrat-Bold.ttf", 26),
+    ("kHuge", "Montserrat-Bold.ttf", 32),
+    ("kPill", "Montserrat-Bold.ttf", 9),
     ("kMono", "DejaVuSansMono-Bold-subset.ttf", 11),
+    ("kDial", "DejaVuSansMono-Bold-subset.ttf", 14),
     ("kFreq", "DejaVuSansMono-Bold-subset.ttf", 24),
 ]
 CHARS = [chr(c) for c in range(32, 127)] + ["\u00b0"]  # plus the degree sign, encoded as 127

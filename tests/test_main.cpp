@@ -24,6 +24,8 @@
 #include "meteor.h"
 #include "meteor/shim.h"
 #include "engine.h"
+#include "listen.h"
+#include "msglog.h"
 #include "store.h"
 #include "radio_ids.h"
 
@@ -199,6 +201,85 @@ static void test_store() {
     CHECK(q.activity.size() == 1 && looks == 11 && busy == 4, "busy hours are counted and kept (%d looks, %d busy)", looks, busy);
     CHECK(q.skipped(96.5e6) && !q.skipped(446.03125e6) && q.scan_list.priority == 446.03125e6, "the scan list is kept");
     CHECK(q.settings.gsm == 942.4e6 && q.settings.auto_ppm, "the phone mast that worked is remembered");
+}
+
+// The log is off until it is asked for, on one frequency at a time or on all.
+static void test_log_settings() {
+    const std::string dir = ".test-log";
+    (void)!std::system(("rm -rf " + dir).c_str());
+    {
+        Store s(dir);
+        CHECK(!s.settings.logging() && !s.settings.logs(446e6), "a new install keeps no log");
+    }
+    if (std::FILE* f = std::fopen((dir + "/settings.ini").c_str(), "w")) std::fputs("freq=446000000\nclips=1\n", f), std::fclose(f);
+    Store s(dir);
+    s.load();
+    CHECK(!s.settings.logging(), "and neither does one updated from when the log was always on");
+    s.settings.set_log(446e6, true);
+    s.settings.set_log(438.8e6, true);
+    s.settings.set_log(446.0003e6, false);
+    s.save_settings();
+    Store r(dir);
+    r.load();
+    CHECK(r.settings.logs(438.8e6) && r.settings.logs(438.8004e6) && !r.settings.logs(446e6) && !r.settings.log_all, "it is on for the frequency it was switched on for, also after a restart");
+    r.settings.log_all = true;
+    CHECK(r.settings.logs(100e6), "or for every one");
+    r.settings.set_log(438.8e6, false);
+    CHECK(!r.settings.logging(), "switching it off stops all of it");
+    (void)!std::system(("rm -rf " + dir).c_str());
+}
+
+static void test_messages() {
+    const std::string path = ".test-messages.tsv";
+    std::remove(path.c_str());
+    {
+        MessageLog l(path);
+        l.add({1000, 144.8e6, "APRS", "E70XX", "not kept"}, false);
+        CHECK(access(path.c_str(), F_OK) != 0 && l.count(144.8e6) == 1, "with the log off a message can be read, but no file is written");
+        l.add({1001, 144.8e6, "APRS", "E70XX", "tab\there"}, true);
+        l.add({1002, 433.92e6, "Sensor", "Sensor 7", "4.6 C"}, true);
+        CHECK(l.add({2000, 403e6, "Balloon", "RS41 A", "100 m high"}, true) && !l.add({2001, 403e6, "Balloon", "RS41 A", "105 m high"}, true) && l.count(403e6) == 1 && l.all()[0].m.text == "105 m high",
+              "a balloon's report each second updates one line");
+        CHECK(l.add({2031, 403e6, "Balloon", "RS41 A", "250 m high"}, true), "with a new one every half minute");
+    }
+    {
+        MessageLog l(path);
+        CHECK(l.all().size() == 4 && l.all()[0].m.time == 2031 && l.count(144.8e6) == 1 && l.all()[3].m.text == "tab here", "saved messages come back, newest first, the others do not (%zu)", l.all().size());
+        l.clear(403e6);
+        l.remove(0);
+        CHECK(l.all().size() == 1 && l.all()[0].m.freq == 144.8e6, "one frequency can be cleared without the others");
+    }
+    MessageLog l(path);
+    CHECK(l.all().size() == 1, "and stays cleared");
+    std::remove(path.c_str());
+}
+
+// What the listening screens go by.
+static void test_faces() {
+    CHECK(face_for(96.5e6, Mode::WFM, false, false) == Face::Fm && face_for(446e6, Mode::NFM, false, true) == Face::Voice && face_for(118.25e6, Mode::AM, false, false) == Face::Air, "radio, two-way and airband have a screen each");
+    CHECK(face_for(438.8e6, Mode::NFM, true, false) == Face::Dmr && face_for(433.92e6, Mode::NFM, true, false) == Face::Dmr, "DMR brings up its own wherever it is heard");
+    CHECK(face_for(131.725e6, Mode::AM, false, false) == Face::AirData && face_for(433.92e6, Mode::NFM, false, false) == Face::Sensors && face_for(403e6, Mode::NFM, false, false) == Face::Balloon && face_for(144.8e6, Mode::NFM, false, false) == Face::Reports, "and so do data channels");
+    CHECK(face_for(433.92e6, Mode::NFM, false, true) == Face::Voice, "until somebody talks there");
+
+    Overs o;
+    for (long t = 0; t <= 3000; t += 100) o.feed(t, 0, true, t < 1000 ? 0 : 7, 20);
+    CHECK(o.live(0) && o.live(0)->who == 7 && o.live(0)->from == 0 && !o.live(1), "a talker who gives a name late is the same talker");
+    o.feed(3500, 0, false);
+    CHECK(o.live(0), "a short gap does not end an over");
+    for (long t = 3600; t <= 6000; t += 100) o.feed(t, 0, true, 9, 10);
+    CHECK(o.list().size() == 2 && o.colour(7) == 0 && o.colour(9) == 1, "another radio is another over, in another colour");
+    o.feed(8000, 0, false);
+    CHECK(!o.live(0) && o.last() && o.last()->who == 9 && o.last()->to == 6000, "and the last one is remembered");
+    o.feed(9000, 0, true);
+    o.feed(9100, 0, true);
+    o.feed(10500, 0, false);
+    CHECK(o.list().size() == 2, "a click is nobody talking");
+
+    BalloonFix b;
+    CHECK(read_balloon("18420 m high, falling 5.1 m/s, 44.120 N 18.030 E, drifting 62 km/h E", b) && b.height == 18420 && b.climb == -5.1 && b.place == "44.120 N 18.030 E" && b.drift == "62 km/h E", "a balloon's report is taken apart");
+    Climate c;
+    CHECK(read_climate("-4.6 \x7F" "C, humidity 82%", c) && c.celsius == -4.6 && c.humidity == 82 && !read_climate("Button pressed", c), "and a thermometer's");
+    CHECK(ago(2) == "now" && ago(75) == "1 min ago" && ago(7300) == "2 h ago", "times are said in words");
 }
 
 // ---------------------------------------------------------------- decoders
@@ -1477,6 +1558,37 @@ static void test_clips() {
     }
     (void)!std::system(("rm -rf " + dir).c_str());
 
+    // Who talked, and how loud it was along the way.
+    {
+        ClipLog l(dir);
+        ClipLog::Channel c;
+        c.freq = 438.8e6, c.signal = true, c.snr = 20, c.tag = Tag::Voice;
+        auto say = [&](const char* who, float seconds) {
+            c.who = who, c.to = "group 218";
+            for (size_t at = 0; at + 655 <= voice.size() && static_cast<float>(at) < seconds * 48000; at += 655) l.feed(0, c, {voice.begin() + static_cast<long>(at), voice.begin() + static_cast<long>(at) + 655});
+        };
+        CHECK(l.writing() < 0, "nothing is being written yet");
+        say("E70XXA Amir", 1.5f);
+        CHECK(l.writing() > 1, "the screen can tell that a clip is being written (%.1f s)", static_cast<double>(l.writing()));
+        say("E70XXB, Lejla", 1.5f);  // straight after, without a pause
+        l.end(0);
+        l.flush();
+        CHECK(l.writing() < 0, "and when it is done");
+    }
+    if (std::FILE* f = std::fopen((dir + "/clips.csv").c_str(), "a")) {  // a line from before 0.7
+        std::fputs("77,1700000000,446000000,NFM,2.00,20.0,88.5,-1,1,0\n", f);
+        std::fclose(f);
+        (void)!std::system(("cp " + dir + "/$(ls " + dir + " | grep wav | tail -1) " + dir + "/77.wav").c_str());
+    }
+    {
+        ClipLog l(dir);
+        const auto all = l.list();
+        const auto by = [&](const char* w) { return std::find_if(all.begin(), all.end(), [&](const Clip& x) { return x.who == w; }); };
+        CHECK(by("E70XXA Amir") != all.end() && by("E70XXB  Lejla") != all.end() && by("E70XXA Amir")->to == "group 218" && by("E70XXA Amir")->shape.size() == 24, "each talker gets a clip with their name on it");
+        CHECK(by("") != all.end() && by("")->id == 77 && by("")->tone > 88, "and lists from before that still open");
+    }
+    (void)!std::system(("rm -rf " + dir).c_str());
+
     // Through the engine: a walkie-talkie is logged, then played while the radio goes on.
     ClipLog l(dir);
     {
@@ -1511,6 +1623,58 @@ static void test_clips() {
     (void)!std::system(("rm -rf " + dir).c_str());
 }
 
+// The simulated repeater, all the way through: two people take turns in slot 1, a third talks in
+// slot 2, and an encrypted channel elsewhere.
+static void test_dmr_screen() {
+    const std::string dir = "clips-dmr";
+    (void)!std::system(("rm -rf " + dir).c_str());
+    ClipLog l(dir);
+    {
+        Engine e([](std::string&) { return make_sim_source(true); }, false);
+        e.log_to(&l);
+        Tuning t;
+        t.freq = 438.8e6, t.mode = Mode::NFM, t.log = true;
+        e.set(t);
+        Snapshot s;
+        bool first = false, second = false, both = false;
+        float speech = 0, buzz = 0;
+        for (int i = 0; i < 180; ++i) {  // 18 seconds
+            wait_ms(100);
+            e.snapshot(s);
+            const auto &a = s.live.lane[0], &b = s.live.lane[1];
+            first |= a.talking && a.from == 9990001 && a.to == 218 && a.group && !a.encrypted;
+            second |= a.talking && a.from == 9990002;
+            both |= a.talking && b.talking && b.from == 9990003 && b.to == 91;
+            speech = std::max(speech, s.loud);
+            if (i == 140) t.raw = true, e.set(t);
+            if (i > 145 && s.raw) buzz = std::max(buzz, s.loud);
+        }
+        CHECK(first && second && both, "who talks in each slot is known (%d %d %d)", first, second, both);
+        CHECK(s.live.here && s.live.repeater && s.live.colour == 1, "with the colour code, and that it is a repeater (%d)", s.live.colour);
+        CHECK(speech > 0.01f && buzz > 0.05f, "speech is heard, or the raw buzz when asked for (%.2f, %.2f)", static_cast<double>(speech), static_cast<double>(buzz));
+        int phase;
+        float middle, step;
+        CHECK(symbol_clock(s.wave, phase, middle, step) && step > 400 && step < 900, "the four levels of the buzz are found");
+
+        t.freq = 164.2875e6, t.raw = false, t.log = false;
+        e.set(t);
+        bool secret = false;
+        float loud = 0;
+        for (int i = 0; i < 50; ++i) {
+            wait_ms(100);
+            e.snapshot(s);
+            if (i < 15) continue;
+            secret |= s.live.lane[0].talking && s.live.lane[0].encrypted && (s.live.lane[0].from == 9990455 || s.live.lane[0].from == 9990456);
+            loud = std::max(loud, s.loud);
+        }
+        CHECK(secret && s.live.heard < 0 && loud < 0.001f, "an encrypted call shows who calls, and stays silent (%.4f)", static_cast<double>(loud));
+    }
+    l.flush();
+    const auto all = l.list();
+    CHECK(all.size() == 3 && all[2].to == "group 218" && all[1].to == "group 91" && all[0].who != all[2].who && all[2].seconds > 8 && all[2].seconds < 11.5f, "each call becomes a recording of its own, speech only (%zu, %.1f s)", all.size(), all.empty() ? 0. : static_cast<double>(all.back().seconds));
+    (void)!std::system(("rm -rf " + dir).c_str());
+}
+
 int main(int, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
@@ -1540,7 +1704,11 @@ int main(int, char** argv) {
     test_leveller();
     test_two_way();
     test_cleaner();
+    test_log_settings();
+    test_messages();
+    test_faces();
     test_clips();
+    test_dmr_screen();
     check_identify(96.5e6, Mode::WFM, 100e3, Kind::BroadcastFm, "FM radio station");
     check_identify(118.1e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft or tower voice");
     check_identify(131.725e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft text (ACARS)");

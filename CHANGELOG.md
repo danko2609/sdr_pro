@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.0
+
+- A listening screen for each kind of signal. Radio stations show their name and text on a dial,
+  two-way channels show the voice, airband looks ahead to the aircraft messages, and sensors and
+  weather balloons get their readings drawn as curves. Y switches to the waterfall and back.
+- DMR has a screen of its own, and the app goes to it by itself when it hears DMR. It shows who is
+  talking, to which group, and the last three minutes of both time slots with a colour for each
+  person.
+- The log is now off until you turn it on, for one frequency or for all of them. While it is on, a
+  red LOG mark stays on the screen, and it fills in with a running time while something is being
+  written. **If you relied on the log always being on, turn it on again: Tab, then X.**
+- Recordings and messages are kept by frequency. Opening the log shows only the frequency you are
+  on; A shows all of them. Each DMR call is a recording of its own, with the caller's name.
+- Tab opens a helper with every key, and the letters under the arrows now work: Tab then Z, X, C or
+  F. Tab then 1 to 5 goes to Listen, Bands, Discover, the log and Help.
+- Hear the raw buzz of a DMR signal: Tab, then Z. The log still keeps the speech.
+- Smoother drawing: rounded shapes and lines without jagged edges, and larger names.
+
 ## 0.6.0
 
 - The app keeps itself on frequency. The receiver's crystal is a little off and drifts as it
