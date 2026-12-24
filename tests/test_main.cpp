@@ -1908,11 +1908,38 @@ static void test_tuner_stop() {
     CHECK(!fc0012::needs_stop(936.1e6, 937.9e6) && !fc0012::needs_stop(438.8e6, 173.371e6) && !fc0012::needs_stop(173.371e6, 942.6e6), "no stop along the masts or between other bands");
 }
 
+// Spectra of a real FC0012 receiver, in 64 parts: working, and deaf at two tunings.
+static void test_deaf() {
+    static const float good[64] = {-51.2f, -52.2f, -51.7f, -49.4f, -46.9f, -46.0f, -41.1f, -32.4f, -29.7f, -33.0f, -42.5f, -47.5f, -47.5f, -47.6f, -47.6f, -47.8f, -47.9f, -47.9f,
+        -47.6f, -43.1f, -34.8f, -26.8f, -28.0f, -38.1f, -46.8f, -48.5f, -48.4f, -48.2f, -48.0f, -47.7f, -46.3f, -38.2f, -33.6f, -37.7f, -45.9f, -47.2f,
+        -47.2f, -47.2f, -46.6f, -45.1f, -45.4f, -38.3f, -28.1f, -26.4f, -33.5f, -44.0f, -46.1f, -46.0f, -45.8f, -45.6f, -45.4f, -45.2f, -45.1f, -44.8f,
+        -45.2f, -45.4f, -45.2f, -46.2f, -46.7f, -46.6f, -48.0f, -49.5f, -50.5f, -51.0f};
+    static const float deaf1[64] = {-51.1f, -50.3f, -49.2f, -48.2f, -47.2f, -46.1f, -45.6f, -45.2f, -44.8f, -44.4f, -44.2f, -43.9f, -43.9f, -44.1f, -44.1f, -44.2f, -44.3f, -44.4f,
+        -44.6f, -44.7f, -44.7f, -44.8f, -44.8f, -44.8f, -44.7f, -44.7f, -42.9f, -41.0f, -43.3f, -44.6f, -44.6f, -44.3f, -43.2f, -44.0f, -45.0f, -45.2f,
+        -45.5f, -45.9f, -46.3f, -46.5f, -46.8f, -46.8f, -46.5f, -46.8f, -47.2f, -47.5f, -47.7f, -47.8f, -47.6f, -47.7f, -47.9f, -48.2f, -48.2f, -47.5f,
+        -37.6f, -27.3f, -22.9f, -25.5f, -35.1f, -48.0f, -51.4f, -52.1f, -52.1f, -51.9f};
+    static const float deaf2[64] = {-48.7f, -47.8f, -46.8f, -46.0f, -45.2f, -44.4f, -43.7f, -42.9f, -42.6f, -42.4f, -42.1f, -41.9f, -41.9f, -41.7f, -41.8f, -41.9f, -42.0f, -42.2f,
+        -42.3f, -42.4f, -42.5f, -42.5f, -42.6f, -42.6f, -42.5f, -42.4f, -42.3f, -42.1f, -40.2f, -39.2f, -41.6f, -42.1f, -42.0f, -41.9f, -41.1f, -42.3f,
+        -42.9f, -43.2f, -43.4f, -43.7f, -44.0f, -44.2f, -44.5f, -44.3f, -44.2f, -44.6f, -45.0f, -45.2f, -45.3f, -45.3f, -45.1f, -45.1f, -45.4f, -45.7f,
+        -45.8f, -44.8f, -34.8f, -25.1f, -22.2f, -26.2f, -36.8f, -48.0f, -49.4f, -49.4f};
+    auto view = [](const float* v) {
+        std::vector<float> p(4096);
+        for (int i = 0; i < 4096; ++i) p[i] = std::pow(10.f, v[i / 64] / 10);
+        return p;
+    };
+    CHECK(looks_deaf(view(deaf1)) && looks_deaf(view(deaf2)) && !looks_deaf(view(good)), "a deaf receiver looks unlike a working one");
+    DeafCheck d;
+    d.see(view(deaf1), 96.1e6), d.see(view(deaf1), 96.1e6), d.see(view(deaf2), 98e6);
+    CHECK(!d.deaf(), "two tunings are not enough to call it deaf");
+    CHECK(d.see(view(deaf1), 100e6) && d.see(view(good), 145e6), "three are, and it stays so in other bands");
+    CHECK(!d.see(view(good), 96.1e6), "one view with stations clears it");
+}
+
 int main(int argc, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
     // Names after the program run only those checks, which is quicker while working on one thing.
-    static const std::pair<const char*, void (*)()> quick[] = {{"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"tuner", test_tuner_stop}};
+    static const std::pair<const char*, void (*)()> quick[] = {{"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}};
     if (argc > 1) {
         for (int i = 1; i < argc; ++i)
             for (const auto& q : quick)
@@ -1957,6 +1984,7 @@ int main(int argc, char** argv) {
     test_stations();
     test_finding();
     test_tuner_stop();
+    test_deaf();
     check_identify(96.5e6, Mode::WFM, 100e3, Kind::BroadcastFm, "FM radio station");
     check_identify(118.1e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft or tower voice");
     check_identify(131.725e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft text (ACARS)");

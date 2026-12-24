@@ -213,7 +213,8 @@ void Ui::head(Canvas& c) {
     if (scanner_) badge(on_priority_ ? "PRIORITY" : "SCAN", kLine, on_air() ? kMint : kSky);
     if (unread_) badge("J " + std::to_string(unread_), kLine, kMint);
     if (f == Face::Fm && snap_.stereo) badge("Stereo", kLine, kMint);
-    if (snap_.comb) badge("NOISY", kLine, kRose);
+    if (snap_.deaf) badge("REPLUG SDR", kRose, kInk);
+    else if (snap_.comb) badge("NOISY", kLine, kRose);
 
     std::string sub;
     switch (f) {

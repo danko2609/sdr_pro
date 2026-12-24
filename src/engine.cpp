@@ -354,9 +354,11 @@ void Engine::loop() {
             {
                 std::lock_guard<std::mutex> g(m_);
                 snap_.connected = src_ != nullptr;
+                snap_.deaf = false;
                 snap_.status = error;
                 if (src_) snap_.device = src_->name();
             }
+            deaf_.reset();
             centre_ = 0;
             serial_seen_ = -1;
             if (!src_) {
@@ -872,7 +874,10 @@ void Engine::publish_spectrum() {
     bool comb = false;
     if (refresh) found = detect_signals(slow_, centre_, kRate, centre_ - kUsable / 2, centre_ + kUsable / 2, &comb);
 
+    if (refresh) deaf_.see(slow_, centre_);
+
     std::lock_guard<std::mutex> g(m_);
+    snap_.deaf = deaf_.deaf();
     ++snap_.frame;
     snap_.tuned = last_freq_;
     snap_.centre = centre_;
@@ -961,6 +966,7 @@ bool Engine::average(double centre, float ppm, int blocks, std::vector<float>& o
     }
     for (float& v : out) v /= static_cast<float>(count);
     flatten_centre(out, kRate);
+    deaf_.see(out, centre);
     return true;
 }
 
@@ -987,6 +993,7 @@ void Engine::scan_step() {
     found.erase(std::remove_if(found.begin(), found.end(),
                                [&](const Detection& d) { return d.bandwidth < 60e3f && std::fabs(d.freq - centre) < 70e3; }),
                 found.end());
+    if (deaf_.deaf()) found.clear();  // whatever shows is the receiver's own
     const float floor = percentile({p.begin() + 370, p.end() - 370}, 0.2f) * 1.1f;
     step_floor_.resize(steps, 0);
     step_floor_[step_] = floor;
@@ -1006,6 +1013,9 @@ void Engine::scan_step() {
         pano_[c] = v;
         pano_peak_[c] = std::max(pano_peak_[c], v);
     }
+    if (deaf_.deaf() && !snap_.deaf)  // so were the ones of the last few views
+        hits_.erase(std::remove_if(hits_.begin(), hits_.end(), [&](const ScanHit& h) { return h.first_pass == pass_ && h.freq > 87e6 && h.freq < 109e6; }), hits_.end());
+    snap_.deaf = deaf_.deaf();
     merge_hits(found);
     if (step_ == 0 && pass_ == 0) snap_.comb = false;
     snap_.comb |= comb;
@@ -1090,8 +1100,10 @@ void Engine::seek_step() {
 
     std::lock_guard<std::mutex> g(m_);
     if (job_serial_ != serial_seen_) return;
+    snap_.deaf = deaf_.deaf();
     double hit = 0;
     for (const Detection& d : found) {
+        if (snap_.deaf) break;
         if (d.snr < 5 || (dir > 0 ? d.freq < from + gap : d.freq > from - gap)) continue;
         if (hit == 0 || (dir > 0 ? d.freq < hit : d.freq > hit)) hit = d.freq;
     }

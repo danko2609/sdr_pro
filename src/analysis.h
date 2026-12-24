@@ -21,6 +21,20 @@ void flatten_centre(std::vector<float>& p, double rate);
 // Clocks in the receiver and the Cardputer leak into exact multiples of 4.8 MHz.
 bool is_receiver_spur(double freq, float bandwidth);
 
+// The FC0012 tuner sometimes stops hearing until it loses power (see source.h). In the upper half of the
+// FM band the view then holds one hump of its own, 0.9 to 1 MHz above the middle, and nothing else.
+bool looks_deaf(const std::vector<float>& p);
+// One station alone in the view can look the same, so this wants the hump at several tunings.
+class DeafCheck {
+public:
+    bool see(const std::vector<float>& p, double centre);  // a new view; returns deaf()
+    bool deaf() const { return at_.size() >= 3; }
+    void reset() { at_.clear(); }
+
+private:
+    std::vector<double> at_;
+};
+
 enum class Kind : uint8_t { None, Carrier, AmVoice, NarrowFm, BroadcastFm, Fsk, Psk, Wide, Other };
 const char* kind_name(Kind k);
 

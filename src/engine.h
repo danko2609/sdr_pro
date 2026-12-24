@@ -98,6 +98,7 @@ struct Snapshot {
     float freq_error{0};
     bool clipping{false};
     bool comb{false};  // interference from electronics fills the view
+    bool deaf{false};  // the tuner stopped hearing and has to be unplugged
     uint64_t lost{0};
     std::vector<Detection> signals;  // in the current view
     float rec_seconds{-1};
@@ -230,6 +231,7 @@ private:
     bool measure_fcch(double freq, float ppm, float& offset, int& bursts);
     void hunt_tone(std::vector<float>& l, std::vector<float>& r, float snr);
     double beep_phase_{0}, beep_clock_{0};
+    DeafCheck deaf_;
     bool average(double centre, float ppm, int blocks, std::vector<float>& out);
     void power_spectrum(const cf* x, int n, const Fft& fft, const std::vector<float>& win, std::vector<float>& acc, std::vector<cf>& scratch);
     void publish_spectrum();

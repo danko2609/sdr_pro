@@ -343,9 +343,10 @@ void Ui::add_waterfall_row() {
 
 bool Ui::update() {
     const uint64_t before = snap_.frame;
-    const bool was = snap_.connected;
+    const bool was = snap_.connected, heard = !snap_.deaf;
     eng_.snapshot(snap_);
     const long now = millis();
+    if (snap_.deaf && heard) toast("The SDR stopped hearing. Unplug it for 10 seconds.", 6000);
     if (snap_.frame != before || snap_.connected != was) {
         dirty_ = true;
         if (view_ == View::Discover) {
@@ -1348,7 +1349,7 @@ void Ui::draw_discover(Canvas& c) {
     if (monitor_)
         title(c, b.name, snap_.open && snap_.snr > 8 ? "on air now" : "watching " + std::to_string(hits_.size()) + " channels");
     else
-        title(c, b.name, passes ? "sweep " + std::to_string(passes + 1) + "  " + std::to_string(hits_.size()) + " found" + (snap_.comb ? ", noisy" : "") : "first sweep");
+        title(c, b.name, passes ? "sweep " + std::to_string(passes + 1) + "  " + std::to_string(hits_.size()) + " found" + (snap_.deaf ? ", SDR is deaf" : snap_.comb ? ", noisy" : "") : "first sweep");
 
     constexpr int top = 23, h = 34, x0 = 6, w = Engine::kPano;
     c.rect(x0, top, w, h, kPanel);
@@ -1379,7 +1380,7 @@ void Ui::draw_discover(Canvas& c) {
 
     if (hits_.empty()) {
         if (snap_.scan_pass > 0) {
-            c.text(font_body, 10, 82, snap_.comb ? "Only interference so far. Try moving the antenna." : "Nothing yet. Still listening.", kText);
+            c.text(font_body, 10, 82, snap_.deaf ? "The SDR stopped hearing. Unplug it for 10 s." : snap_.comb ? "Only interference so far. Try moving the antenna." : "Nothing yet. Still listening.", kText);
             c.paragraph(font_small, 10, 99, 300, 13, 4, b.note, kDim);
         } else {
             c.text(font_body, 10, 82, "Sweeping", kText);

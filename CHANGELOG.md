@@ -31,6 +31,11 @@
 - Tab opens a helper with every key, and the letters under the arrows now work: Tab then Z, X, C or
   F. Tab then 1 to 5 goes to Listen, Map, Discover, the log and Learn. Bands is on N.
 - Hear the raw buzz of a DMR signal: Tab, then Z. The log still keeps the speech.
+- Fixed: the receiver could go silent on every frequency until it was unplugged. It happened after
+  the app checked its tuning on the phone masts and then went to DMR, APRS and some others. The
+  cause is in the system's driver for the FC0012 tuner, and the app now steers around it.
+- If the receiver does stop hearing, the app says that it has to be unplugged for 10 seconds,
+  instead of listing dozens of FM stations that are not there.
 - Smoother drawing: rounded shapes and lines without jagged edges, and larger names.
 
 ## 0.6.0
