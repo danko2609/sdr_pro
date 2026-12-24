@@ -66,13 +66,18 @@ void Canvas::line(float x0, float y0, float x1, float y1, float thick, Rgb c, in
     const float dx = x1 - x0, dy = y1 - y0, len = std::max(dx * dx + dy * dy, 1e-6f), half = thick / 2;
     const int l = static_cast<int>(std::floor(std::min(x0, x1) - half - 1)), r = static_cast<int>(std::ceil(std::max(x0, x1) + half + 1));
     const int t = std::max(0, static_cast<int>(std::floor(std::min(y0, y1) - half - 1))), b = std::min(H - 1, static_cast<int>(std::ceil(std::max(y0, y1) + half + 1)));
-    for (int y = t; y <= b; ++y)
-        for (int x = std::max(0, l); x <= std::min(W - 1, r); ++x) {
+    // How far to the side of its middle the line can reach in one row.
+    const float slope = std::fabs(dy) > 0.01f ? dx / dy : 0, side = std::fabs(dy) > 0.01f ? (half + 1) * std::sqrt(len) / std::fabs(dy) + 1 : 1e6f;
+    for (int y = t; y <= b; ++y) {
+        const float mid = x0 + (static_cast<float>(y) + 0.5f - y0) * slope;
+        const int from = std::max({0, l, static_cast<int>(std::clamp(mid - side, -1.f, 1.f * W))}), to = std::min({W - 1, r, static_cast<int>(std::clamp(mid + side, -1.f, 1.f * W))});
+        for (int x = from; x <= to; ++x) {
             const float px_ = static_cast<float>(x) + 0.5f - x0, py = static_cast<float>(y) + 0.5f - y0;
             const float k = std::clamp((px_ * dx + py * dy) / len, 0.f, 1.f);
             const float ex = px_ - k * dx, ey = py - k * dy;
             blend(x, y, c, cover(std::sqrt(ex * ex + ey * ey) - half, alpha));
         }
+    }
 }
 
 void Canvas::disc(float cx, float cy, float r, Rgb c, int alpha) { line(cx, cy, cx, cy, 2 * r, c, alpha); }

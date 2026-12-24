@@ -121,7 +121,8 @@ const std::vector<Chapter>& chapters() {
                 {S::Finder, 0, "One receiver cannot tell where a signal comes from. It only knows how strong it is. But strength changes as you move."},
                 {S::Finder, 1, "Tab, then F opens the finder. It beeps higher and faster as the signal grows. Walk, and keep to where it climbs."},
                 {S::Finder, 2, "Hold the antenna close to your chest and turn around slowly. Your body blocks the signal: at the weakest point it is behind you."},
-                {S::Finder, 3, "Do that from two or three places. S on the map draws each direction, and where they cross is the transmitter."}},
+                {S::Finder, 3, "Do that from two or three places. S on the map draws each direction, and where they cross is the transmitter."},
+                {S::Finder, 1, "Then go there. M on that page notes how strong it is in each street, and the area shrinks. Walls reflect, so take many."}},
                 "Your body blocks the signal most when it is", {"In front of you", "Above you", "Behind you"}, 2, "You stand between it and the antenna on your chest.", Now::Strength}}},
         {"DMR", {
             {"dmr", "What DMR is", "dmr digital mobile radio tier", {

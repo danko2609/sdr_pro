@@ -10,6 +10,7 @@
 #include "cliplog.h"
 #include "engine.h"
 #include "geo.h"
+#include "streets.h"
 #include "gfx.h"
 #include "lessons.h"
 #include "listen.h"
@@ -83,6 +84,7 @@ private:
     void face_voice(Canvas& c);
     void face_air(Canvas& c);
     void face_dmr(Canvas& c);
+    const Message* dmr_data(long within) const;
     void face_raw(Canvas& c);
     void face_balloon(Canvas& c);
     void face_sensors(Canvas& c);
@@ -229,7 +231,7 @@ private:
     // The map, in map_ui.cpp
     enum class MapPage { Live, Station, Where, Turn, Source };
     void open_map();
-    void find_source();
+    void find_source(bool level = false);
     void map_tick(long now);
     void map_sources();
     double map_freq() const;
@@ -248,6 +250,7 @@ private:
     void draw_source(Canvas& c);
     void draw_town(Canvas& c);
     MapData map_;
+    Streets streets_;
     Stations stations_;
     Bearings bearings_;
     MapPage map_page_{MapPage::Live};
@@ -263,7 +266,18 @@ private:
     Place where_;                 // under the cross
     double where_km_{40};
     bool where_for_turn_{false};  // for a direction, not as the person's own place
-    std::vector<Town> towns_;
+    struct Found {
+        std::string name, in;  // a town and its country, or a street and its town
+        Place at;
+        bool street;
+    };
+    std::vector<Found> towns_;
+    std::string street_text(const Place& p, double within_m) const;
+    // Measuring how strong it is on the spot: the best of a few seconds while turning round.
+    void strength_done();
+    bool where_for_level_{false};
+    long level_since_{0};
+    std::vector<float> level_seen_;
     int town_row_{0};
     Turn turn_;
     int turn_way_{0}, turn_n_{0};

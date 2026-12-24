@@ -34,6 +34,7 @@
 #include "ui_kit.h"
 #include "msglog.h"
 #include "stations.h"
+#include "streets.h"
 #include "store.h"
 #include "radio_ids.h"
 
@@ -1878,6 +1879,32 @@ static void test_stations() {
     CHECK(!s.find("E70XXB")->live && s.list(438.8e6, 0).size() == 2 && s.list(144.8e6, 1250).size() == 1, "the list goes by frequency and time");
 }
 
+static void test_streets() {
+    printf("Streets\n");
+    Streets s;
+    CHECK(!s.open("/nonexistent") && !s.ready(), "no street file is fine");
+    const char* where[] = {"assets/map/streets_BA.bin", "../assets/map/streets_BA.bin"};
+    CHECK(s.open(where[0]) || s.open(where[1]), "the streets of Bosnia and Herzegovina open");
+    const Place zenica{44.203, 17.907};
+    const auto near = s.find("marsala ti", &zenica, 4);
+    CHECK(near.size() == 4 && near[0].town == "Zenica", "the closest street of a name comes first");
+    const auto far = s.find("marsala tita sarajevo", &zenica, 4);
+    CHECK(!far.empty() && far[0].town == "Sarajevo" && km_between(far[0].at, {43.858, 18.417}) < 2, "adding the town finds the one there");
+    std::string name, other;
+    CHECK(s.nearest(far[0].at, 60, name, other) && name == "Marsala Tita", "a spot knows its street: %s, by %s", name.c_str(), other.c_str());
+    CHECK(s.find("qqqq", &zenica, 4).empty() && !s.nearest({43.0, 16.0}, 100, name, other), "nothing where there is nothing");
+    CHECK(s.covers(zenica) && !s.covers({48.2, 16.4}), "it knows which country it covers");
+    // Every scale at a few places, the edges of the country too.
+    MapData m;
+    Canvas c;
+    for (const Place& p : {zenica, Place{42.55, 18.4}, Place{45.28, 16.8}, Place{-89, 179}})
+        for (double km : {0.25, 1., 5., 14., 60., 119., 500.}) {
+            MapView v;
+            v.middle = p, v.km = km;
+            m.draw(c, v, &s);
+        }
+}
+
 static void test_finding() {
     const Place source{44.20, 17.90};
     std::mt19937 rng(3);
@@ -1900,12 +1927,30 @@ static void test_finding() {
     const Fix f = cross(b);
     CHECK(worst < 25 && f.ok && km_between(f.at, source) < f.major * 2 && f.major < 12, "three of them (off by up to %.0f degrees) find the source to %.1f km, within %.1f", worst, km_between(f.at, source), f.major);
     CHECK(!cross({b[0]}).ok && !cross({b[0], b[0]}).ok, "one place is not enough");
+    // On foot in a town: two directions and a few strengths come down to the streets around it.
+    std::vector<Bearing> near = {b[0], b[1]};
+    near[0].from = {44.2030, 17.8980}, near[1].from = {44.1950, 17.9080};
+    for (Bearing& x : near) x.degrees = bearing(x.from, {44.2030, 17.9070}), x.give = 15;
+    for (const Place& from : {Place{44.2045, 17.9050}, Place{44.2020, 17.9100}, Place{44.2030, 17.9076}, Place{44.2070, 17.9075}, Place{44.1990, 17.9030}, Place{44.2035, 17.9130}}) {
+        Bearing x;
+        x.from = from, x.give = 0, x.level = 14 - 33 * std::log10(km_between(from, {44.2030, 17.9070})) + n(rng);
+        near.push_back(x);
+    }
+    const Fix g2 = cross(near);
+    CHECK(g2.ok && km_between(g2.at, {44.2030, 17.9070}) < 0.2 && g2.major < 0.6, "strengths bring it down to %.0f m, within %.0f m", km_between(g2.at, {44.2030, 17.9070}) * 1000, g2.major * 1000);
+    CHECK(!cross({near[2], near[3]}).ok, "two strengths alone are not enough");
     Turn flat;
     for (int i = 0; i < Turn::kWays; ++i) flat.taken[i] = true, flat.level[i] = 20 + n(rng) * 0.5f;
     double d, g;
     CHECK(!flat.fit(d, g), "the same strength all round is no direction");
     const std::string path = "/tmp/sdr_pro_bearings_" + std::to_string(getpid());
+    b[1].level = 23.5;
     { Bearings k(path); k.add(b[0]), k.add(b[1]), k.add(b[2]), k.drop_last(147.5e6); }
+    CHECK(Bearings(path).on(147.5e6).back().level == 23.5, "strengths are kept too");
+    std::FILE* old = std::fopen((path + "o").c_str(), "w");
+    std::fputs("147500000 44.100000 17.700000 80.0 12.0 5\n147500000 44.200000 17.700000 90.0 12.0 6\n", old), std::fclose(old);
+    CHECK(Bearings(path + "o").on(147.5e6).size() == 2, "directions kept by 0.7 are still read");
+    std::remove((path + "o").c_str());
     CHECK(Bearings(path).on(147.5e6).size() == 2 && Bearings(path).on(145e6).empty(), "directions are kept for each frequency");
     std::remove(path.c_str());
 }
@@ -1949,7 +1994,7 @@ int main(int argc, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
     // Names after the program run only those checks, which is quicker while working on one thing.
-    static const std::pair<const char*, void (*)()> quick[] = {{"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}};
+    static const std::pair<const char*, void (*)()> quick[] = {{"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"streets", test_streets}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}};
     if (argc > 1) {
         for (int i = 1; i < argc; ++i)
             for (const auto& q : quick)
@@ -1993,6 +2038,7 @@ int main(int argc, char** argv) {
     test_places();
     test_stations();
     test_finding();
+    test_streets();
     test_tuner_stop();
     test_deaf();
     check_identify(96.5e6, Mode::WFM, 100e3, Kind::BroadcastFm, "FM radio station");

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.0
+
+- A street map. Zoom in on the map (E) and it shows every street with its name, houses, parks,
+  rivers, railways, hospitals, schools and radio masts. It works without internet. Bosnia and
+  Herzegovina is in the app for now, which makes the download about 30 MB bigger. Elsewhere the map
+  stays as it was.
+- Set your place by street: P on the map, then T, and type the first letters of the street. Add the
+  town if several have one. The map names the street under the cross as you move it.
+- Finding a source goes down to the street. Besides directions, M on the map measures how
+  strong the signal is where you stand. The app puts directions and strengths together, marks the
+  likely area and names the street once the area is small enough.
+- Messages no longer pop up over the screen. The latest DMR data message shows on the DMR screen
+  itself, and the J mark at the top still counts new ones.
+
 ## 0.7.0
 
 - A listening screen for each kind of signal. Radio stations show their name and text on a dial,

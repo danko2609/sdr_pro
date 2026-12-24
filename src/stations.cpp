@@ -121,6 +121,9 @@ bool Turn::fit(double& degrees, double& give) const {
 Fix cross(const std::vector<Bearing>& b) {
     Fix f;
     if (b.size() < 2) return f;
+    int ways = 0, levels = 0;
+    for (const Bearing& x : b) ways += x.give > 0, levels += x.level > 0;
+    if (ways < 2 && levels < 3 && (ways < 1 || levels < 2)) return f;
     double apart = 0;
     Place mid;
     for (const Bearing& x : b) {
@@ -128,57 +131,94 @@ Fix cross(const std::vector<Bearing>& b) {
         for (const Bearing& y : b) apart = std::max(apart, km_between(x.from, y.from));
     }
     if (apart < 0.05) return f;
-    // How likely each spot is, on a grid that then closes in on the likely part.
-    constexpr int kGrid = 81;
-    const double kx = 111.19 * std::cos(mid.lat * kRad), ky = 111.19;
-    double cx = 0, cy = 0, half = 80;  // km around the middle
-    for (int pass = 0; pass < 5; ++pass) {
-        std::vector<double> l(kGrid * kGrid);
-        double best = -1e18;
-        for (int j = 0; j < kGrid; ++j)
-            for (int i = 0; i < kGrid; ++i) {
-                const double x = cx + (i - kGrid / 2) * half * 2 / kGrid, y = cy + (j - kGrid / 2) * half * 2 / kGrid;
-                double v = 0;
-                for (const Bearing& o : b) {
-                    const double ox = x - (o.from.lon - mid.lon) * kx, oy = y - (o.from.lat - mid.lat) * ky, far = std::hypot(ox, oy);
-                    const double e = turn_of(std::atan2(ox, oy) / kRad - o.degrees) / o.give;
-                    // One bad direction, off a hillside say, must not rule a spot out. And a handheld
-                    // receiver seldom hears further than some tens of kilometres.
-                    v += std::log(std::exp(-e * e / 2) + 0.01) - far * far / (2 * 60 * 60) / static_cast<double>(b.size());
+    constexpr double kFall = 33, kSpread = 7;  // dB for ten times the distance, and how far off walls and hills throw it
+    const double kx = 111.19 * std::cos(mid.lat * kRad), ky = 111.19;  // km around the middle
+    // How likely the source is to be at a spot, as a logarithm.
+    const auto likely = [&](double x, double y) {
+        // One is more often close to a source than far from it, going by where one went to look.
+        double v = -std::log(1 + (x * x + y * y) / (apart * apart)), sum = 0, squares = 0;
+        for (const Bearing& o : b) {
+            const double ox = x - (o.from.lon - mid.lon) * kx, oy = y - (o.from.lat - mid.lat) * ky, far = std::hypot(ox, oy);
+            if (o.level > 0) {  // how strong the source itself would be, going by this one
+                const double own = o.level + kFall * std::log10(std::max(far, 0.02));
+                sum += own, squares += own * own;
+            }
+            if (o.give <= 0) continue;
+            const double e = turn_of(std::atan2(ox, oy) / kRad - o.degrees) / o.give;
+            // One bad direction, off a hillside say, must not rule a spot out. And a handheld
+            // receiver seldom hears further than some tens of kilometres.
+            v += std::log(std::exp(-e * e / 2) + 0.01) - far * far / (2 * 60 * 60) / static_cast<double>(b.size());
+        }
+        // The strengths agree where they all give the source the same.
+        return levels > 1 ? v - (squares - sum * sum / levels) / (2 * kSpread * kSpread) : v;
+    };
+    // First on rings that widen from a few metres to 100 km, so that no scale is missed, then on a
+    // grid that closes in on the likely part.
+    constexpr int kGrid = 61, kRings = 64, kSides = 60;
+    struct Spot {
+        double x, y, l, ground;
+    };
+    std::vector<Spot> spots;
+    double half = 1e9;
+    for (int pass = 0; pass < 6; ++pass) {
+        const double cx = (f.at.lon - mid.lon) * kx, cy = (f.at.lat - mid.lat) * ky;
+        spots.clear();
+        if (pass == 0) {
+            for (int j = 0; j < kRings; ++j)
+                for (int i = 0; i < kSides; ++i) {
+                    const double r = apart * 0.02 * std::pow(100 / (apart * 0.02), j / (kRings - 1.)), a = (i + (j % 2) / 2.) * 2 * M_PI / kSides;
+                    const double x = r * std::sin(a), y = r * std::cos(a);
+                    spots.push_back({x, y, likely(x, y), r * r});  // wide rings stand for more ground
                 }
-                l[static_cast<size_t>(j * kGrid + i)] = v, best = std::max(best, v);
-            }
-        double w = 0, mx = 0, my = 0, xx = 0, yy = 0, xy = 0;
-        for (int j = 0; j < kGrid; ++j)
-            for (int i = 0; i < kGrid; ++i) {
-                const double p = std::exp(l[static_cast<size_t>(j * kGrid + i)] - best), x = cx + (i - kGrid / 2) * half * 2 / kGrid, y = cy + (j - kGrid / 2) * half * 2 / kGrid;
-                w += p, mx += p * x, my += p * y, xx += p * x * x, yy += p * y * y, xy += p * x * y;
-            }
+        } else {
+            for (int j = 0; j < kGrid; ++j)
+                for (int i = 0; i < kGrid; ++i) {
+                    const double x = cx + (i - kGrid / 2) * half * 2 / kGrid, y = cy + (j - kGrid / 2) * half * 2 / kGrid;
+                    spots.push_back({x, y, likely(x, y), 1});
+                }
+        }
+        // The smallest area that holds two chances in three. An average over everything would be
+        // drawn out by the little chance there is all over the country.
+        std::sort(spots.begin(), spots.end(), [](const Spot& p, const Spot& q) { return p.l > q.l; });
+        const double best = spots[0].l;
+        double all = 0, held = 0, w = 0, mx = 0, my = 0, xx = 0, yy = 0, xy = 0;
+        for (const Spot& s : spots) all += s.ground * std::exp(s.l - best);
+        for (const Spot& s : spots) {
+            w += s.ground, mx += s.ground * s.x, my += s.ground * s.y;
+            xx += s.ground * s.x * s.x, yy += s.ground * s.y * s.y, xy += s.ground * s.x * s.y;
+            if ((held += s.ground * std::exp(s.l - best)) > all * 0.68) break;
+        }
         mx /= w, my /= w, xx = xx / w - mx * mx, yy = yy / w - my * my, xy = xy / w - mx * my;
         const double mean = (xx + yy) / 2, d = std::hypot((xx - yy) / 2, xy);
         f.at = {mid.lat + my / ky, mid.lon + mx / kx};
-        f.major = std::sqrt(std::max(0., mean + d)) * 1.3, f.minor = std::sqrt(std::max(0., mean - d)) * 1.3;  // holds about two thirds
+        // Half the length and width of an oval of that shape.
+        f.major = 2 * std::sqrt(std::max(0., mean + d)), f.minor = 2 * std::sqrt(std::max(0., mean - d));
         f.angle = std::atan2(d < 1e-9 ? 0 : 2 * xy, yy - xx) / 2 / kRad;
-        cx = mx, cy = my;
-        const double next = std::max(f.major * 3.5, 0.2);
+        const double next = std::clamp(f.major * 4, 0.08, 100.);
         if (next > half * 0.8) break;
         half = next;
     }
-    f.ok = f.major < 35;
+    // Strengths alone say little about a source far beyond the places they were taken at.
+    f.ok = f.major < (ways >= 2 ? 35 : std::max(1., apart * 2));
     return f;
 }
 
 Bearings::Bearings(std::string path) : path_(std::move(path)) {
     if (std::FILE* f = std::fopen(path_.c_str(), "r")) {
         Bearing b;
-        while (std::fscanf(f, "%lf %lf %lf %lf %lf %ld", &b.freq, &b.from.lat, &b.from.lon, &b.degrees, &b.give, &b.when) == 6) all_.push_back(b);
+        char line[200];
+        while (std::fgets(line, sizeof line, f)) {
+            b.level = 0;  // files from before 0.8 have none
+            if (std::sscanf(line, "%lf %lf %lf %lf %lf %ld %lf", &b.freq, &b.from.lat, &b.from.lon, &b.degrees, &b.give, &b.when, &b.level) >= 6) all_.push_back(b);
+        }
         std::fclose(f);
     }
 }
 
 void Bearings::save() const {
+    fix_freq_ = 0;
     if (std::FILE* f = std::fopen(path_.c_str(), "w")) {
-        for (const Bearing& b : all_) std::fprintf(f, "%.0f %.6f %.6f %.1f %.1f %ld\n", b.freq, b.from.lat, b.from.lon, b.degrees, b.give, b.when);
+        for (const Bearing& b : all_) std::fprintf(f, "%.0f %.6f %.6f %.1f %.1f %ld %.1f\n", b.freq, b.from.lat, b.from.lon, b.degrees, b.give, b.when, b.level);
         std::fclose(f);
     }
 }
@@ -188,6 +228,11 @@ std::vector<Bearing> Bearings::on(double freq) const {
     for (const Bearing& b : all_)
         if (MessageLog::same(b.freq, freq)) v.push_back(b);
     return v;
+}
+
+const Fix& Bearings::fix(double freq) const {
+    if (fix_freq_ != freq) fix_ = cross(on(freq)), fix_freq_ = freq;
+    return fix_;
 }
 
 std::vector<double> Bearings::freqs() const {
