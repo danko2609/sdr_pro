@@ -48,6 +48,9 @@ public:
     // The decoder found the signal this far from the middle.
     void off_by(float hz);
     float offset() const { return offset_; }
+    // Nothing has been heard where the radio is tuned: look a little to each side in turn, so a
+    // channel whose transmitter sits off its nominal frequency is still found.
+    void hunt();
 
 private:
     Mixer mixer_;
@@ -55,7 +58,8 @@ private:
     std::vector<cf> work_, mid_, narrow_;
     std::vector<float> hz_;
     cf prev_{0, 0};
-    float offset_{0};
+    float offset_{0}, base_{0};
+    int hunted_{0};
 };
 
 class DmrDecoder {
@@ -108,6 +112,7 @@ private:
         bool voice{false};
         int since_sync{0};     // bursts since the last voice sync
         bool header{false};    // the call was heard from its very start
+        bool tentative{false}; // speech that looks like speech but is not confirmed as this channel's
         int emb_run{0};        // embedded signalling read in a row, outside a known call
         uint8_t lc[128]{};     // embedded link control, four pieces of 32 bits
         int lc_at{0};

@@ -23,6 +23,13 @@
   itself, and repairs more errors. In a test with a weakened recording, 19 of 22 seconds of voice
   came through where there were 4 before.
 - DMR voices are drawn more smoothly, stay clear in long calls, and take half the work.
+- The first words of a DMR call are no longer lost in a weak signal. They are held back for a
+  moment while the next burst confirms the channel, then played, so nothing is thrown away and
+  noise is still never played as speech. In the weakened recording, 17 to 21 of 22 seconds now
+  come through where the old version got nothing.
+- A DMR channel is found even when the tuning is several kHz out, whether because the transmitter
+  sits off its nominal frequency or the receiver's crystal is. The app searches half a channel to
+  each side until it hears the first burst, then remembers where it was.
 - Calls joined in the middle are heard from the first burst received, not a second later, and each
   DMR channel's colour code, tuning and whether its calls are open are remembered.
 - DMR explained: press Enter on a DMR signal, then I. Colour code, time slots, talkgroups, who is

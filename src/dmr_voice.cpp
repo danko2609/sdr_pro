@@ -73,10 +73,7 @@ void DmrVoice::reset() {
 
 namespace {
 
-// Finds the Golay code word that fits the received bits best, weighing each bit by how clearly
-// it arrived. soft: positive for a one; index 22 down to 0 are the code word, high bit first,
-// and index 23 its parity bit when there is one. Returns the twelve data bits.
-int golay_best(const float* soft, bool parity, int& wrong) {
+const std::array<uint32_t, 4096>& golay_words() {
     static const std::array<uint32_t, 4096> words = [] {
         std::array<uint32_t, 4096> w{};
         for (uint32_t d = 0; d < 4096; ++d) {
@@ -88,6 +85,15 @@ int golay_best(const float* soft, bool parity, int& wrong) {
         }
         return w;
     }();
+    return words;
+}
+
+// Finds the Golay code words that fit the received bits best, weighing each bit by how clearly it
+// arrived. soft: positive for a one; index 22 down to 0 are the code word, high bit first, and
+// index 23 its parity bit when there is one. Fills the best `want` data words, best first, with
+// how well each fits, and returns how many bits the best one disagrees with.
+int golay_best(const float* soft, bool parity, int want, int* data, float* fit) {
+    const std::array<uint32_t, 4096>& words = golay_words();
     // The score of every byte value, so each code word costs three additions.
     float part[3][256];
     for (int b = 0; b < 3; ++b)
@@ -97,16 +103,24 @@ int golay_best(const float* soft, bool parity, int& wrong) {
                 if (b * 8 + i < (parity ? 24 : 23)) s += v >> i & 1 ? soft[b * 8 + i] : -soft[b * 8 + i];
             part[b][v] = s;
         }
-    int best = 0;
-    float top = -1e9f;
+    for (int k = 0; k < want; ++k) data[k] = 0, fit[k] = -1e9f;
     for (int d = 0; d < 4096; ++d) {
         const uint32_t w = words[static_cast<size_t>(d)];
         const float s = part[0][w & 255] + part[1][w >> 8 & 255] + part[2][w >> 16];
-        if (s > top) top = s, best = d;
+        if (s <= fit[want - 1]) continue;
+        int k = want - 1;
+        for (; k > 0 && s > fit[k - 1]; --k) data[k] = data[k - 1], fit[k] = fit[k - 1];
+        data[k] = d, fit[k] = s;
     }
-    wrong = 0;
-    for (int i = 0; i < (parity ? 24 : 23); ++i) wrong += (soft[i] > 0) != (words[static_cast<size_t>(best)] >> i & 1);
-    return best;
+    int wrong = 0;
+    for (int i = 0; i < (parity ? 24 : 23); ++i) wrong += (soft[i] > 0) != (words[static_cast<size_t>(data[0])] >> i & 1);
+    return wrong;
+}
+
+int golay_wrong(const float* soft, bool parity, int d) {
+    int wrong = 0;
+    for (int i = 0; i < (parity ? 24 : 23); ++i) wrong += (soft[i] > 0) != (golay_words()[static_cast<size_t>(d)] >> i & 1);
+    return wrong;
 }
 
 }  // namespace
@@ -140,16 +154,38 @@ void DmrVoice::frame(const float* v) {
     float c0[24];
     for (int i = 0; i < 23; ++i) c0[i] = fr[0][i + 1];
     c0[23] = fr[0][0];
-    int e0 = 0, e1 = 0;
-    const int d0 = golay_best(c0, true, e0);
-    // The second is scrambled with a sequence that starts from the first.
-    unsigned pr = 16u * static_cast<unsigned>(d0);
-    float c1[24]{};
-    for (int j = 22; j >= 0; --j) {
-        pr = (173 * pr + 13849) & 65535;
-        c1[j] = pr >> 15 ? -fr[1][j] : fr[1][j];
+    // The second is scrambled with a sequence that starts from the first, so a wrong first vector
+    // leaves the second unreadable. When the first does not fit cleanly, the two are read together:
+    // whichever pair fits the received symbols best wins, which saves frames the other way loses.
+    const auto second = [&fr](int d0, float* c1) {
+        unsigned pr = 16u * static_cast<unsigned>(d0);
+        for (int j = 22; j >= 0; --j) {
+            pr = (173 * pr + 13849) & 65535;
+            c1[j] = pr >> 15 ? -fr[1][j] : fr[1][j];
+        }
+    };
+    int cand[4];
+    float fit0[4];
+    int e0 = golay_best(c0, true, 4, cand, fit0);
+    int d0 = cand[0], d1 = 0, e1 = 0;
+    {
+        float c1[24]{}, fit1[1];
+        int one[1];
+        second(d0, c1);
+        e1 = golay_best(c1, false, 1, one, fit1);
+        d1 = one[0];
+        if (e0 > 2) {  // the clean case is left alone, and costs nothing extra
+            float most = 0;  // no second vector can fit better than every symbol agreeing
+            for (int j = 0; j < 23; ++j) most += std::fabs(fr[1][j]);
+            float top = fit0[0] + fit1[0];
+            for (int k = 1; k < 4 && fit0[k] + most > top; ++k) {
+                second(cand[k], c1);
+                const int w = golay_best(c1, false, 1, one, fit1);
+                if (fit0[k] + fit1[0] > top) top = fit0[k] + fit1[0], d0 = cand[k], d1 = one[0], e1 = w;
+            }
+            e0 = golay_wrong(c0, true, d0);
+        }
     }
-    const int d1 = golay_best(c1, false, e1);
     Frame out{};
     char* d = out.d;
     for (int i = 0; i < 12; ++i) d[i] = static_cast<char>(d0 >> (11 - i) & 1), d[12 + i] = static_cast<char>(d1 >> (11 - i) & 1);

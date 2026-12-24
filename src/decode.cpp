@@ -690,6 +690,11 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
     if (dmr_on_) {
         dmr_.push(dmr_front_.run(iq, n));
         if (float hz; dmr_.take_offset(hz)) dmr_front_.off_by(hz);
+        // Three seconds without a single burst: look a little to each side, in case the
+        // transmitter sits off its nominal frequency or the receiver's crystal is out. Once
+        // anything has been heard the place is known, and the search stops for good.
+        dmr_quiet_ = dmr_.heard() ? 0 : dmr_quiet_ + n;
+        if (dmr_quiet_ > 240000L * 3) dmr_quiet_ = 0, dmr_front_.hunt();
         dmr_samples_ += n;
         if (dmr_samples_ > 240000L * 20) dmr_samples_ = 0, remember_dmr();
         bursts_.clear();

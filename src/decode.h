@@ -252,6 +252,7 @@ private:
     DmrKnown dmr_known_;       // from earlier visits to this frequency
     bool dmr_before_{false};
     size_t dmr_samples_{0};
+    size_t dmr_quiet_{0};      // samples since DMR was last heard here
     void remember_dmr();
     MorseDecoder morse_;
     DcsDecoder dcs_;

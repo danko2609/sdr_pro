@@ -1091,7 +1091,7 @@ static void test_dmr_voice() {
 
 // A call from a hand radio on colour code 5, joined after its first voice sync has gone by.
 static void test_dmr_late() {
-    auto run = [](bool secret, bool known) {
+    auto run = [](bool secret, bool known, float sd = 100.f) {
         std::mt19937 rng(9);
         std::vector<uint8_t> bits;
         auto random_bits = [&](int n) {
@@ -1118,7 +1118,7 @@ static void test_dmr_late() {
             random_bits(108);
             for (int i = 0; i < 312; ++i) bits.push_back(2);  // the other half of the 60 ms it is off
         }
-        std::normal_distribution<float> noise(0, 100), off(0, 6000);
+        std::normal_distribution<float> noise(0, sd), off(0, 6000);
         std::vector<float> hz;
         for (size_t i = 0; i + 1 < bits.size(); i += 2)
             for (int k = 0; k < 10; ++k)
@@ -1142,6 +1142,42 @@ static void test_dmr_late() {
     const int open = run(false, true), fresh = run(false, false), secret = run(true, false), secret_known = run(true, true);
     CHECK(open == 22 && fresh == 22, "a call joined late is heard from the first burst received (%d and %d of 22)", open, fresh);
     CHECK(secret == 0 && secret_known == 0, "nothing of an encrypted call is played (%d, %d)", secret, secret_known);
+    // Symbols half buried in noise: on a channel heard before, the call is still played from the
+    // start, because the colour code in the next burst confirms it.
+    const int weak = run(false, true, 420.f), weak_new = run(false, false, 420.f);
+    CHECK(weak >= 18, "a weak call on a known channel is heard from the start (%d of 22)", weak);
+    CHECK(weak_new >= 12, "and most of it on a channel never heard before (%d of 22)", weak_new);
+
+    // Nothing but noise must never become a voice, however loud it is.
+    for (float level : {300.f, 900.f, 1800.f, 3000.f}) {
+        std::mt19937 rng(4);
+        std::normal_distribution<float> hiss(0, level);
+        DmrDecoder d;
+        d.set_voice(true);
+        DmrKnown k;
+        k.colour = 5;
+        k.clear = 9;
+        d.expect(k);  // the worst case: everything is expected to be this channel
+        std::vector<DmrDecoder::VoiceBurst> got;
+        std::vector<float> hz(655);
+        for (int round = 0; round < 1500; ++round) {  // 20 seconds
+            for (float& v : hz) v = hiss(rng);
+            d.push(hz);
+            d.take_voice(got);
+        }
+        const int played = static_cast<int>(std::count_if(got.begin(), got.end(), [](const auto& b) { return !b.lost; }));
+        CHECK(played == 0, "noise at %.0f Hz deviation is never played as speech (%d bursts)", static_cast<double>(level), played);
+    }
+
+    // A transmitter that sits off the frequency the radio is tuned to is searched for, half a
+    // channel to each side, and the search comes back to where it started.
+    DmrFront f;
+    f.reset(-800);
+    std::vector<float> seen{f.offset()};
+    for (int i = 0; i < 5; ++i) f.hunt(), seen.push_back(f.offset());
+    bool wide = false, home = std::fabs(seen.back() + 800) < 1;
+    for (float v : seen) wide = wide || std::fabs(v + 800) > 3500;
+    CHECK(wide && home && std::fabs(seen[1] + 800) > 1500, "a mistuned DMR channel is searched for to each side, then back (%.0f %.0f %.0f %.0f %.0f %.0f)", static_cast<double>(seen[0]), static_cast<double>(seen[1]), static_cast<double>(seen[2]), static_cast<double>(seen[3]), static_cast<double>(seen[4]), static_cast<double>(seen[5]));
 
     const std::string path = "dmr_test.tsv";
     std::remove(path.c_str());

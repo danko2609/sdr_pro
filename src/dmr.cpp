@@ -17,6 +17,9 @@ constexpr long kTurn = 2 * kBurst;   // 60 ms, one burst of a time slot to its n
 constexpr long kBefore = 66 * kSps;  // CACH and the first half of the payload, before the middle
 constexpr long kAfter = 78 * kSps;
 constexpr long kPast = kTurn * 7;    // kept, so a call joined late can be read backwards
+// How far the signal may sit from where the radio is tuned and still be pulled in. DMR channels
+// are 12.5 kHz apart, so staying under half of that keeps the one next door out.
+constexpr float kPull = 5000.f;
 
 // Every sync pattern has only the outer two levels. The data patterns of repeaters, hand radios,
 // and hand radios talking directly in either time slot; voice is each one inverted.
@@ -179,7 +182,7 @@ void load(const std::string& p) {
             DmrKnown k;
             unsigned group = 0;
             if (std::sscanf(line, "%lf\t%d\t%f\t%ld\t%ld\t%ld\t%ld\t%ld\t%u\t%ld", &k.freq, &k.colour, &k.offset, &k.voice, &k.data, &k.idle, &k.clear, &k.coded, &group, &k.heard) != 10) continue;
-            if (!(k.freq > 0) || k.colour < -1 || k.colour > 15 || !(std::fabs(k.offset) < 4000)) continue;
+            if (!(k.freq > 0) || k.colour < -1 || k.colour > 15 || !(std::fabs(k.offset) < 6000)) continue;
             k.group = group;
             list.push_back(k);
         }
@@ -233,13 +236,24 @@ void DmrFront::reset(float offset) {
     first_.init(lowpass(61, 20e3f / 240e3f), 5);
     channel_.init(lowpass(97, 4900.f / 48e3f), 1);
     prev_ = {0, 0};
-    offset_ = std::clamp(offset, -3000.f, 3000.f);
+    offset_ = base_ = std::clamp(offset, -kPull, kPull);
+    hunted_ = 0;
+    mixer_.set(-static_cast<double>(offset_) / 240e3);
+}
+
+void DmrFront::hunt() {
+    // Half a channel either way, in steps the narrow filter still overlaps.
+    static constexpr float kTry[] = {0, 2200, -2200, 4200, -4200};
+    hunted_ = (hunted_ + 1) % 5;
+    offset_ = std::clamp(base_ + kTry[hunted_], -kPull, kPull);
     mixer_.set(-static_cast<double>(offset_) / 240e3);
 }
 
 void DmrFront::off_by(float hz) {
     if (std::fabs(hz) < 60) return;
-    offset_ = std::clamp(offset_ + hz, -3000.f, 3000.f);
+    offset_ = std::clamp(offset_ + hz, -kPull, kPull);
+    base_ = offset_;  // where the signal really is, to come back to if it fades
+    hunted_ = 0;
     mixer_.set(-static_cast<double>(offset_) / 240e3);
 }
 
@@ -405,7 +419,7 @@ void DmrDecoder::push(const std::vector<float>& hz) {
             if (const float s = std::fabs(match[p]); s > size) size = s, which = p;
         const float most = match[which];
         // Where a sync is due, a damaged one will do.
-        float need = 0.92f;
+        float need = 0.86f;
         for (const Slot& s : slots_)
             if (s.live && std::labs(scan_ - s.at - kTurn) <= 4) need = 0.78f;
         if (size / std::sqrt(e * 24) < need) {
@@ -453,8 +467,17 @@ void DmrDecoder::on_sync(long at, bool voice, float m, float u) {
     Symbols sym;
     if (!symbols(at, m, u, sym)) return;
     // Speech is only begun on symbols that look like symbols: noise sits a third of a step from
-    // the nearest level on average, and a data burst broken by a fade is no call.
-    if (voice && !s.voice && (sym.miss > 0.3f || sym.u < 450 || sym.u > 850)) return;
+    // the nearest level on average, and a data burst broken by a fade is no call. A sync that is
+    // merely close to that starts the call anyway, but its speech waits, unheard, until the next
+    // burst shows this channel's colour code. That way the first words of a call in a weak signal
+    // are kept instead of thrown away, and noise still never becomes a voice.
+    bool unsure = false;
+    if (voice && !s.voice) {
+        unsure = sym.miss > 0.3f || sym.u < 450 || sym.u > 850;
+        // On a channel whose colour code is not known yet there is nothing to confirm it against,
+        // so only a clean start will do.
+        if (unsure && (!known_ || sym.miss > 0.55f || sym.u < 380 || sym.u > 950)) return;
+    }
     const bool joined = voice && !s.voice && !s.header;
     s.live = true;
     s.missed = 0;
@@ -470,7 +493,10 @@ void DmrDecoder::on_sync(long at, bool voice, float m, float u) {
     voice_at_ = at;
     if (!s.voice) {
         start_voice(s);
+        s.tentative = unsure;
         if (joined) look_back(i, at);
+    } else if (!unsure) {
+        s.tentative = false;
     }
     s.since_sync = 0;
     s.lc_at = 0;
@@ -518,6 +544,7 @@ void DmrDecoder::on_turn(int i) {
     }
     ++s.since_sync;
     if (good) {
+        if (known_ && wrong <= 1) s.tentative = false;  // the colour code in this burst is this channel's
         ++voice_n_;
         voice_at_ = sync_at_ = at;
         if (syncs_ < 3) ++syncs_;
@@ -526,8 +553,13 @@ void DmrDecoder::on_turn(int i) {
     } else {
         s.lc_at = 0;
     }
-    // The sixth burst of each round may carry anything in its middle, so one miss means little.
-    if (s.missed > 5 || (s.missed > 2 && sym.miss > 0.6f)) return end_voice(s);
+    // A start that was only a guess has to be confirmed within one round of bursts, or whatever
+    // was held back is dropped: better a lost second than noise played as speech.
+    if (s.tentative && s.since_sync >= 6) return end_voice(s);
+    // The sixth burst of each round may carry anything in its middle, so one miss means little. A
+    // fade in the middle of a call is ridden out for half a second: the call usually comes back,
+    // and ending it would throw away the rest of it and start again from nothing.
+    if (s.missed > 9 || (s.missed > 2 && sym.miss > 0.6f)) return end_voice(s);
     speak(i, good || sym.miss < 0.3f ? &sym : nullptr);
 }
 
@@ -749,9 +781,9 @@ void DmrDecoder::start_voice(Slot& s) {
 }
 
 void DmrDecoder::end_voice(Slot& s) {
-    if (s.voice && !s.held.empty() && !s.coded && (owner_ < 0 || &slots_[owner_] == &s)) voice_.insert(voice_.end(), s.held.begin(), s.held.end());
+    if (s.voice && !s.tentative && !s.held.empty() && !s.coded && (owner_ < 0 || &slots_[owner_] == &s)) voice_.insert(voice_.end(), s.held.begin(), s.held.end());
     s.held.clear();
-    s.voice = s.header = s.coded = s.sure = false;
+    s.voice = s.header = s.coded = s.sure = s.tentative = false;
     s.emb_run = 0;
     if (owner_ >= 0 && &slots_[owner_] == &s) owner_ = -1;
 }
@@ -775,7 +807,13 @@ void DmrDecoder::speak(int i, const Symbols* sym) {
     if (owner_ != i) owner_ = i, b.fresh = true;
     // Until the call has said whether it is encrypted its speech waits, for one round of six
     // bursts at most. Where calls have always been in the clear there is nothing to wait for.
-    if (!s.sure && !known_clear_ && s.held.size() < 6) return s.held.push_back(b);
+    // Until the start is confirmed, and until the call has said whether it is encrypted, its
+    // speech waits here.
+    if (s.tentative || (!s.sure && !known_clear_ && s.held.size() < 10)) {
+        if (s.held.size() >= 10) s.held.erase(s.held.begin());  // keep the last half second
+        s.held.push_back(b);
+        return;
+    }
     s.sure = true;
     voice_.insert(voice_.end(), s.held.begin(), s.held.end());
     s.held.clear();
