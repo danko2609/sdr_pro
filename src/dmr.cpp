@@ -943,8 +943,9 @@ std::vector<DmrDecoder::Fact> DmrDecoder::lesson(const DmrKnown& before) const {
     char text[200];
     const long voice = before.voice + voice_n_, sum = voice + before.data + data_n_ + before.idle + idle_n_;
     if (sum > 100) {
-        std::snprintf(text, sizeof text, "%.0f%% voice, %.0f%% data, %.0f%% idle, over %ld minutes of signal heard here. A low voice share means long silences are normal.", 100.0 * voice / sum, 100.0 * (before.data + data_n_) / sum, 100.0 * (before.idle + idle_n_) / sum,
-                      std::max(1L, sum * 30 / 60000));
+        const long mins = std::max(1L, sum * 30 / 60000);
+        std::snprintf(text, sizeof text, "%.0f%% voice, %.0f%% data, %.0f%% idle, over %ld minute%s of signal heard here. A low voice share means long silences are normal.", 100.0 * voice / sum, 100.0 * (before.data + data_n_) / sum, 100.0 * (before.idle + idle_n_) / sum, mins,
+                      mins == 1 ? "" : "s");
         out.push_back({"What this channel carries", text});
     }
     std::snprintf(text, sizeof text, "%s DMR is all or nothing: it stays clear as the signal weakens, then breaks up and stops. There is no hiss to warn you.", quality_ > 0.75f ? "The digits arrive clean." : quality_ > 0.4f ? "The digits arrive with some noise, and most errors are repaired." : "The digits arrive badly. Try moving the antenna.");
