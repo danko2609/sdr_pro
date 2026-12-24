@@ -17,6 +17,7 @@ Rgb ink_of(const Station& s) {
     if (s.live) return kAmber;
     if (s.kind == "Source") return kRose;
     if (s.kind.rfind("DMR", 0) == 0) return kViolet;
+    if (s.kind.rfind("TETRA", 0) == 0) return kCoral;
     return s.kind == "Aircraft" || s.kind == "Ship" ? kSky : kMint;
 }
 void plane(Canvas& c, float x, float y, double degrees, Rgb ink) {
@@ -386,7 +387,7 @@ void Ui::draw_map(Canvas& c) {
     if (map_page_ == MapPage::Station && pick) {
         const Station& s = *pick;
         c.text(font_body, 231, 27, Canvas::fit(font_body, s.name, 82), ink_of(s));
-        c.text(font_tiny, 231, 42, s.kind == "Source" ? "Found by direction" : s.kind == "DMR data" ? "DMR" : s.kind, kDim);
+        c.text(font_tiny, 231, 42, s.kind == "Source" ? "Found by direction" : s.kind == "DMR data" ? "DMR" : s.kind == "TETRA data" ? "TETRA" : s.kind, kDim);
         int y = 57;
         auto fact = [&](const std::string& a, const std::string& b) {
             if (y > 128) return;

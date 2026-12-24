@@ -38,7 +38,7 @@ struct Tuning {
     bool log{false};          // keep each transmission on `freq` in the log
     bool log_watch{false};    // and on `watch`
     bool quiet{false};        // only what is given to play() is heard, not the radio
-    bool raw{false};          // DMR: let the buzz itself be heard instead of the speech
+    bool raw{false};          // DMR and TETRA: let the buzz itself be heard instead of the speech
 };
 constexpr int kSquelchSteps = 6;
 extern const float kSquelchDb[kSquelchSteps];
@@ -80,13 +80,15 @@ struct Snapshot {
     bool on_watch{false};  // alternating, and currently on the second frequency
     bool watch_open{false};
     float watch_snr{0};
-    double dmr{0};         // the frequency being heard, when it carries DMR, else 0
+    double dmr{0};         // the frequency being heard, when it carries DMR or TETRA, else 0
     bool hushed{false}, watch_hushed{false};  // kept quiet because of DMR
     std::string decoded;            // what the decoders have to say
     std::vector<DmrDecoder::Fact> detail;  // everything a digital channel says about itself, explained
     DmrDecoder::Brief brief;               // the few most useful of those
     DmrDecoder::Live live;                 // who is talking in each time slot
     bool dmr_known{false};                 // a DMR channel, quiet at the moment
+    TetraDecoder::Live tetra;              // the TETRA station here, its slots and calls
+    bool tetra_known{false};               // a TETRA channel, not received at the moment
     bool raw{false};                       // the buzz is what is being heard
     float loud{0};                         // how loud what is heard is, before the volume, 0..1
     float loud_left{0}, loud_right{0};

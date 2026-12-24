@@ -253,7 +253,7 @@ void Engine::stop_playing() { play(0, {}); }
 
 // The log only ever gets the plain sound: it is cleaned when it is played, at whatever setting
 // is wanted then.
-// speech: what plain_ holds is decoded DMR, so it is worth keeping.
+// speech: what plain_ holds is decoded DMR or TETRA, so it is worth keeping.
 void Engine::keep_clips(const Tuning& t, double hear, bool together, bool speech) {
     ClipLog* log;
     {
@@ -269,16 +269,19 @@ void Engine::keep_clips(const Tuning& t, double hear, bool together, bool speech
         c.mode = mode_;
         // A repeater stays on the air between calls: there it is the speech that counts.
         c.signal = speech ? decoders_.voice_playing() : signal_;
-        // On a DMR channel the ear gets the decoded speech and silence in the pauses, so a clip of the
+        // On a digital channel the ear gets the decoded speech and silence in the pauses, so a clip of the
         // buzz the signal makes before the decoder has it would hold nothing anybody wants to hear.
-        c.skip = ((decoders_.dmr_active() || dmr_pause_) && !speech) || t.meteor;
+        c.skip = ((decoders_.digital_active() || dmr_pause_) && !speech) || t.meteor;
         c.snr = snap_.snr;
         c.tone = demod_.ctcss();
         c.dcs = decoders_.dcs();
         c.tag = speech ? Tag::Voice : sound_.now();
         if (speech) {
             const DmrDecoder::Live l = decoders_.live();
-            if (l.heard >= 0 && l.lane[l.heard].from) {
+            if (const TetraDecoder::Live r = decoders_.tetra(); r.here) {
+                if (r.heard >= 0 && r.lane[r.heard].from) c.who = TetraDecoder::who(r.lane[r.heard].from, false);
+                if (r.heard >= 0 && r.lane[r.heard].to) c.to = TetraDecoder::who(r.lane[r.heard].to, r.lane[r.heard].group);
+            } else if (l.heard >= 0 && l.lane[l.heard].from) {
                 const DmrDecoder::Lane& a = l.lane[l.heard];
                 c.who = DmrDecoder::who(a.from, false);
                 c.to = (a.group ? "group " : "radio ") + std::to_string(a.to);
@@ -673,7 +676,7 @@ void Engine::listen() {
     }
 
     const std::vector<cf>* channel = &base_;
-    if (t.clean > 0 && voice_mode(mode_) && !decoders_.dmr_active()) {
+    if (t.clean > 0 && voice_mode(mode_) && !decoders_.digital_active()) {
         unclicked_ = base_;  // the decoders get the signal as it came
         blanker_.run(unclicked_.data(), unclicked_.size());
         channel = &unclicked_;
@@ -687,14 +690,14 @@ void Engine::listen() {
     if (snap_.open && snap_.snr > 7) sound_.push(left_);
     else if (snap_.snr < 4) sound_.reset();
     const double took = static_cast<double>(block_.size()) / kRate;
-    raw_now_ = t.raw && decoders_.dmr_active();
-    hushed_ = t.skip_dmr && !t.raw && gate_.hold(hear, decoders_.dmr_active(), snap_.snr > 7, took);
-    // On a channel known for DMR, the hiss of the pauses and the first moment of a call, before
+    raw_now_ = t.raw && decoders_.digital_active();
+    hushed_ = t.skip_dmr && !t.raw && gate_.hold(hear, decoders_.digital_active(), snap_.snr > 7, took);
+    // On a channel known for DMR or TETRA, the hiss of the pauses and the first moment of a call, before
     // it is recognised, stay silent. Ordinary speech there comes through after a second.
     if (hear != dmr_quiet_freq_) dmr_quiet_freq_ = hear, dmr_other_ = 0;
-    if (decoders_.dmr_active()) dmr_other_ = 0;
+    if (decoders_.digital_active()) dmr_other_ = 0;
     else if (snap_.snr > 7) dmr_other_ += took;
-    const bool dmr_pause = !t.raw && decoders_.dmr_before() && dmr_other_ < 1.0;
+    const bool dmr_pause = !t.raw && decoders_.digital_before() && dmr_other_ < 1.0;
     dmr_pause_ = dmr_pause;
     const bool log = watch_side_ ? t.log_watch : t.log;
     if (log) plain_ = left_;
@@ -707,8 +710,8 @@ void Engine::listen() {
     }
 
     bool dmr_speech = false;
-    // DMR speech takes the place of the buzz the demodulator makes of it.
-    if (decoders_.voice_here() && (decoders_.dmr_active() || decoders_.voice_playing())) {
+    // Digital speech takes the place of the buzz the demodulator makes of it.
+    if (decoders_.voice_here() && (decoders_.digital_active() || decoders_.voice_playing())) {
         spare_.assign(left_.size(), 0.f);
         decoders_.take_voice(spare_.data(), spare_.size());
         dmr_speech = true;
@@ -756,7 +759,7 @@ void Engine::listen() {
         worth = made || cleaner_.speech();
     } else {
         // One voice, the same on both sides. Music is left nearly alone, and a voice close to the
-        // noise, or one put together by the DMR decoder, keeps some of it, because the network may take the two for one another.
+        // noise, or one put together by a digital decoder, keeps some of it, because the network may take the two for one another.
         const bool may_clean = !raw_now_ && voice_mode(mode_) && (!together || voice_mode(t.watch_mode)) && t.hunt == 0 && !t.meteor;
         const float weak = mode_ == Mode::NFM ? 8.f : 12.f;
         const float keep = sound_.now() == Tag::Music ? 0.7f : std::max(snap_.snr, together ? watch_snr_ : -99.f) < weak || (dmr_speech && !t.raw) ? 0.35f : 0.f;
@@ -911,14 +914,17 @@ void Engine::publish_spectrum() {
     snap_.on_watch = watch_side_;
     snap_.watch_open = watch_open_;
     snap_.watch_snr = watch_snr_;
-    snap_.dmr = decoders_.dmr_active() ? last_freq_ : 0;
+    snap_.dmr = decoders_.digital_active() ? last_freq_ : 0;
     snap_.hushed = hushed_;
     snap_.watch_hushed = hushed_b_;
     snap_.decoded = decoders_.status();
     snap_.detail = decoders_.detail();
     snap_.brief = decoders_.brief();
     snap_.live = decoders_.live();
-    snap_.dmr_known = decoders_.dmr_before() && dmr_other_ < 1.0;
+    snap_.tetra = decoders_.tetra();
+    const bool known = decoders_.digital_before() && dmr_other_ < 1.0;
+    snap_.tetra_known = known && decoders_.tetra_before() && !decoders_.dmr_active();
+    snap_.dmr_known = known && decoders_.dmr_before() && !decoders_.tetra_active() && !snap_.tetra_known;
     snap_.raw = raw_now_;
     snap_.loud_left = loud_left_;
     snap_.loud_right = loud_right_;

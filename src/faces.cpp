@@ -47,8 +47,9 @@ void fact(Canvas& c, int x, int y, const std::string& name, const std::string& v
 
 int bars_of(float snr) { return snr > 32 ? 5 : snr > 24 ? 4 : snr > 16 ? 3 : snr > 10 ? 2 : snr > 4 ? 1 : 0; }
 
-std::string talker_name(uint32_t id) {
+std::string talker_name(uint32_t id, bool look_up = true) {
     if (!id) return "Someone";
+    if (!look_up) return std::to_string(id);  // the lists of names are for DMR
     const RadioId r = radio_ids::lookup(id);
     return r.found() ? r.call : std::to_string(id);
 }
@@ -66,7 +67,7 @@ bool Ui::on_air() const { return snap_.connected && snap_.tuned == set_.freq && 
 
 Face Ui::face() const {
     const bool talking = voice_at_ && millis() - voice_at_ < 8000;
-    return face_for(set_.freq, set_.mode, dmr_at_ != 0, talking);
+    return face_for(set_.freq, set_.mode, dmr_at_ != 0, talking, tetra_at_ != 0);
 }
 
 const Overs& Ui::overs() const {
@@ -80,7 +81,7 @@ void Ui::listen_tick(long now) {
     if (listen_freq_ != set_.freq) {
         listen_freq_ = set_.freq;
         pair_at_ = 0, pair_asked_ = 0;
-        dmr_at_ = voice_at_ = 0;
+        dmr_at_ = tetra_at_ = voice_at_ = 0;
         levels_.clear();
         level_top_ = 0.004f;
         flight_.clear();
@@ -102,7 +103,9 @@ void Ui::listen_tick(long now) {
     const bool air = on_air();
     if (snap_.live.here || snap_.dmr_known) dmr_at_ = now;
     else if (dmr_at_ && air && now - dmr_at_ > 3000 && snap_.tag == Tag::Voice) dmr_at_ = 0;  // somebody talks in FM here now
-    if (air && snap_.tag == Tag::Voice && !snap_.live.here) voice_at_ = now;
+    if (snap_.tetra.here || snap_.tetra_known) tetra_at_ = now, dmr_at_ = 0;
+    else if (tetra_at_ && now - tetra_at_ > 5000 && (snap_.live.here || !air || snap_.tag == Tag::Voice)) tetra_at_ = 0;  // gone, or something else is here now
+    if (air && snap_.tag == Tag::Voice && !snap_.live.here && !snap_.tetra.here) voice_at_ = now;
 
     vu_left_ += (snap_.loud_left - vu_left_) * (snap_.loud_left > vu_left_ ? 0.6f : 0.15f);
     vu_right_ += (snap_.loud_right - vu_right_) * (snap_.loud_right > vu_right_ ? 0.6f : 0.15f);
@@ -113,7 +116,12 @@ void Ui::listen_tick(long now) {
     if (set_.mode == Mode::WFM) return;
     if (overs_.size() > 12 && !overs_.count(std::lround(set_.freq / 1000))) overs_.erase(overs_.begin());
     Overs& o = overs_[std::lround(set_.freq / 1000)];
-    if (dmr_at_) {
+    if (tetra_at_) {
+        for (int i = 0; i < 4; ++i) {
+            const TetraDecoder::Lane& l = snap_.tetra.lane[i];
+            o.feed(now, i, l.use == TetraDecoder::Use::Voice, l.from, snap_.snr, l.encrypted == 1 || l.end_to_end);
+        }
+    } else if (dmr_at_) {
         for (int i = 0; i < 2; ++i) {
             const DmrDecoder::Lane& l = snap_.live.lane[i];
             o.feed(now, i, l.talking, l.from, snap_.snr, l.encrypted);
@@ -190,10 +198,10 @@ int Ui::log_mark(Canvas& c, int right) {
 
 // Mode, frequency, one line about it, whatever needs attention, and the signal strength.
 void Ui::head(Canvas& c) {
-    static const ModeLook looks[] = {{"FM", kAmber}, {"VOICE", kMint}, {"AIR", kSky}, {"AIR DATA", kSky}, {"DMR", kViolet}, {"BALLOON", kMint}, {"SENSORS", kAmber}, {"DATA", kMint}};
+    static const ModeLook looks[] = {{"FM", kAmber}, {"VOICE", kMint}, {"AIR", kSky}, {"AIR DATA", kSky}, {"DMR", kViolet}, {"BALLOON", kMint}, {"SENSORS", kAmber}, {"DATA", kMint}, {"TETRA", kCoral}};
     const Face f = face();
     ModeLook look = looks[static_cast<int>(f)];
-    if (f == Face::Dmr && raw_) look = {"RAW", kRose};
+    if ((f == Face::Dmr || f == Face::Tetra) && raw_) look = {"RAW", kRose};
     if (f == Face::Voice && set_.mode == Mode::CW) look.name = "MORSE";
     int x = pill(c, 6, 5, look.name, look.col, kInk) + 8;
     x = c.text(font_dial, x, 3, mhz(set_.freq), kAmber) + 8;
@@ -225,6 +233,7 @@ void Ui::head(Canvas& c) {
             sub = set_.waterfall && a ? talker_name(a->who) + " is talking" : raw_ ? "DMR" : !snap_.live.here ? "DMR channel" : snap_.live.repeater ? "Repeater" : "Straight from a radio";
             break;
         }
+        case Face::Tetra: sub = raw_ ? "TETRA" : !snap_.tetra.here ? "Looking for the station" : snap_.tetra.main <= 0 ? "Base station" : snap_.tetra.is_main ? "Main channel" : "Talking channel"; break;
         case Face::Air: sub = set_.waterfall ? station_label() : mode_name(set_.mode); break;
         default: sub = set_.waterfall && !snap_.decoded.empty() ? snap_.decoded : station_label();
     }
@@ -271,6 +280,7 @@ void Ui::draw_face(Canvas& c) {
         case Face::Balloon: face_balloon(c); break;
         case Face::Sensors: face_sensors(c); break;
         case Face::Reports: face_reports(c, false); break;
+        case Face::Tetra: raw_ ? face_symbols(c) : face_tetra(c); break;
     }
 }
 
@@ -389,30 +399,31 @@ void Ui::face_air(Canvas& c) {
 }
 
 // One time slot: who had it over the last three minutes, a colour for each talker.
-void Ui::lane(Canvas& c, int y, int which) {
+void Ui::lane(Canvas& c, int y, int which, int tall) {
     constexpr long kSpan = 180000;
     constexpr int x = 46, w = 266;
     const long now = millis();
     const Overs::Over* live = overs().live(which);
-    c.text(font_tiny, 8, y + 2, which ? "Slot 2" : "Slot 1", live ? kText : kDim);
-    c.round_rect(x, y, w, 15, 4, kPanel);
+    const int line = y + (tall - 11) / 2;
+    c.text(font_tiny, 8, line, "Slot " + std::to_string(which + 1), live ? kText : kDim);
+    c.round_rect(x, y, w, tall, 4, kPanel);
     for (const Overs::Over& o : overs().list()) {
         if (o.lane != which || now - o.to > kSpan) continue;
         const int a = x + w - static_cast<int>(std::min(now - o.from, kSpan) * w / kSpan), b = o.live ? x + w : x + w - static_cast<int>((now - o.to) * w / kSpan);
         const int wide = std::max(3, b - a), left = std::min(a, x + w - wide);
         const Rgb col = o.coded ? o.live ? kRose : 0x5A3A55 : talker(overs().colour(o.who));
-        if (o.live) c.round_rect(left, y, wide, 15, 4, col);
-        else c.round_rect(left, y + 2, wide, 11, 3, col, 200);
-        const std::string name = o.who ? talker_name(o.who) : "";
-        if (!name.empty() && Canvas::width(font_pill, name) + 8 <= wide) c.text(font_pill, left + 4, y + 2, name, kInk);
+        if (o.live) c.round_rect(left, y, wide, tall, 4, col);
+        else c.round_rect(left, y + 2, wide, tall - 4, 3, col, 200);
+        const std::string name = o.who ? talker_name(o.who, !tetra_at_) : "";
+        if (!name.empty() && Canvas::width(font_pill, name) + 8 <= wide) c.text(font_pill, left + 4, line, name, kInk);
     }
 }
 
 // The latest data message on this channel, if it came in the last so many seconds.
-const Message* Ui::dmr_data(long within) const {
+const Message* Ui::digital_data(const char* kind, long within) const {
     const Message* best = nullptr;
     for (const MessageLog::Entry& e : messages_.all())
-        if (e.m.kind == "DMR data" && MessageLog::same(e.m.freq, set_.freq) && std::time(nullptr) - e.m.time <= within && (!best || e.m.time > best->time)) best = &e.m;
+        if (e.m.kind == kind && MessageLog::same(e.m.freq, set_.freq) && std::time(nullptr) - e.m.time <= within && (!best || e.m.time > best->time)) best = &e.m;
     return best;
 }
 
@@ -446,7 +457,7 @@ void Ui::face_dmr(Canvas& c) {
                                         {"Talkgroups", "A call opens only the radios set to its group."},
                                         {"Quiet, but strong", "The transmitter stays on between calls."}};
         c.round_rect(8, 117, 304, 33, 6, kPanel);
-        if (const Message* m = dmr_data(600)) {
+        if (const Message* m = digital_data("DMR data", 600)) {
             c.text(font_pill, 16, 120, Canvas::fit(font_pill, "Data from " + m->from, 210), kViolet);
             c.text_right(font_tiny, 304, 120, ago(std::time(nullptr) - m->time), kDim);
             c.text(font_small, 16, 133, Canvas::fit(font_small, m->text, 288), kText);
@@ -491,7 +502,7 @@ void Ui::face_dmr(Canvas& c) {
     lane(c, 108, 1);
     c.text(font_tiny, 46, 124, "3 min ago", kDim);
     c.text_right(font_tiny, 312, 124, "now", kDim);
-    if (const Message* m = dmr_data(15)) c.text_centre(font_tiny, 196, 124, Canvas::fit(font_tiny, "Data from " + m->from + ": " + m->text, 176), kViolet);
+    if (const Message* m = digital_data("DMR data", 15)) c.text_centre(font_tiny, 196, 124, Canvas::fit(font_tiny, "Data from " + m->from + ": " + m->text, 176), kViolet);
     int x = 8;
     if (!code.empty()) {
         x = c.text(font_tiny, x, 139, "Colour code ", kDim);
@@ -501,6 +512,104 @@ void Ui::face_dmr(Canvas& c) {
     c.text(font_small, x, 138, "Open", kMint);
     c.text_right(font_small, 312, 138, l.repeater ? "Repeater, both sides here" : "Straight from a radio", kSky);
     hints(c, "G Map|Y View|H Learn|" I_UP I_DOWN " Seek" + log_hint, true);
+}
+
+// A TETRA base station: whoever is talking, its four slots, and what it tells about itself.
+void Ui::face_tetra(Canvas& c) {
+    using Use = TetraDecoder::Use;
+    const Overs& o = overs();
+    const TetraDecoder::Live& l = snap_.tetra;
+    const auto locked = [&](int i) { return l.lane[i].encrypted == 1 || l.lane[i].end_to_end; };
+    const std::string log_hint = std::string("|Tab~X ") + (set_.logs(set_.freq) ? "Stop log" : "Log");
+    // The slot being heard leads, then one that may turn out to be open, then an encrypted one.
+    int at = l.heard, coded = 0;
+    for (int i = 0; i < 4; ++i) coded += o.live(i) && locked(i);
+    for (int i = 0; i < 4 && at < 0; ++i)
+        if (o.live(i) && !locked(i)) at = i;
+    for (int i = 0; i < 4 && at < 0; ++i)
+        if (o.live(i)) at = i;
+    const Overs::Over* now = at >= 0 ? o.live(at) : nullptr;
+    if (!l.here) {
+        c.text(font_hero, 8, 21, "One moment", kText);
+        c.text(font_body, 8, 54, "Looking for the station's timing", kDim);
+    } else if (!now) {
+        c.text(font_hero, 8, 21, "Quiet", kText);
+        const Overs::Over* last = o.last();
+        std::string line = "Nobody has talked on this channel yet";
+        if (last) line = std::string("Last: ") + (last->who ? "radio " + std::to_string(last->who) : last->coded ? "an encrypted call" : "someone") + (last->who && last->coded ? ", encrypted" : "") + ", " + ago((millis() - last->to) / 1000);
+        c.text(font_body, 8, 54, Canvas::fit(font_body, line, 304), kDim);
+    } else {
+        const TetraDecoder::Lane& call = l.lane[at];
+        const std::string time = clock_of(static_cast<float>(millis() - now->from) / 1000), to = call.to ? TetraDecoder::who(call.to, call.group) : "";
+        if (locked(at)) {
+            padlock(c, 11, 26, kRose);
+            c.text(font_head, 50, 22, coded > 1 ? std::to_string(coded) + " encrypted calls" : "Encrypted call", kText);
+            const std::string who = now->who ? "Radio " + std::to_string(now->who) + (to.empty() ? "" : " to " + to) : to.empty() ? "The network hides who is calling, too" : "To " + to;
+            c.text(font_small, 50, 49, Canvas::fit(font_small, who, 262), kDim);
+            c.text_right(font_mono, 312, 28, time, kDim);
+        } else {
+            const Rgb col = talker(o.colour(now->who));
+            const std::string name = now->who ? std::to_string(now->who) : "Someone";
+            const Font& f = big(name, 168, false);
+            c.text(f, 8, 36 - Canvas::height(f) / 2, Canvas::fit(f, name, 168), col);
+            c.text(font_body, 8, 53, Canvas::fit(font_body, call.encrypted < 0 ? "Checking if the call is open" : to.empty() ? "Waiting for the call to say who" : (call.group ? "to " : "private call to ") + to, 170), kText);
+            if (call.emergency) pill(c, 112, 24, "EMERGENCY", kRose, kInk);
+            voice_bars(c, 182, 44, 95, 34, col, at == l.heard);
+            c.text_right(font_mono, 312, 38, time, kDim);
+        }
+    }
+    static const char* uses[] = {"free", "control", "a call begins", ""};
+    for (int i = 0; i < 4; ++i) {
+        const int y = 71 + i * 14;
+        lane(c, y, i, 13);
+        if (l.here && !o.live(i)) c.text_right(font_tiny, 308, y + 1, uses[static_cast<int>(l.lane[i].use)], l.lane[i].use == Use::Control ? kSky : kDim);
+    }
+    if (!l.here) return hints(c, "Y View|H Learn|" I_UP I_DOWN " Seek" + log_hint, true);
+
+    // Two lines about the network. The lower one changes every five seconds.
+    c.text(font_small, 8, 128, Canvas::fit(font_small, TetraDecoder::network(l.mcc, l.mnc), 220), kText);
+    c.text_right(font_tiny, 312, 129, l.area >= 0 ? "Area " + std::to_string(l.area) : "", kDim);
+    std::vector<std::pair<std::string, Rgb>> say;
+    if (const Message* m = digital_data("TETRA data", 20)) {
+        say.push_back({m->from + ": " + m->text, kViolet});
+    } else {
+        for (const auto& x : l.calls) {
+            if (x.over || x.freq <= 0 || std::fabs(x.freq - set_.freq) < 9e3 || std::time(nullptr) - x.at > 20) continue;
+            say.push_back({"Now on " + mhz(x.freq) + ": " + (x.to ? TetraDecoder::who(x.to, x.group) : "a call") + (x.encrypted ? ", encrypted" : ""), kAmber});
+        }
+        if (l.main > 0 && !l.is_main) say.push_back({"Calls are announced on " + mhz(l.main), kAmber});
+        if (l.uplink > 0) say.push_back({"The radios answer on " + mhz(l.uplink), kDim});
+        if (!l.neighbours.empty()) {
+            std::string s = "Neighbours: ";
+            for (size_t i = 0; i < l.neighbours.size() && i < 4; ++i) s += (i ? ", " : "") + mhz(l.neighbours[i].freq);
+            say.push_back({s, kDim});
+        }
+        if (l.cipher >= 0) say.push_back({l.cipher ? "This network can encrypt calls" : "This network does not encrypt", l.cipher ? kDim : kMint});
+        if (!l.clock.empty()) say.push_back({"Network time: " + l.clock, kDim});
+        if (const Message* m = digital_data("TETRA data", 1800)) say.push_back({ago(std::time(nullptr) - m->time) + ", " + m->from + ": " + m->text, kViolet});
+        if (say.empty()) say.push_back({"Colour code " + std::to_string(l.colour), kDim});
+    }
+    const auto& [text, ink] = say[static_cast<size_t>(millis() / 5000) % say.size()];
+    c.text(font_small, 8, 141, Canvas::fit(font_small, text, 304), ink);
+    hints(c, "J Messages|I About|H Learn|" I_UP I_DOWN " Seek" + log_hint, true);
+}
+
+// The four points of a TETRA signal: how far the wave turned from one symbol to the next.
+void Ui::face_symbols(Canvas& c) {
+    c.text(font_head, 8, 21, "Raw signal", kText);
+    c.text_right(font_small, 312, 28, "18 000 symbols a second", kDim);
+    constexpr float cx = 72, cy = 96, r = 40;
+    c.ring(cx, cy, r, 1, kLine);
+    c.line(cx - 50, cy, cx + 50, cy, 1, kLine), c.line(cx, cy - 50, cx, cy + 50, 1, kLine);
+    float size = 0;
+    for (const cf& p : snap_.tetra.points) size += std::abs(p);
+    size /= static_cast<float>(std::max<size_t>(1, snap_.tetra.points.size()));
+    if (size > 0)
+        for (const cf& p : snap_.tetra.points) c.disc(cx + std::clamp(p.real() / size * r, -52.f, 52.f), cy - std::clamp(p.imag() / size * r, -52.f, 52.f), 1.2f, kAmber, 150);
+    c.text(font_tiny, 108, 54, "00", kDim), c.text(font_tiny, 26, 54, "01", kDim), c.text(font_tiny, 26, 128, "11", kDim), c.text(font_tiny, 108, 128, "10", kDim);
+    c.paragraph(font_small, 146, 52, 166, 13, 4, snap_.tetra.here ? "Each dot is one symbol: how far the wave turned since the one before. Four turns, two bits each." : "Nothing received at the moment.", kText);
+    c.paragraph(font_small, 146, 108, 166, 13, 3, snap_.tetra.quality > 0.7f ? "Four tight clouds: the signal is clean." : "The more the clouds spread, the more bits have to be repaired.", kDim);
+    hints(c, "Tab~Z Back|V~B Volume|H Learn|Y View", true);
 }
 
 void Ui::face_raw(Canvas& c) {
@@ -732,11 +841,11 @@ void Ui::key_sheet(const KeyPress& k) {
 }
 
 void Ui::raw_toggle() {
-    if (!raw_ && (dual() || face() != Face::Dmr)) return toast("The raw buzz is for DMR channels", 2000);
+    if (!raw_ && (dual() || (face() != Face::Dmr && face() != Face::Tetra))) return toast("The raw buzz is for DMR and TETRA channels", 2000);
     raw_ = !raw_;
     if (view_ != View::Explore) go(View::Explore);
     apply();
-    toast(raw_ ? "This is how DMR sounds without decoding" : "Back to speech", 1800);
+    toast(raw_ ? face() == Face::Tetra ? "This is how TETRA sounds without decoding" : "This is how DMR sounds without decoding" : "Back to speech", 1800);
 }
 
 void Ui::log_toggle() {
@@ -763,7 +872,7 @@ void Ui::hunt_here() {
 void Ui::draw_sheet(Canvas& c) {
     c.unclip();
     c.clear(kInk);
-    title(c, "Keys", mhz(set_.freq) + " MHz, " + (face() == Face::Dmr ? "DMR" : mode_name(set_.mode)));
+    title(c, "Keys", mhz(set_.freq) + " MHz, " + (face() == Face::Dmr ? "DMR" : face() == Face::Tetra ? "TETRA" : mode_name(set_.mode)));
     log_mark(c, Canvas::W - 6);
     static const char* sections[] = {"Listen", "Map", "Discover", "Log", "Learn"};
     for (int i = 0; i < 5; ++i) {

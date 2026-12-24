@@ -84,14 +84,16 @@ private:
     void face_voice(Canvas& c);
     void face_air(Canvas& c);
     void face_dmr(Canvas& c);
-    const Message* dmr_data(long within) const;
+    void face_tetra(Canvas& c);
+    void face_symbols(Canvas& c);
+    const Message* digital_data(const char* kind, long within) const;
     void face_raw(Canvas& c);
     void face_balloon(Canvas& c);
     void face_sensors(Canvas& c);
     void face_reports(Canvas& c, bool aircraft);
     void voice_bars(Canvas& c, int x, int middle, int w, int h, Rgb col, bool live);
     void over_strip(Canvas& c, int x, int y, int w, int h, Rgb strong, Rgb weak);
-    void lane(Canvas& c, int y, int which);
+    void lane(Canvas& c, int y, int which, int tall = 15);
     const Overs& overs() const;
     // The keys behind Tab
     void key_sheet(const KeyPress& k);
@@ -106,7 +108,7 @@ private:
     bool esc_home_{false};  // the Esc being held went down on the listening screen
     bool raw_{false};
     double listen_freq_{0};
-    long dmr_at_{0}, voice_at_{0};  // when each was last heard here
+    long dmr_at_{0}, tetra_at_{0}, voice_at_{0};  // when each was last heard here
     std::deque<float> levels_;      // loudness, newest first
     float level_top_{0.02f}, vu_left_{0}, vu_right_{0};
     std::map<long, Overs> overs_;   // by kHz

@@ -79,10 +79,10 @@ const std::vector<Band>& bands() {
          "Business radios, repeaters and DMR networks, with pagers around 466 MHz. Pagers are worth a listen: hospitals and fire services still use them, the messages are sent in plain text at 1200 baud, and this app decodes them.", -10e6, 460e6, 470e6},
         {"Emergency TETRA", "Two-way radio", 380e6, 400e6, Mode::NFM, 25e3, 21e3, 25e3, false,
          "Police, fire and ambulance networks. Encrypted digital; base stations at 390 to 395 send all the time.",
-         "Police, fire and ambulance use TETRA, a digital trunked system whose base stations transmit continuously, which is why you see steady carriers here even at night. Calls are encrypted with AES: the key never travels over the air, so nobody can listen in, this app included. What is in the clear is the structure itself, which is what the app shows you.", -10e6, 390e6, 400e6},
+         "Police, fire and ambulance use TETRA, a digital trunked system whose base stations transmit continuously, which is why you see steady carriers here even at night. Calls are encrypted with AES: the key never travels over the air, so nobody can listen in, this app included. What is in the clear is the structure itself: which network it is, what its four slots do and where its neighbours are. That is what the app shows you.", -10e6, 390e6, 400e6},
         {"Civil TETRA and DMR", "Two-way radio", 410e6, 430e6, Mode::NFM, 12.5e3, 20e3, 12.5e3, false,
          "Transport, energy and city networks.",
-         "The same technology as the emergency band, in civilian hands: transport operators, energy companies, airports and city services. Encryption here is optional, so some networks broadcast their talkgroups and caller identities openly, which this app reads.", -10e6, 420e6, 430e6},
+         "The same technology as the emergency band, in civilian hands: transport operators, energy companies, airports and city services. Encryption here is optional, so on some networks calls, groups and messages are sent openly. The app reads those, plays the speech of open calls, and marks the encrypted ones with a lock.", -10e6, 420e6, 430e6},
 
         {"5G 700 towers", "Mobile networks", 758e6, 788e6, Mode::WFM, 5e6, 9e6, 0, true, "Phone towers, 5G and LTE band 28.",
          "Mobile networks use the lowest frequencies they can get because low frequencies travel furthest and go through walls. This block is new, freed up when television gave up these channels. The signal is a wide, flat slab, far wider than this receiver's window."},

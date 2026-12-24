@@ -649,6 +649,18 @@ bool MorseDecoder::take(std::string& id) {
 
 bool Decoders::dmr_here(double f, Mode m) { return m == Mode::NFM && ((f >= 136e6 && f <= 174e6) || (f >= 400e6 && f <= 470e6)); }
 
+// Networks for emergency services just below 400 MHz, for companies and transport around 420 and 460.
+bool Decoders::tetra_here(double f, Mode m) { return m == Mode::NFM && ((f >= 380e6 && f <= 400e6) || (f >= 410e6 && f <= 430e6) || (f >= 450e6 && f <= 470e6)); }
+
+std::vector<DmrDecoder::Fact> Decoders::detail() const {
+    std::vector<DmrDecoder::Fact> out;
+    if (tetra_active())
+        for (TetraDecoder::Fact& f : tetra_.lesson()) out.push_back({std::move(f.title), std::move(f.text)});
+    else if (dmr_on_)
+        out = dmr_.lesson(dmr_known_);
+    return out;
+}
+
 // Airband channels in AM, where aircraft and ground stations also send ACARS text.
 bool Decoders::acars_here(double f, Mode m) { return m == Mode::AM && f >= 117.975e6 && f <= 137e6; }
 
@@ -663,6 +675,7 @@ bool Decoders::acars_channel() const {
 void Decoders::select(double f, Mode m) {
     if (f == freq_ && m == mode_) return;
     remember_dmr();
+    remember_tetra();
     freq_ = f;
     mode_ = m;
     const bool fm = m == Mode::NFM;
@@ -696,6 +709,13 @@ void Decoders::select(double f, Mode m) {
     if (dmr_before_) dmr_.expect(dmr_known_);
     dmr_front_.reset(dmr_known_.offset);
     voice_.reset();
+    tetra_on_ = tetra_here(f, m);
+    tetra_.freq = f;
+    tetra_.reset();
+    tetra_samples_ = tetra_quiet_ = 0;
+    TetraKnown t;
+    tetra_before_ = tetra_on_ && tetra_memory::find(f, t);
+    if (tetra_before_) tetra_.expect(t);
     morse_.reset();
     dcs_.reset();
 }
@@ -709,6 +729,12 @@ void Decoders::remember_dmr() {
     k.offset = dmr_front_.offset();
     k.heard = static_cast<long>(std::time(nullptr));
     dmr_memory::put(k);
+}
+
+void Decoders::remember_tetra() {
+    TetraKnown k;
+    k.freq = freq_;
+    if (tetra_on_ && tetra_.learned(k)) tetra_memory::put(k);
 }
 
 void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const std::vector<float>& audio, std::vector<Message>& out) {
@@ -726,7 +752,17 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
     if (meter_on_) meter_.push(iq, n, r), flush("Meter");
     if (sstv_on_)
         if (auto p = sstv_.push(fm)) out.push_back({static_cast<long>(std::time(nullptr)), freq_, "Picture", p->mode + " picture", "", p});
-    if (dmr_on_) {
+    if (tetra_on_ && !dmr_active()) {
+        // A base station sends all the time, so one that is there is found within a moment. After six
+        // seconds without one it is enough to look a quarter of the time.
+        tetra_quiet_ = tetra_.active() ? 0 : tetra_quiet_ + n;
+        if (tetra_quiet_ < 240000L * 6 || tetra_quiet_ / 240000 % 4 == 0) tetra_.push(iq, n);
+        tetra_samples_ += n;
+        if (tetra_samples_ > 240000L * 20) tetra_samples_ = 0, remember_tetra();
+        for (TetraDecoder::Note note; tetra_.take_note(note);)
+            out.push_back({static_cast<long>(std::time(nullptr)), freq_, note.call ? "TETRA" : "TETRA data", note.from, note.text});
+    }
+    if (dmr_on_ && !tetra_active()) {
         dmr_.push(dmr_front_.run(iq, n));
         if (float hz; dmr_.take_offset(hz)) dmr_front_.off_by(hz);
         // Three seconds without a single burst: look a little to each side, in case the
@@ -770,6 +806,7 @@ std::string Decoders::status() const {
         const auto& p = *sstv_.picture();
         return "picture coming in, " + std::to_string(100 * p.rows / std::max(1, p.height)) + "%";
     }
+    if (tetra_active()) return tetra_.status();
     if (dmr_on_ && !dmr_.status().empty()) return dmr_.status();
     if (morse_on_ && mode_ == Mode::CW && !morse_.text().empty()) return morse_.text();
     if (ais_on_) return "waiting for a ship report";

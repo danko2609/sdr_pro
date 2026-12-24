@@ -6,8 +6,9 @@
 #include <cstdio>
 #include <cstdlib>
 
-Face face_for(double f, Mode m, bool dmr, bool talking) {
+Face face_for(double f, Mode m, bool dmr, bool talking, bool tetra) {
     if (m == Mode::WFM) return Face::Fm;
+    if (tetra) return Face::Tetra;
     if (dmr) return Face::Dmr;
     auto near = [&](double x) { return std::fabs(f - x) < 3e3; };
     if (m == Mode::AM && f >= 117.975e6 && f <= 137e6) {
