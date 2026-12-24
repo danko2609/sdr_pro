@@ -1900,11 +1900,19 @@ static void test_finding() {
     std::remove(path.c_str());
 }
 
+// The jumps that made a real receiver deaf need a stop on the way; the everyday ones don't.
+static void test_tuner_stop() {
+    check(fc0012::needs_stop(942.6e6, 173.371e6) && fc0012::needs_stop(942.6e6, 144.8e6), "phone masts to DMR and APRS: a stop on the way");
+    check(fc0012::needs_stop(947e6, 925e6) && fc0012::needs_stop(947e6, 926.5e6), "and to the lower end of the phone band");
+    check(fc0012::needs_stop(0, 173.371e6), "the first tuning, after an unknown one: a stop");
+    check(!fc0012::needs_stop(936.1e6, 937.9e6) && !fc0012::needs_stop(438.8e6, 173.371e6) && !fc0012::needs_stop(173.371e6, 942.6e6), "no stop along the masts or between other bands");
+}
+
 int main(int argc, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
     // Names after the program run only those checks, which is quicker while working on one thing.
-    static const std::pair<const char*, void (*)()> quick[] = {{"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}};
+    static const std::pair<const char*, void (*)()> quick[] = {{"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"tuner", test_tuner_stop}};
     if (argc > 1) {
         for (int i = 1; i < argc; ++i)
             for (const auto& q : quick)
@@ -1948,6 +1956,7 @@ int main(int argc, char** argv) {
     test_places();
     test_stations();
     test_finding();
+    test_tuner_stop();
     check_identify(96.5e6, Mode::WFM, 100e3, Kind::BroadcastFm, "FM radio station");
     check_identify(118.1e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft or tower voice");
     check_identify(131.725e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft text (ACARS)");
