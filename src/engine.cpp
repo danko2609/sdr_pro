@@ -270,7 +270,9 @@ void Engine::keep_clips(const Tuning& t, double hear, bool together, bool speech
     c.freq = hear;
     c.mode = mode_;
     c.signal = signal_ || speech;
-    c.skip = (decoders_.dmr_active() && !speech) || t.meteor;
+    // On a DMR channel the ear gets the decoded speech and silence in the pauses, so a clip of the
+    // buzz the signal makes before the decoder has it would hold nothing anybody wants to hear.
+    c.skip = ((decoders_.dmr_active() || dmr_pause_) && !speech) || t.meteor;
     c.snr = snap_.snr;
     c.tone = demod_.ctcss();
     c.dcs = decoders_.dcs();
@@ -681,6 +683,7 @@ void Engine::listen() {
     if (decoders_.dmr_active()) dmr_other_ = 0;
     else if (snap_.snr > 7) dmr_other_ += took;
     const bool dmr_pause = decoders_.dmr_before() && dmr_other_ < 1.0;
+    dmr_pause_ = dmr_pause;
     if (t.log) plain_ = left_;
     // A satellite's data is only a hiss to the ear.
     const float target = (hang_ > 0 || t.squelch == 0) && !hushed_ && !dmr_pause && !t.meteor ? (together ? 0.75f : 1.f) : 0.f;

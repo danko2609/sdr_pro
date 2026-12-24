@@ -287,6 +287,7 @@ private:
     Blanker blanker_, blanker_b_;
     std::vector<cf> unclicked_, unclicked_b_;
     std::vector<float> plain_;  // the sound before the squelch, for the log
+    bool dmr_pause_{false};     // a known DMR channel between calls: nothing to record
     bool blank_b_{false};
     ClipLog* clips_{nullptr};          // set with the lock
     std::vector<int16_t> play_pcm_;    // these three with the lock

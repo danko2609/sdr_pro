@@ -35,6 +35,8 @@
 - DMR explained: press Enter on a DMR signal, then I. Colour code, time slots, talkgroups, who is
   talking, and why a strong signal can be silent, each in plain words.
 - A DMR channel you know stays silent between calls instead of hissing or buzzing.
+- Recordings of a DMR channel hold the decoded speech only. The buzz of the signal between
+  calls is no longer kept, so a saved call plays back as the voice and nothing else.
 - The data DMR radios send between calls is now read, when it is sent openly: short texts,
   check-ins, and position reports with the place they give. Each one goes into Messages with the
   radio that sent it, and the latest appears on the Identify screen. That is often all a busy
