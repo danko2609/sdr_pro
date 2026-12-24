@@ -855,7 +855,7 @@ void DmrDecoder::packet_done(Slot& s) {
         const uint8_t* body = p.data() + head + 8;
         const size_t left = p.size() - head - 8;
         const int port = to_port == 4001 || to_port == 4004 || to_port == 4005 || to_port == 4007 || to_port == 4008 ? to_port : from_port;
-        if (find_place(body, left, n.lat, n.lon)) {
+        if ((port == 4001 || port == 4004) && find_place(body, left, n.lat, n.lon)) {
             n.place = true;
             char t[80];
             std::snprintf(t, sizeof t, "Position: %.5f %c, %.5f %c", std::fabs(n.lat), n.lat < 0 ? 'S' : 'N', std::fabs(n.lon), n.lon < 0 ? 'W' : 'E');
