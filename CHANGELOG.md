@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - The app keeps itself on frequency. The receiver's crystal is a little off and drifts as it
   warms up, which pushes narrow channels and DMR to one side. The app now measures that on a
