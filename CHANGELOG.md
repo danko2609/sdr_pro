@@ -13,8 +13,6 @@
   likely area and names the street once the area is small enough.
 - Messages no longer pop up over the screen. The latest DMR data message shows on the DMR screen
   itself, and the J mark at the top still counts new ones.
-- Fixed: holding D in the log deleted one recording after another, and whole frequencies without
-  asking. Each delete now needs its own press.
 
 ## 0.7.0
 

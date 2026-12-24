@@ -203,8 +203,6 @@ void Ui::key_log(const KeyPress& k) {
         apply();
         return toast("Volume " + std::to_string(set_.volume), 900);
     }
-    // Held down it would go through the whole list, and answer "D again" by itself.
-    if (ch == 'd' && k.repeat) return;
     const bool notes = log_show_ == LogShow::Messages || (log_show_ == LogShow::Here && log_tab_ == 1), grouped = log_show_ == LogShow::Groups;
     const std::vector<int> rows = grouped ? std::vector<int>() : notes ? message_rows() : clip_rows();
     const int n = grouped ? static_cast<int>(groups().size()) : static_cast<int>(rows.size());
