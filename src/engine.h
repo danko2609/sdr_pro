@@ -263,6 +263,7 @@ private:
     std::vector<ScanHit> hits_;
     bool calib_wanted_{false}, calib_ready_{false};
     double calib_hint_{0};
+    std::vector<double> duds_;  // channels without correction bursts, so the next try takes others
     Calibration calib_;
 
     // Used by the engine thread only

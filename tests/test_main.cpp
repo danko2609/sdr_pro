@@ -1939,7 +1939,7 @@ int main(int argc, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
     // Names after the program run only those checks, which is quicker while working on one thing.
-    static const std::pair<const char*, void (*)()> quick[] = {{"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}};
+    static const std::pair<const char*, void (*)()> quick[] = {{"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}};
     if (argc > 1) {
         for (int i = 1; i < argc; ++i)
             for (const auto& q : quick)

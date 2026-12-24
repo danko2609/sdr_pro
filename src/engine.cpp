@@ -1194,8 +1194,15 @@ void Engine::calibrate_now() {
         }
         std::sort(found.begin(), found.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
         // Only a mast's main channel sends the bursts, so try the strongest few.
-        for (size_t i = 0; i < found.size() && i < 5 && alive && !bursts && !quit_; ++i)
-            if (std::fabs(found[i].first - hint) > 1e3) attempt(found[i].first);
+        // Channels that had none are skipped next time, until every one has had its turn.
+        auto dud = [&](double f) { return std::fabs(f - hint) < 1e3 || std::any_of(duds_.begin(), duds_.end(), [&](double d) { return std::fabs(d - f) < 1e3; }); };
+        if (std::all_of(found.begin(), found.end(), [&](const auto& x) { return dud(x.first); })) duds_.clear();
+        int tried = 0;
+        for (size_t i = 0; i < found.size() && tried < 5 && alive && !bursts && !quit_; ++i) {
+            if (dud(found[i].first)) continue;
+            ++tried;
+            if (attempt(found[i].first) && !bursts) duds_.push_back(found[i].first);
+        }
     }
     if (!src_) {
         std::lock_guard<std::mutex> g(m_);

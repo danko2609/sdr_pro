@@ -1759,7 +1759,6 @@ void Ui::check_tuning(long now) {
             cal_next_ = now + (cal_count_ < 3 ? 10 : 30) * 60000L;
         } else {
             if (cal_asked_) toast(cal.why + ". Try a strong FM station instead.", 3500);
-            set_.gsm = 0;
             cal_next_ = now + 60 * 60000L;
         }
         cal_asked_ = false;
