@@ -132,7 +132,7 @@ void Ui::go_to_alert(const AlertBook::Hit& h) {
 }
 
 bool Ui::key_banner(const KeyPress& k) {
-    if (!banner_until_ || k.repeat || view_ == View::Alerts || book_.hits().empty()) return false;
+    if (!banner_until_ || k.repeat || view_ == View::Alerts || view_ == View::Welcome || book_.hits().empty()) return false;
     if (k.key == Key::Esc) {
         esc_home_ = false;
         banner_until_ = 0;
@@ -146,7 +146,7 @@ bool Ui::key_banner(const KeyPress& k) {
 }
 
 void Ui::draw_banner(Canvas& c) {
-    if (!banner_until_ || book_.hits().empty() || view_ == View::Alerts) return;
+    if (!banner_until_ || book_.hits().empty() || view_ == View::Alerts || view_ == View::Welcome) return;
     const AlertBook::Hit& h = book_.hits().front();
     const bool there = (view_ == View::Explore || view_ == View::Scan) && std::fabs(h.party.freq - set_.freq) < 1500;
     c.round_rect(5, 21, 310, 43, 9, kAmber);

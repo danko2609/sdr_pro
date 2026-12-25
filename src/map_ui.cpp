@@ -129,6 +129,7 @@ void Ui::map_tick(long now) {
 // ---------------------------------------------------------------- the part that is shown
 
 void Ui::open_map() {
+    where_for_guide_ = false;
     map_page_ = MapPage::Live;
     map_pick_.clear();
     map_km_ = 0;
@@ -444,6 +445,7 @@ void Ui::key_town(const KeyPress& k) {
     const int n = static_cast<int>(towns_.size());
     if (k.key == Key::Esc || (k.key == Key::Backspace && text_.empty())) {
         entry_ = Entry::None;
+        if (where_for_guide_ && !has_home() && where_km_ > 500) guide_back();  // nothing chosen yet
         return;
     }
     if ((k.key == Key::Up || k.key == Key::Down) && !k.ch) return void(town_row_ = std::clamp(town_row_ + (k.key == Key::Down ? 1 : -1), 0, std::max(0, n - 1)));
@@ -484,7 +486,7 @@ void Ui::draw_town(Canvas& c) {
     if (millis() / 400 % 2) c.rect(x + 2, 44, 2, 17, kText);
     Place p;
     if (typed_place(text_, p)) c.text(font_body, 32, 68, place_text(p), kText);
-    else if (towns_.empty()) c.text(font_small, 32, 68, text_.empty() ? "First letters are enough. Add the town if you like:" : "Nothing begins with that", kDim), c.text(font_small, 32, 82, text_.empty() ? streets_.ready() ? "\"titova zen\", or a position: 44.203, 17.907" : "44.203, 17.907" : "", kDim);
+    else if (towns_.empty()) c.text(font_small, 32, 68, text_.empty() ? "First letters are enough. Add the town if you like:" : "Nothing begins with that", kDim), c.text(font_small, 32, 82, text_.empty() ? streets_.ready() ? "\"tita zen\", or a position: 44.203, 17.907" : "44.203, 17.907" : "", kDim);
     else
         for (size_t i = 0; i < towns_.size(); ++i) {
             const int y = 66 + static_cast<int>(i) * 16;
@@ -511,7 +513,10 @@ void Ui::key_where(const KeyPress& k) {
         case Key::Up: where_ = v.at(160, 86 - step); return;
         case Key::Down: where_ = v.at(160, 86 + step); return;
         case Key::Esc:
-        case Key::Backspace: map_page_ = (where_for_turn_ || where_for_level_) && !bearings_.on(set_.freq).empty() ? MapPage::Source : MapPage::Live; return;
+        case Key::Backspace:
+            if (where_for_guide_) return guide_back();
+            map_page_ = (where_for_turn_ || where_for_level_) && !bearings_.on(set_.freq).empty() ? MapPage::Source : MapPage::Live;
+            return;
         case Key::Enter:
             if (where_for_level_) {
                 level_since_ = millis(), level_seen_.clear();
@@ -526,6 +531,7 @@ void Ui::key_where(const KeyPress& k) {
                 settings_at_ = millis() + 500;
                 map_page_ = MapPage::Live, map_km_ = 0;
                 const std::string on = street_text(where_, 80);
+                if (where_for_guide_) return guide_back();
                 toast(!on.empty() ? "Your place: " + on : set_.home_name.empty() ? "Your place is set" : "Your place: near " + set_.home_name, 2000);
             }
             return;

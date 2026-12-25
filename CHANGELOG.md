@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.0.0
+
+- A welcome guide the first time the app opens. It shows the main keys, the Tab key that lists all the
+  others, the screens for each kind of signal with DMR and TETRA among them, and Learn, and helps you
+  set your place by street or town. Esc skips it. To see it again, open Options and pick the last row.
+- A scanner screen: Tab, then S. It goes round your bookmarks, stops where someone talks and lists who it
+  stopped for. Enter stays on a channel, Right goes on, S leaves the channel out.
+- The scanner understands DMR and TETRA now. It passes over repeaters that only send filler, data or
+  encrypted calls. T chooses between every call, only the groups and radios on your list, and none. G leaves out
+  the talkgroup you are hearing.
+- On TETRA the scanner follows a call from the network's main channel to the frequency it is on.
+- Quiet bookmarks close to each other are checked together, so a round takes less time. A signal that goes on for three
+  minutes without a pause no longer holds the scan.
+- Alerts: Tab, then A. Put a talkgroup, a radio number or a callsign on your list, by typing it or picking it
+  from those heard lately. When it comes on the air you hear two notes and see who it is, and Enter takes
+  you there. The receiver hears one channel at a time, so let the scanner run to cover several.
+
 ## 0.9.0
 
 - TETRA. The app recognises TETRA base stations by itself and opens a screen for them: which network it

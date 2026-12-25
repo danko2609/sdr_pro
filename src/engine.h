@@ -316,6 +316,7 @@ private:
     bool dmr_pause_{false};     // a known DMR channel between calls: nothing to record
     bool blank_b_{false};
     ClipLog* clips_{nullptr};          // set with the lock
+    bool clip_digital_{false};  // a digital decoder had the signal at the last block
     std::vector<int16_t> play_pcm_;    // these three with the lock
     long play_id_{0};
     int play_serial_{0};

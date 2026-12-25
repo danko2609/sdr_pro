@@ -38,6 +38,7 @@ Store::Store(std::string dir) : dir_(std::move(dir)) { mkdir(dir_.c_str(), 0700)
 void Store::load() {
     std::string line;
     std::ifstream s(dir_ + "/settings.ini");
+    settings.guided = s.is_open();  // whoever used the app before the welcome existed knows it already
     while (std::getline(s, line)) {
         const size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
@@ -69,6 +70,7 @@ void Store::load() {
         else if (k == "watch_mode") mode_from_name(v, settings.watch_mode);
         else if (k == "chime") settings.chime = i != 0;
         else if (k == "auto_ppm") settings.auto_ppm = i != 0;
+        else if (k == "guided") settings.guided = i != 0;
         else if (k == "gsm") settings.gsm = d >= 935e6 && d <= 948e6 ? d : 0;
     }
     std::ifstream b(dir_ + "/bookmarks.tsv");
@@ -152,7 +154,7 @@ bool Store::save_settings() const {
                   mode_name(settings.mode), settings.width, settings.step, settings.volume, settings.squelch, settings.palette, settings.zoom, settings.ppm, settings.peaks,
                   settings.watch, mode_name(settings.watch_mode), settings.level, settings.skip_dmr, settings.clean);
     char more[100];
-    std::snprintf(more, sizeof more, "chime=%d\nauto_ppm=%d\ngsm=%.0f\nwaterfall=%d\nlog_all=%d\n", settings.chime, settings.auto_ppm, settings.gsm, settings.waterfall, settings.log_all);
+    std::snprintf(more, sizeof more, "chime=%d\nauto_ppm=%d\ngsm=%.0f\nwaterfall=%d\nlog_all=%d\nguided=%d\n", settings.chime, settings.auto_ppm, settings.gsm, settings.waterfall, settings.log_all, settings.guided);
     std::string out = std::string(b) + more;
     if (settings.home_lat != 0 || settings.home_lon != 0) {
         std::snprintf(more, sizeof more, "home_lat=%.5f\nhome_lon=%.5f\n", settings.home_lat, settings.home_lon);

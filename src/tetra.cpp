@@ -295,7 +295,7 @@ void TetraDecoder::slot(Slot& s) {
     if (ts >= 0 && marker >= 0) {
         Lane& l = ts_[ts].lane;
         if (l.use != Use::Voice || clock_ - ts_[ts].at > 8) {
-            if (l.use == Use::Voice) l = {};
+            if (l.use == Use::Voice) pause(ts);
             l.use = marker == 0 ? Use::Free : Use::Control;
             l.marker = marker;
         }
@@ -384,10 +384,16 @@ std::string TetraDecoder::time_text() const {
 void TetraDecoder::leave(int i) {
     Timeslot& t = ts_[i];
     if (t.lane.use != Use::Voice || clock_ - t.at < 4 * 9) return;
-    t.lane = {};
+    pause(i);
     t.held.clear();
     t.seen = t.odd = 0;
     if (heard_ == i) heard_ = -1;
+}
+
+void TetraDecoder::pause(int i) {
+    ts_[i].kept = ts_[i].lane;
+    ts_[i].kept_at = clock_;
+    ts_[i].lane = {};
 }
 
 // A slot that belongs to a call: speech, or signalling that took its place for a moment.
@@ -407,6 +413,7 @@ void TetraDecoder::traffic(Slot& s, int ts, int marker) {
         l = {};
         // What an announcement on this very channel said about the call.
         if (was.marker == marker && was.use == Use::Data) l = was;
+        else if (t.kept.marker == marker && clock_ - t.kept_at < 70 * 15) l = t.kept;
         l.use = Use::Voice;
         l.marker = marker;
         t.held.clear();
@@ -702,6 +709,8 @@ void TetraDecoder::circuit(Bits& r, uint32_t to, int ts, double where, int where
             c->over = true, c->at = now_s();
         }
         if (on && on->call == id) on->from = 0;
+        for (Timeslot& t : ts_)
+            if (t.kept.call == id) t.kept.marker = 0;  // it will not go on
         return;
     }
     Call& c = *call_for(id, true);
@@ -711,6 +720,11 @@ void TetraDecoder::circuit(Bits& r, uint32_t to, int ts, double where, int where
     if (here) c.freq = freq, c.slot = ts + 1;
     uint32_t from = 0;
     bool sealed = false, told = false;
+    // In a private call either side talks in turn, and the other one is who hears it.
+    const auto talks = [&](uint32_t radio) {
+        if (c.to == radio) c.to = c.from != radio ? c.from : 0;
+        c.from = radio;
+    };
     auto service = [&] {
         const uint32_t mode = r.get(3);
         told = mode == 0;
@@ -738,7 +752,7 @@ void TetraDecoder::circuit(Bits& r, uint32_t to, int ts, double where, int where
             if (groups_.size() > 400) groups_.erase(groups_.begin());
         }
         c.to = to;
-        if (from) c.from = from;
+        if (from) talks(from);
     } else if (type == 2) {
         r.get(4);
         r.get(1);
@@ -759,7 +773,7 @@ void TetraDecoder::circuit(Bits& r, uint32_t to, int ts, double where, int where
                 if (const uint32_t k = r.get(2); k == 1 || k == 2) from = r.get(24);
         }
         if (r.short_of) return;
-        if (from) c.from = from;
+        if (from) talks(from);
         if (!c.to && to && marked_group(to)) c.to = to;
     } else if (type == 9) {
         if (on) on->from = 0;
@@ -953,7 +967,13 @@ TetraDecoder::Live TetraDecoder::live() const {
     l.quality = quality_;
     l.cipher = services_ < 0 ? -1 : services_ >> 1 & 1;
     l.clock = time_text();
-    for (int i = 0; i < 4; ++i) l.lane[i] = ts_[i].lane;
+    for (int i = 0; i < 4; ++i) {
+        Lane& a = l.lane[i] = ts_[i].lane;
+        const Lane& k = ts_[i].kept;
+        if (a.use == Use::Voice || clock_ - ts_[i].kept_at > 70 * 3) continue;
+        // The screen shows a call a moment longer than it lasts.
+        a.to = k.to, a.group = k.group, a.encrypted = k.encrypted, a.end_to_end = k.end_to_end, a.emergency = k.emergency;
+    }
     l.calls = calls_;
     std::sort(l.calls.begin(), l.calls.end(), [](const Call& a, const Call& b) { return a.at > b.at; });
     if (l.calls.size() > 6) l.calls.resize(6);

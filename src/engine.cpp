@@ -262,6 +262,8 @@ void Engine::keep_clips(const Tuning& t, double hear, bool together, bool speech
     }
     if (!log) return;
     ClipLog::Channel c;
+    const bool digital = decoders_.digital_active(), found = digital && !clip_digital_;
+    clip_digital_ = digital;
     if (watch_side_ ? !t.log_watch : !t.log) {
         log->end(0);
     } else {
@@ -271,7 +273,7 @@ void Engine::keep_clips(const Tuning& t, double hear, bool together, bool speech
         c.signal = speech ? decoders_.voice_playing() : signal_;
         // On a digital channel the ear gets the decoded speech and silence in the pauses, so a clip of the
         // buzz the signal makes before the decoder has it would hold nothing anybody wants to hear.
-        c.skip = ((decoders_.digital_active() || dmr_pause_) && !speech) || t.meteor;
+        c.skip = ((decoders_.digital_active() || dmr_pause_) && !speech) || t.meteor || found;
         c.snr = snap_.snr;
         c.tone = demod_.ctcss();
         c.dcs = decoders_.dcs();

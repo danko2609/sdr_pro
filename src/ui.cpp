@@ -28,9 +28,9 @@ const Band kEverything = {"Whole range", "Everything", Source::kMin, Source::kMa
 const char* kSortNames[] = {"strongest first", "by frequency", "new first", "busiest first"};
 const char* kSquelchNames[] = {"Off", "1", "2", "3", "4", "5"};
 const char* kWidthNames[] = {"Narrow", "Normal", "Wide"};
-constexpr int kOptions = 15;
+constexpr int kOptions = 16;
 // Rows of Options that do something when Enter is pressed, rather than hold a value.
-bool action_row(int row) { return row == 11 || row == 12; }
+bool action_row(int row) { return row == 11 || row == 12 || row == 15; }
 
 }  // namespace
 
@@ -51,6 +51,7 @@ Ui::Ui(Engine& e, Store& s, ClipLog& l) : eng_(e), store_(s), log_(l), set_(s.se
     }
     for (int i = 0; i < static_cast<int>(bands().size()); ++i)
         if (&bands()[i] == &band_at(set_.freq)) band_row_ = i + 1;
+    if (!set_.guided) view_ = View::Welcome, guide_at_ = millis();
     apply();
     // The first thing the receiver does, before there is any sound to interrupt.
     if (set_.auto_ppm) eng_.calibrate(set_.gsm);
@@ -84,7 +85,7 @@ void Ui::apply() {
     t.width = set_.width;
     const float v = static_cast<float>(set_.volume) / 10;
     t.gain = v * v * 1.4f;
-    t.mute = mute_;
+    t.mute = mute_ || view_ == View::Welcome || where_for_guide_;  // reading in peace
     // Going round the found channels, empty ones would be a string of chopped-up hiss. And with two
     // frequencies the receiver has to know when one falls silent, to look at the other.
     t.squelch = monitor_ || scanner_ || dual() ? std::max(set_.squelch, 2) : set_.squelch;
@@ -131,9 +132,15 @@ void Ui::go(View v) {
     if (view_ == View::Sky && v != View::Sky) sky_leave();
     const bool hunt = view_ == View::Hunt || v == View::Hunt || view_ == View::Learn;
     if (view_ == View::Learn && v != View::Learn && snap_.playing < 0) eng_.stop_playing();
+    const bool guide = (view_ == View::Welcome) != (v == View::Welcome) || where_for_guide_;
+    if (guide && v != View::Welcome) {  // finished, skipped or left through Tab: once is enough
+        where_for_guide_ = false;
+        set_.guided = true;
+        settings_at_ = millis() + 500;
+    }
     view_ = v;
     dirty_ = true;
-    if (hunt) apply();
+    if (hunt || guide) apply();
 }
 
 void Ui::tune(double f, bool follow_band) {
@@ -434,6 +441,7 @@ bool Ui::update() {
     check_tuning(now);
     if (view_ == View::Sky) sky_tick(now);
     if (view_ == View::Learn) learn_tick(now);
+    if (view_ == View::Welcome && now > animate_at_ + 40) dirty_ = true;
     if (scanner_) scanner_step(now);
     note_activity(now);
     double f;
@@ -543,6 +551,7 @@ void Ui::key(const KeyPress& k) {
         busy_card_ = false;
         stop_identify();
         sheet_ = true;
+        if (view_ == View::Welcome) guide_tab_ = true;
         sheet_at_ = section();
         return;
     }
@@ -553,6 +562,7 @@ void Ui::key(const KeyPress& k) {
     }
     if (view_ == View::Learn) return key_learn(k);
     if (view_ == View::Map) return key_map(k);
+    if (view_ == View::Welcome) return key_welcome(k);
     if (view_ == View::Explore) {
         if (key_pair_card(k)) return;
         if (dual() && k.key == Key::Esc) return esc_home_ = false, dual_off();
@@ -607,7 +617,8 @@ void Ui::key(const KeyPress& k) {
             else open_learn();
             break;
         case View::Learn:
-        case View::Map: break;  // have had it already
+        case View::Map:
+        case View::Welcome: break;  // have had it already
     }
 }
 
@@ -955,6 +966,7 @@ void Ui::option(int row, int dir) {
         case 8: set_.skip_dmr = !set_.skip_dmr; break;
         case 9: set_.ppm = std::clamp(set_.ppm + static_cast<float>(dir), -200.f, 200.f); break;
         case 10: set_.auto_ppm = !set_.auto_ppm; break;
+        case 15: return open_welcome();
         case 11:
             if (!snap_.connected) return toast("No receiver");
             if (snap_.calibrating) return toast("Already measuring");
@@ -1131,10 +1143,11 @@ void Ui::draw(Canvas& c) {
         case View::Help: draw_help(c); break;
         case View::Learn: draw_learn(c); break;
         case View::Map: draw_map(c); break;
+        case View::Welcome: draw_welcome(c); break;
         case View::Hunt: draw_hunt(c); break;
         case View::Sky: draw_sky(c); break;
     }
-    if (view_ != View::Explore && view_ != View::Log && view_ != View::Learn && view_ != View::Map) log_mark(c, Canvas::W - 6);
+    if (view_ != View::Explore && view_ != View::Log && view_ != View::Learn && view_ != View::Map && view_ != View::Welcome) log_mark(c, Canvas::W - 6);
     if (snap_.calibrating && snap_.connected && (view_ == View::Explore || view_ == View::Hunt)) {
         c.round_rect(60, 52, 200, 32, 5, kPanel);
         c.text_centre(font_body, 160, 53, "Checking the tuning", kText);
@@ -1472,7 +1485,7 @@ void Ui::draw_saved(Canvas& c) {
 }
 
 void Ui::draw_options(Canvas& c) {
-    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "Digital while watching", "Frequency correction", "Correct by itself", "Correct from a phone mast", "Correct from this station", "Voice cleaner", "Transmission log"};
+    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "Digital while watching", "Frequency correction", "Correct by itself", "Correct from a phone mast", "Correct from this station", "Voice cleaner", "Transmission log", "Welcome guide"};
     static const char* notes[kOptions] = {
         "WFM for radio stations, NFM for two-way radio, AM for aircraft, USB, LSB and CW for amateurs.",
         "Narrow cuts neighbours and noise, wide sounds fuller.",
@@ -1489,6 +1502,7 @@ void Ui::draw_options(Canvas& c) {
         "Measures the error on a strong FM radio station and corrects it.",
         "Takes hiss, clicks and steady whistles out of NFM, AM and SSB. C changes it while listening.",
         "Off until you turn it on. Keeps what is said and sent, on this frequency or on every one you listen to. Tab X switches it too.",
+        "The short tour from the first start: keys, screens, Learn and your place.",
     };
     title(c, "Options", snap_.connected ? snap_.device + (snap_.lost ? ", " + std::to_string(snap_.lost) + " gaps" : "") : "no receiver");
     constexpr int rows = 6, row_h = 17;

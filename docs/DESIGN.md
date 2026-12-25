@@ -55,6 +55,8 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
 - Finding a source fits one wave through eight strengths taken while turning, and crosses such directions on a grid.
   It says how large the likely area is and refuses to answer when the strengths show no clear side.
 - The arrows sit on F, X, Z and C, so letters printed there are reached through Tab, never alone.
+- `welcome` is the guide of the first start. Whether it was seen is kept with the settings; a settings file from before
+  the guide existed counts as seen. It borrows the map's screens to set the place, and the radio is silent meanwhile.
 - `listen` decides which face suits what is heard and remembers who talked when; `faces` draws them, `logs` draws the
   log. A face follows what is really received, so DMR and TETRA bring up their own wherever they turn up.
 - One tuner does one thing: it never sweeps while something is playing.
@@ -90,7 +92,14 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
 - Busy hours keep, for each channel, looks and busy looks in 24 hourly bins (`activity.csv`). A look is a finished
   sweep, one stop of the watch or the scan, or a minute of listening.
 - The bookmark scan stops on speech and stays 2.6 s after it. The priority channel gets every fourth hop and the
-  first hop after a transmission, never a hop away from one.
+  first hop after a transmission, never a hop away from one. Bookmarks inside the 2 MHz being received are passed over
+  without a visit when the spectrum shows nothing there.
+- `wanted` holds the list of groups, radios and callsigns, and with it three things that have no screen or radio in them:
+  `CallFilter` judges whether a digital call is wanted, or can't tell yet, `ScanStay` decides how long the scan sits on
+  a channel, and `AlertBook` tells once per conversation. An entry for a radio counts for more than one for its group.
+  The decoders get the same filter while the scan runs, so of two calls at once the wanted one is played.
+- A TETRA main channel announces calls on other frequencies. The scan goes to a wanted one, and alerts tell of it.
+- `scan_ui` draws the scanner, the list and the alert that comes up over other screens.
 - `meteor` feeds the 240 kS/s channel to dbdexter's meteor_demod and meteor_decode (src/meteor, MIT) on a thread
   of their own: offset QPSK at 72k (or 80k interleaved), differential decoding, Viterbi, Reed-Solomon and the
   satellite's JPEG-like coding. A frame counts only when the next frame number follows it, so a stray frame
