@@ -322,6 +322,17 @@ std::string Ui::now_here(Now n) const {
             default: return "";
         }
     }
+    if (face() == Face::Fdma && snap_.fdma.here) {
+        const FdmaDecoder::Live& l = snap_.fdma;
+        switch (n) {
+            case Now::Colour: return l.code < 0 ? "" : at + (l.nxdn ? "RAN " : "colour code ") + std::to_string(l.code);
+            case Now::Main: return at + (l.control ? "this is a control channel" : "a channel for talking");
+            case Now::Group: return l.talking && l.to ? at + "a call to " + (l.group ? "group " : "radio ") + name_of(l.to) : "";
+            case Now::Id: return l.talking && l.from ? at + "radio " + name_of(l.from) + " is talking" : "";
+            case Now::Speech: return l.talking ? at + (l.encrypted ? "encrypted, so it stays silent" : "open speech, being decoded") : "";
+            default: return "";
+        }
+    }
     if (!dmr) return "";
     switch (n) {
         case Now::Slots: {
