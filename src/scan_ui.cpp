@@ -4,6 +4,8 @@
 #include <ctime>
 
 #include "bandplan.h"
+#include "dmr.h"
+#include "tetra.h"
 #include "radio_ids.h"
 #include "ui.h"
 #include "ui_kit.h"
@@ -13,12 +15,6 @@ namespace {
 using Stops = CallFilter::Stops;
 
 const char* stops_text(Stops s) { return s == Stops::All ? "every call" : s == Stops::List ? "only my list" : "left out"; }
-
-void bell(Canvas& c, float x, float y, Rgb col) {  // about 11 pixels square, from its top left corner
-    c.disc(x + 5.5f, y + 4, 3.4f, col);
-    c.fill({{x + 2.1f, y + 4}, {x + 8.9f, y + 4}, {x + 10.5f, y + 8.6f}, {x + 0.5f, y + 8.6f}}, col);
-    c.disc(x + 5.5f, y + 10, 1.4f, col);
-}
 
 std::string party_name(const Party& p) {
     if (!p.sign.empty()) return p.sign;
@@ -75,17 +71,70 @@ std::vector<Party> Ui::parties() const {
     return v;
 }
 
-void Ui::alert_see(long now, const Party& p, const std::string& text) {
-    heard_.see(now, p);
-    if (!book_.see(now, p, text, store_.wanted)) return;
+void Ui::ring_alert(long now) {
     banner_until_ = now + 8000;
     dirty_ = true;
     if (set_.chime) eng_.chime();
 }
 
+void Ui::alert_see(long now, const Party& p, const std::string& text) {
+    heard_.see(now, p);
+    if (book_.see(now, p, text, store_.wanted)) ring_alert(now);
+}
+
+std::vector<size_t> Ui::belled() const {
+    std::vector<size_t> v;
+    for (size_t i = 0; i < store_.bookmarks.size(); ++i)
+        if (store_.bookmarks[i].bell) v.push_back(i);
+    return v;
+}
+
+// Bookmarks with an alert: the one that is tuned in, and those that can be seen in the 2 MHz around it.
+void Ui::alert_channels(long now) {
+    if (bell_freq_ != set_.freq) bell_freq_ = set_.freq, bell_since_ = now;
+    if (snap_.tuned != set_.freq) return;
+    for (const size_t i : belled()) {
+        const Bookmark& b = store_.bookmarks[i];
+        const bool here = std::fabs(b.freq - set_.freq) < 1500;
+        bool on = false;
+        std::string text = "On the air now";
+        TetraKnown t;
+        DmrKnown d;
+        if (here) {
+            // A digital channel sends all day; what counts there is that somebody talks.
+            if (snap_.tetra.here || snap_.live.here) {
+                const std::vector<Party> who = parties();
+                on = !who.empty();
+                if (on) text = call_text(who[0]);
+            } else if (snap_.fdma.here) {
+                on = snap_.fdma.talking;
+            } else {
+                on = snap_.snr > 8 && snap_.open && snap_.tag != Tag::Carrier && !snap_.tetra_known && !snap_.dmr_known;
+            }
+        } else if (!tetra_memory::find(b.freq, t) && !dmr_memory::find(b.freq, d)) {
+            const double reach = std::max(3e3, 0.4 * std::min(band_at(b.freq).channel, 200e3));
+            on = std::any_of(snap_.signals.begin(), snap_.signals.end(), [&](const Detection& s) { return s.snr > 10 && std::fabs(s.freq - b.freq) < reach; });
+            text = "On the air now, seen from " + mhz(set_.freq);
+        }
+        // Three looks in a row, so that a click or a passing spike does not ring.
+        auto& [looks, last] = bell_seen_[std::lround(b.freq / 1000)];
+        if (!on) {
+            looks = 0;
+            continue;
+        }
+        looks = now - last > 1000 ? 1 : looks + 1;
+        last = now;
+        if (looks < 3) continue;
+        // What was there already when the person tuned to it is no news to them.
+        const bool quietly = here && !scanner_ && !follow_main_ && now - bell_since_ < 4000;
+        if (book_.see_channel(now, b.freq, b.name, text, quietly)) ring_alert(now);
+    }
+}
+
 void Ui::alert_tick(long now, bool fresh) {
     if (banner_until_ && now > banner_until_) banner_until_ = 0, dirty_ = true;
-    if (!fresh || !snap_.connected || view_ == View::Discover) return;
+    if (!fresh || !snap_.connected || view_ == View::Discover || deep_.running()) return;
+    alert_channels(now);
     for (const Party& p : parties()) alert_see(now, p, call_text(p));
     // A TETRA main channel also tells of calls on the network's other frequencies.
     if (!snap_.tetra.here) return;
@@ -108,10 +157,7 @@ void Ui::alert_message(const Message& m) {
     else p.sign = m.from;
     if (p.net == Net::Any && m.kind != "APRS" && m.kind != "Aircraft" && m.kind != "Ship" && m.kind != "Morse" && m.kind != "Balloon") {
         // Sensors, meters and pagers are no company for the list of people heard, but may be asked for.
-        if (book_.see(millis(), p, m.kind + ": " + m.text, store_.wanted)) {
-            banner_until_ = millis() + 8000;
-            if (set_.chime) eng_.chime();
-        }
+        if (book_.see(millis(), p, m.kind + ": " + m.text, store_.wanted)) ring_alert(millis());
         return;
     }
     alert_see(millis(), p, m.kind + ": " + m.text);
@@ -131,6 +177,12 @@ void Ui::go_to_alert(const AlertBook::Hit& h) {
     tune(f, false);
 }
 
+// Enter goes to it, except where Enter picks something: the card must not take that key away.
+bool Ui::banner_enter() const {
+    const bool there = (view_ == View::Explore || view_ == View::Scan) && std::fabs(book_.hits().front().party.freq - set_.freq) < 1500;
+    return !there && !identifying_ && entry_ == Entry::None && view_ != View::Saved && view_ != View::Lists && view_ != View::Deep;
+}
+
 bool Ui::key_banner(const KeyPress& k) {
     if (!banner_until_ || k.repeat || view_ == View::Alerts || view_ == View::Welcome || book_.hits().empty()) return false;
     if (k.key == Key::Esc) {
@@ -139,8 +191,7 @@ bool Ui::key_banner(const KeyPress& k) {
         return true;
     }
     const AlertBook::Hit& h = book_.hits().front();
-    const bool there = (view_ == View::Explore || view_ == View::Scan) && std::fabs(h.party.freq - set_.freq) < 1500;
-    if (k.key != Key::Enter || there || identifying_) return false;
+    if (k.key != Key::Enter || !banner_enter()) return false;
     go_to_alert(h);
     return true;
 }
@@ -148,7 +199,6 @@ bool Ui::key_banner(const KeyPress& k) {
 void Ui::draw_banner(Canvas& c) {
     if (!banner_until_ || book_.hits().empty() || view_ == View::Alerts || view_ == View::Welcome) return;
     const AlertBook::Hit& h = book_.hits().front();
-    const bool there = (view_ == View::Explore || view_ == View::Scan) && std::fabs(h.party.freq - set_.freq) < 1500;
     c.round_rect(5, 21, 310, 43, 9, kAmber);
     c.round_rect(6, 22, 308, 41, 8, kPanel);
     c.disc(27, 42, 14, kAmber);
@@ -156,7 +206,7 @@ void Ui::draw_banner(Canvas& c) {
     const std::string f = h.party.freq > 0 ? mhz(h.party.freq) : "";
     c.text_right(font_mono, 306, 26, f, kAmber);
     c.text(font_title, 48, 23, Canvas::fit(font_title, h.who, 250 - Canvas::width(font_mono, f)), kText);
-    const std::string keys = there ? "Esc Close" : I_ENTER " Go there";
+    const std::string keys = banner_enter() ? I_ENTER " Go there" : "Esc Close";
     c.text_right(font_small, 306, 44, keys, kDim);
     c.text(font_small, 48, 44, Canvas::fit(font_small, h.text, 250 - Canvas::width(font_small, keys)), kText);
 }
@@ -166,12 +216,12 @@ void Ui::draw_banner(Canvas& c) {
 CallFilter Ui::scan_filter() const { return {store_.scan_list.stops, store_.wanted}; }
 
 bool Ui::scanner_start() {
-    int n = 0;
-    for (const Bookmark& b : store_.bookmarks) n += !store_.skipped(b.freq);
-    if (!n) {
-        toast(store_.bookmarks.empty() ? "Save some bookmarks first, with K" : "Every bookmark is left out. S puts one back.", 2400);
+    if (!store_.exists(store_.scan_list.what)) store_.scan_list.what = {};
+    if (store_.channels(store_.scan_list.what).empty()) {
+        toast(store_.bookmarks.empty() ? "Save some bookmarks first, with K" : store_.scan_list.what.kind != ScanChoice::Kind::All ? "Nothing to scan in " + store_.scan_list.what.name + ". Tab, S picks." : "Every bookmark is left out. S puts one back.", 2600);
         return false;
     }
+    follow_main_ = 0;
     if (dual()) dual_off();
     if (raw_) raw_ = false;
     monitor_ = false;
@@ -224,11 +274,21 @@ bool Ui::plainly_quiet(double freq, Mode m) const {
 
 // A TETRA network says on its main channel where each call is. One that is wanted is followed there.
 bool Ui::scan_follow(long now) {
-    if (!snap_.tetra.here || snap_.tuned != set_.freq || stay_.talking()) return false;
-    const CallFilter f = scan_filter();
+    if (stay_.talking()) return false;
+    const TetraDecoder::Call* call = call_elsewhere(scan_filter(), now);
+    if (!call) return false;
+    const double main = set_.freq;
+    scan_go(std::round(call->freq), Mode::NFM, now, true);
+    scan_followed_ = main;
+    return true;
+}
+
+// The first call announced here that goes on elsewhere, can be heard and is wanted.
+const TetraDecoder::Call* Ui::call_elsewhere(const CallFilter& f, long now) {
+    if (!snap_.tetra.here || snap_.tuned != set_.freq) return nullptr;
     scan_tried_.erase(std::remove_if(scan_tried_.begin(), scan_tried_.end(), [&](const auto& t) { return now - t.second > 20000; }), scan_tried_.end());
     for (const TetraDecoder::Call& call : snap_.tetra.calls) {
-        if (call.over || call.encrypted || call.freq < Source::kMin || call.freq > Source::kMax || std::fabs(call.freq - set_.freq) < 9e3 || std::time(nullptr) - call.at > 3) continue;
+        if (call.over || call.encrypted || call.freq < Source::kMin || call.freq > Source::kMax || std::fabs(call.freq - set_.freq) < 9e3 || std::time(nullptr) - call.at > 3 || call.at <= follow_since_) continue;
         const uint64_t key = static_cast<uint64_t>(std::lround(call.freq / 1000)) << 20 | static_cast<uint64_t>(call.id);
         if (std::fabs(call.freq - scan_left_) < 9e3 && now - scan_left_at_ < 6000) continue;  // the scan has just been there
         if (std::any_of(scan_tried_.begin(), scan_tried_.end(), [&](const auto& t) { return t.first == key; })) continue;
@@ -236,26 +296,71 @@ bool Ui::scan_follow(long now) {
         p.net = Net::Tetra, p.from = call.from, p.to = call.to, p.group = call.group;
         if (f.judge(p) != CallFilter::Verdict::Yes) continue;
         scan_tried_.push_back({key, now});
-        const double main = set_.freq;
-        scan_go(std::round(call.freq), Mode::NFM, now, true);
-        scan_followed_ = main;
-        return true;
+        return &call;
     }
-    return false;
+    return nullptr;
 }
 
-// Round the bookmarks, stopping wherever someone talks. The priority channel gets a look every
-// few hops and first thing after each transmission ends, but never while something is heard:
-// leaving a voice mid-sentence would be a cutout.
-void Ui::scanner_step(long now) {
-    if (view_ == View::Discover || view_ == View::Hunt || view_ == View::Sky || dual()) return scanner_stop();
-    std::vector<size_t> list;
-    for (size_t i = 0; i < store_.bookmarks.size(); ++i)
-        if (!store_.skipped(store_.bookmarks[i].freq)) list.push_back(i);
-    if (list.empty()) {
-        scanner_stop();
-        return toast("No bookmarks left to scan", 2000);
+// ---------------------------------------------------------------- following calls while listening
+
+// Only while the person simply listens: not over a clip, a recording, the raw sound or anything else
+// that needs the receiver to stay where it is.
+bool Ui::may_follow() const {
+    return !scanner_ && !monitor_ && !dual() && !raw_ && !identifying_ && !detail_ && !clip_playing_ && !snap_.seeking && !snap_.calibrating && rec_path_.empty() && !deep_.running() && !where_for_guide_ &&
+           view_ != View::Discover && view_ != View::Hunt && view_ != View::Sky && view_ != View::Welcome && view_ != View::Data && !(view_ == View::Learn && page_ >= Page::Hear);
+}
+
+void Ui::follow_tick(long now, bool fresh) {
+    if (follow_main_ > 0) {
+        if (scanner_ || dual() || view_ == View::Hunt) return void(follow_main_ = 0);  // it goes on from here
+        if (view_ == View::Discover || view_ == View::Sky) return follow_back(false);
+        if (!may_follow() || !fresh) return;
+        ScanStay::Look look = scan_look();
+        look.fresh = snap_.tuned == set_.freq;
+        look.talking = look.fresh ? parties() : std::vector<Party>{};
+        const bool leave = follow_stay_.step(now, look, {CallFilter::Stops::All, store_.wanted});
+        if (follow_stay_.talking() && follow_stay_.call().to) follow_who_ = group_of(follow_stay_.call());
+        if (leave) follow_back(!follow_stay_.busy());
+        return;
     }
+    if (!set_.follow || !fresh || !may_follow() || !snap_.tetra.here || !snap_.tetra.is_main) return;
+    // Somebody who can be heard right here is not left.
+    for (const Party& p : parties())
+        if (!p.encrypted) return;
+    const TetraDecoder::Call* call = call_elsewhere({CallFilter::Stops::All, store_.wanted}, now);
+    if (!call) return;
+    follow_main_ = follow_from_ = set_.freq;
+    Party p;
+    p.net = Net::Tetra, p.to = call->to, p.group = call->group;
+    follow_who_ = group_of(p);
+    set_.freq = std::round(call->freq);
+    set_.mode = Mode::NFM;
+    follow_stay_.arrive(now, true);
+    apply();
+    toast("Following " + (follow_who_.empty() ? std::string("a call") : follow_who_) + " to " + mhz(set_.freq), 2200);
+}
+
+// To the main channel again. leave_call: don't go to the same call straight away.
+void Ui::follow_back(bool leave_call) {
+    if (follow_main_ <= 0) return;
+    scan_left_ = set_.freq, scan_left_at_ = leave_call ? millis() : 0;
+    if (!leave_call && !scan_tried_.empty()) scan_tried_.pop_back();  // it was good to hear, so when it goes on, go again
+    follow_since_ = static_cast<long>(std::time(nullptr));
+    follow_from_ = set_.freq;
+    set_.freq = follow_main_;
+    follow_main_ = 0;
+    apply();
+}
+
+void Ui::follow_toggle() {
+    set_.follow = !set_.follow;
+    if (!set_.follow) follow_back(true);
+    settings_at_ = millis() + 1500;
+    toast(set_.follow ? "Auto-follow on: TETRA calls are followed to their channel" : "Auto-follow off: it stays on the main channel", 2600);
+}
+
+// What is on the channel right now, as far as deciding whether to stay needs to know it.
+ScanStay::Look Ui::scan_look() const {
     ScanStay::Look look;
     look.fresh = visit_freq_ > 0 && std::fabs(visit_freq_ - set_.freq) < 1 && snap_.tuned == set_.freq;
     look.signal = snap_.open && snap_.snr > 8;
@@ -266,6 +371,20 @@ void Ui::scanner_step(long now) {
     if (snap_.tetra.here || (snap_.tetra_known && look.signal)) look.net = Net::Tetra;
     else if (snap_.live.here || (snap_.dmr_known && look.signal)) look.net = Net::Dmr;
     if (look.fresh) look.talking = parties();
+    return look;
+}
+
+// Round the bookmarks, stopping wherever someone talks. The priority channel gets a look every
+// few hops and first thing after each transmission ends, but never while something is heard:
+// leaving a voice mid-sentence would be a cutout.
+void Ui::scanner_step(long now) {
+    if (view_ == View::Discover || view_ == View::Hunt || view_ == View::Sky || deep_.running() || dual()) return scanner_stop();
+    const std::vector<size_t> list = store_.channels(store_.scan_list.what);
+    if (list.empty()) {
+        scanner_stop();
+        return toast("No bookmarks left to scan", 2000);
+    }
+    const ScanStay::Look look = scan_look();
     const CallFilter filter = scan_filter();
     const bool was = stay_.talking(), leave = stay_.step(now, look, filter);
     visit_busy_ = stay_.busy();
@@ -296,7 +415,8 @@ void Ui::scanner_step(long now) {
 
     scan_followed_ = 0;
     const double prio = store_.scan_list.priority;
-    const int prio_at = prio > 0 ? store_.find_bookmark(prio, 1) : -1;
+    int prio_at = prio > 0 ? store_.find_bookmark(prio, 1) : -1;
+    if (std::find(list.begin(), list.end(), static_cast<size_t>(prio_at)) == list.end()) prio_at = -1;  // not in what is scanned
     const bool check = prio_at >= 0 && !on_priority_ && list.size() > 1 && (visit_busy_ || ++scanner_hops_ % 4 == 0);
     size_t pick = 0;
     if (check) {
@@ -326,7 +446,7 @@ void Ui::scanner_step(long now) {
 
 void Ui::open_scan() {
     if (!scanner_) {
-        scanner_at_ = store_.bookmarks.empty() ? 0 : store_.bookmarks.size() - 1;  // the first one comes next
+        scanner_at_ = store_.bookmarks.size();  // the first one comes next
         if (!scanner_start()) return;
     }
     go(View::Scan);
@@ -339,7 +459,9 @@ void Ui::key_scan(const KeyPress& k) {
         if (scanner_) scanner_stop();
         else scanner_start();
     } else if (ch == 'l') {
-        go(View::Saved);
+        open_saved();
+    } else if (ch == 'w') {
+        open_lists();
     } else if (ch == 'a') {
         open_alerts(0);
     } else if (ch == 'v' || ch == 'b') {
@@ -393,9 +515,11 @@ void Ui::key_scan(const KeyPress& k) {
 
 void Ui::draw_scan(Canvas& c) {
     const long now = millis();
-    int n = 0;
-    for (const Bookmark& b : store_.bookmarks) n += !store_.skipped(b.freq);
-    title(c, "Scanner", !scanner_ ? "stopped" : scan_held_ ? "staying here" : std::to_string(n) + (n == 1 ? " channel" : " channels"));
+    const std::vector<size_t> all = store_.channels(store_.scan_list.what, true);
+    const size_t n = store_.channels(store_.scan_list.what).size();
+    const std::string what = Canvas::fit(font_small, choice_name(store_.scan_list.what), 100);
+    const int wide = title(c, "Scanner", !scanner_ ? what + ", stopped" : what + ": " + std::to_string(n) + (n == 1 ? " channel" : " channels"));
+    c.text_right(font_small, wide - 5, 5, "W", kAmber);
     const bool live = scanner_ && stay_.talking(), stopped = scanner_ && (stay_.busy() || scan_held_);
     const Rgb col = live ? kMint : kSky;
 
@@ -406,7 +530,7 @@ void Ui::draw_scan(Canvas& c) {
     if (scan_followed_ > 0) name = "Followed from " + mhz(scan_followed_);
     if (!scanner_) {
         c.text(font_title, 16, 28, "Not scanning", kText);
-        c.text(font_small, 16, 49, I_ENTER " goes round your bookmarks to find a voice", kDim);
+        c.text(font_small, 16, 49, I_ENTER " starts. W chooses what: all, a label or a list", kDim);
     } else {
         const int x = c.text(font_dial, 16, 27, mhz(set_.freq), stopped ? kAmber : kDim) + 8;
         const std::string state = live ? "on the air" : stay_.busy() ? "waiting for a reply" : scan_held_ ? "quiet" : on_priority_ ? "priority" : "listening";
@@ -427,9 +551,9 @@ void Ui::draw_scan(Canvas& c) {
     }
 
     // One lamp for each channel: lit where the scan is, green for ten minutes after a call.
-    const int dots = static_cast<int>(store_.bookmarks.size()), pitch = std::clamp(dots ? 304 / dots : 304, 3, 14);
+    const int dots = static_cast<int>(all.size()), pitch = std::clamp(dots ? 304 / dots : 304, 3, 14);
     for (int i = 0; i < dots && i * pitch < 304; ++i) {
-        const Bookmark& b = store_.bookmarks[static_cast<size_t>(i)];
+        const Bookmark& b = store_.bookmarks[all[static_cast<size_t>(i)]];
         const auto at = scan_heard_.find(std::lround(b.freq / 1000));
         const bool here = scanner_ && std::fabs(b.freq - set_.freq) < 1, lately = at != scan_heard_.end() && now - at->second < 600000;
         const Rgb ink = here ? kAmber : store_.skipped(b.freq) ? kPanel : lately ? kMint : kLine;
@@ -451,8 +575,8 @@ void Ui::draw_scan(Canvas& c) {
         const std::string label = b >= 0 ? store_.bookmarks[static_cast<size_t>(b)].name : quick_label(s.freq, 0);
         c.text(font_small, 120, y, Canvas::fit(font_small, s.who.empty() ? label : s.who + (s.to.empty() ? "" : " to " + s.to.substr(s.to.rfind(' ') + 1)), 160), kText);
     }
-    if (!scanner_) hints(c, I_ENTER " Start|T Which calls|A Alerts|L Bookmarks|Esc Listen");
-    else hints(c, std::string(I_ENTER) + (scan_held_ ? " Go on" : " Stay") + "|" I_RIGHT " Next|" + (stay_.busy() && stay_.call().to && stay_.call().group ? "G Skip group" : "T Calls") + "|S Skip|A Alerts|M Stop");
+    if (!scanner_) hints(c, I_ENTER " Start|W What to scan|T Which calls|A Alerts|Esc Listen");
+    else hints(c, std::string(I_ENTER) + (scan_held_ ? " Go on" : " Stay") + "|" I_RIGHT " Next|W What|" + (stay_.busy() && stay_.call().to && stay_.call().group ? "G Skip group" : "T Calls") + "|S Skip|A Alerts|M Stop");
 }
 
 // ---------------------------------------------------------------- alerts and the list
@@ -491,7 +615,8 @@ void Ui::key_alerts(const KeyPress& k) {
         return toast(set_.chime ? "Alerts ring" : "Alerts are silent", 1400);
     }
     const std::vector<HeardList::Item> heard = alerts_tab_ == 1 ? heard_.list() : std::vector<HeardList::Item>{};
-    const int n = static_cast<int>(alerts_tab_ == 0 ? store_.wanted.size() : alerts_tab_ == 1 ? heard.size() : book_.hits().size());
+    const std::vector<size_t> bells = belled();
+    const int n = static_cast<int>(alerts_tab_ == 0 ? store_.wanted.size() + bells.size() : alerts_tab_ == 1 ? heard.size() : book_.hits().size());
     if (!n) return;
     alerts_row_ = std::clamp(alerts_row_, 0, n - 1);
     const size_t row = static_cast<size_t>(alerts_row_);
@@ -511,6 +636,13 @@ void Ui::key_alerts(const KeyPress& k) {
         }
         store_.save_wanted();
         apply();
+    } else if (row >= store_.wanted.size()) {  // a bookmark with an alert
+        Bookmark& b = store_.bookmarks[bells[row - store_.wanted.size()]];
+        if (k.key == Key::Enter) return listen_to(b.freq, b.mode);
+        if (ch != 'd') return;
+        b.bell = false;
+        store_.save_bookmarks();
+        toast("No alert for " + b.name + " any more", 1800);
     } else if (k.key == Key::Enter || ch == 's') {
         Wanted& w = store_.wanted[row];
         if (ch == 's') w.skip = !w.skip;
@@ -541,10 +673,11 @@ void Ui::draw_alerts(Canvas& c) {
     int x = 8;
     for (int i = 0; i < 3; ++i) x = pill(c, x, 22, tabs[i], i == alerts_tab_ ? kAmber : kPanel, i == alerts_tab_ ? kInk : kDim) + 6;
     const std::vector<HeardList::Item> heard = alerts_tab_ == 1 ? heard_.list() : std::vector<HeardList::Item>{};
-    const int n = static_cast<int>(alerts_tab_ == 0 ? store_.wanted.size() : alerts_tab_ == 1 ? heard.size() : book_.hits().size());
+    const std::vector<size_t> bells = belled();
+    const int n = static_cast<int>(alerts_tab_ == 0 ? store_.wanted.size() + bells.size() : alerts_tab_ == 1 ? heard.size() : book_.hits().size());
     if (!n) {
-        static const char* heads[] = {"Nobody on your list yet", "Nobody heard yet", "No alerts yet"};
-        static const char* notes[] = {"Press N to type a talkgroup, a radio number or a callsign, or pick one under Heard lately. You are told when it comes on the air, and the scanner can stop for it.",
+        static const char* heads[] = {"No alerts set yet", "Nobody heard yet", "No alerts yet"};
+        static const char* notes[] = {"For somebody: press N and type a talkgroup, a radio number or a callsign, or pick one under Heard lately. For a frequency: press A on it in Bookmarks. You are told when it comes on the air on a channel being received.",
                                       "Everybody who talks on DMR and TETRA, or sends a position, is listed here until the app closes. Enter puts one on your list.",
                                       "What your list has caught since the app was opened. It hears what the receiver is tuned to, so use the scanner to cover several channels."};
         c.text(font_body, 10, 52, heads[alerts_tab_], kText);
@@ -564,8 +697,16 @@ void Ui::draw_alerts(Canvas& c) {
             c.text_right(font_mono, 312, y + 2, f, kAmber);
             const int e = c.text(font_body, 46, y + 1, Canvas::fit(font_body, h.who, 110), kText) + 8;
             // The entry itself is one side of the call, so the other one is what is new.
-            const std::string to = group_of(h.party), other = h.kind == Wanted::Kind::Group ? party_name(h.party) : to.empty() ? h.text : "to " + to;
+            const std::string to = group_of(h.party), other = h.channel ? h.text : h.kind == Wanted::Kind::Group ? party_name(h.party) : to.empty() ? h.text : "to " + to;
             c.text(font_small, e, y + 3, Canvas::fit(font_small, other, 236 - e), kDim);
+            continue;
+        }
+        if (!alerts_tab_ && at >= store_.wanted.size()) {
+            const Bookmark& b = store_.bookmarks[bells[at - store_.wanted.size()]];
+            c.disc(13, static_cast<float>(y) + 9, 3.5f, kAmber);
+            c.text(font_body, 22, y + 1, Canvas::fit(font_body, b.name, 170), kText);
+            c.text_right(font_mono, 288, y + 2, mhz(b.freq), kAmber);
+            bell(c, 298, static_cast<float>(y) + 3, kAmber);
             continue;
         }
         const Wanted& w = alerts_tab_ ? heard[at].what : store_.wanted[at];
@@ -586,7 +727,8 @@ void Ui::draw_alerts(Canvas& c) {
         bell(c, 298, static_cast<float>(y) + 3, w.alert ? kAmber : kLine);
         if (!w.alert) c.line(297, static_cast<float>(y) + 14, 311, static_cast<float>(y) + 3, 1.5f, kDim);
     }
-    if (alerts_tab_ == 0) hints(c, n ? I_ENTER " Alert|S Scan|N New|R Name|D Delete|B Sound|" I_LEFT I_RIGHT " More" : "N New|B Sound|" I_LEFT I_RIGHT " Heard lately|Esc Back");
+    if (alerts_tab_ == 0 && n && alerts_row_ >= static_cast<int>(store_.wanted.size())) hints(c, I_ENTER " Listen|D Alert off|N New|B Sound|" I_LEFT I_RIGHT " More|Esc Back");
+    else if (alerts_tab_ == 0) hints(c, n ? I_ENTER " Alert|S Scan|N New|R Name|D Delete|B Sound|" I_LEFT I_RIGHT " More" : "N New|B Sound|" I_LEFT I_RIGHT " Heard lately|Esc Back");
     else if (alerts_tab_ == 1) hints(c, n ? I_ENTER " On or off your list|N New|" I_LEFT I_RIGHT " More|Esc Back" : "N New|" I_LEFT I_RIGHT " More|Esc Back");
     else hints(c, n ? I_ENTER " Go there|B Sound|" I_LEFT I_RIGHT " More|Esc Back" : "B Sound|" I_LEFT I_RIGHT " More|Esc Back");
 }

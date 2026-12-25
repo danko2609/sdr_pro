@@ -20,6 +20,7 @@
 #include "bandplan.h"
 #include "cleaner.h"
 #include "cliplog.h"
+#include "deep.h"
 #include "decode.h"
 #include "sound.h"
 #include "audio.h"
@@ -315,6 +316,108 @@ static void test_sites() {
     CHECK(r.sites().size() == 2 && r.bookmarks.size() == 2 && r.log.size() == 1 && r.activity.size() == 1 && !r.here().placed(), "but has their names and lists");
     CHECK(r.go_to_site(cabin) && r.bookmarks.size() == 1 && r.here().name == "Cabin" && r.settings.freq == 156.8e6, "of every place");
     (void)!std::system(("rm -rf " + dir + " " + other).c_str());
+}
+
+static void test_labels() {
+    const std::string dir = ".test-labels";
+    (void)!std::system(("rm -rf " + dir + " && mkdir " + dir).c_str());
+    const auto write = [&](const char* file, const std::string& text) {
+        if (std::FILE* f = std::fopen((dir + "/" + file).c_str(), "w")) std::fputs(text.c_str(), f), std::fclose(f);
+    };
+    // Files as older versions wrote them.
+    write("bookmarks.tsv", "118100000\tAM\tTower\n145650000\tNFM\tRepeater\t145050000\tNFM\n446056250\tNFM\tHall\n");
+    Store a(dir);
+    a.load();
+    CHECK(a.bookmarks.size() == 3 && a.bookmarks[1].pair == 145.05e6 && a.bookmarks[0].labels.empty() && !a.bookmarks[0].bell, "bookmarks of older versions are read (%zu)", a.bookmarks.size());
+    CHECK(a.scan_list.what.kind == ScanChoice::Kind::All && a.channels(a.scan_list.what).size() == 3, "and all of them are scanned");
+    a.set_label(0, "Air", true), a.set_label(2, "Work", true), a.set_label(1, "work", true), a.set_label(1, "Ham", true);
+    CHECK((a.labels() == std::vector<std::string>{"Air", "Ham", "Work"}), "a label in other capitals is the same one (%zu)", a.labels().size());
+    CHECK((a.bookmarks[1].labels == std::vector<std::string>{"Ham", "Work"}) && a.bookmarks[1].labelled("Work"), "one bookmark can have two");
+    a.set_label(1, "Two\twords, here", true);
+    a.bookmarks[0].bell = true;
+    a.scan_list.lists.push_back({"Evening", {"Work"}, {118.1e6}});
+    a.scan_list.what = {ScanChoice::Kind::List, "Evening"};
+    a.save_bookmarks(), a.save_scan_list();
+    Store b(dir);
+    b.load();
+    CHECK(b.bookmarks.size() == 3 && b.labels().size() == a.labels().size() && b.bookmarks[1].labels == a.bookmarks[1].labels && b.bookmarks[1].pair == 145.05e6 && b.bookmarks[0].bell && !b.bookmarks[1].bell, "labels and alerts are kept (%zu)", b.labels().size());
+    CHECK(b.scan_list.what == a.scan_list.what && b.channels(b.scan_list.what).size() == 3, "and so are scan lists (%zu)", b.channels(b.scan_list.what).size());
+    CHECK((b.channels({ScanChoice::Kind::Label, "Work"}) == std::vector<size_t>{1, 2}), "a label stands for its bookmarks");
+    b.scan_list.skip.push_back(446.05625e6);
+    CHECK(b.channels({ScanChoice::Kind::Label, "Work"}).size() == 1 && b.channels({ScanChoice::Kind::Label, "Work"}, true).size() == 2, "without those left out");
+    b.scan_list.skip.clear();
+    b.rename_label("Work", "Site");
+    CHECK(b.exists({ScanChoice::Kind::Label, "Site"}) && !b.exists({ScanChoice::Kind::Label, "Work"}) && b.channels(b.scan_list.what).size() == 3, "a renamed label takes its scan lists along");
+    b.remove_bookmark(0);
+    CHECK(b.bookmarks.size() == 2 && b.scan_list.lists[0].freqs.empty() && b.channels(b.scan_list.what).size() == 2, "a removed bookmark leaves the lists too");
+    b.rename_label("Site", "");
+    CHECK(!b.exists({ScanChoice::Kind::Label, "Site"}) && b.bookmarks.size() == 2 && b.channels(b.scan_list.what).empty(), "taking a label off everywhere keeps the bookmarks");
+    CHECK(a.settings.follow, "calls are followed until that is switched off");
+    a.settings.follow = false;
+    a.save_settings();
+    Store c(dir);
+    c.load();
+    CHECK(!c.settings.follow, "and it stays off");
+
+    AlertBook book;
+    CHECK(book.see_channel(1000, 118.1e6, "Tower", "On the air") && book.hits().front().channel && book.hits().front().who == "Tower", "an alert on a frequency rings");
+    CHECK(!book.see_channel(20000, 118.1e6, "Tower", "On the air") && !book.see_channel(70000, 118.1e6, "Tower", "On the air"), "once, however long it goes on");
+    CHECK(book.see_channel(70000 + AlertBook::kQuiet + 1000, 118.1e6, "Tower", "On the air"), "and again after a quiet time");
+    CHECK(!book.see_channel(1000, 145.65e6, "Repeater", "On the air", true) && book.hits().size() == 2, "but not where the person has just tuned");
+    (void)!std::system(("rm -rf " + dir).c_str());
+}
+
+static void test_deep() {
+    using What = DeepScan::Stop::What;
+    DeepScan d;
+    d.start(87e6, 440e6, 100, 0, 1790000000);
+    CHECK(d.running() && d.next(0).what == What::Sweep, "a deep scan begins with a sweep");
+    const auto hit = [](double f, float best, bool wide = false) {
+        ScanHit h;
+        h.freq = f, h.best = best, h.wide = wide, h.bandwidth = wide ? 7e6f : 12e3f, h.seen = 1;
+        return h;
+    };
+    d.found({hit(96.5e6, 30), hit(145.65e6, 20), hit(390.8e6, 40), hit(410e6, 5), hit(200e6, 9, true)});
+    CHECK(d.finds().size() == 4, "weak ones wait for a second sweep (%zu)", d.finds().size());
+    const auto first = d.next(1000);
+    CHECK(first.what == What::Signal && first.freq == 390.8e6, "then it goes to the strongest (%.0f)", first.freq);
+    DeepLook look;
+    look.freq = 390.8e6, look.signal = true;
+    look.now.tetra.here = true, look.now.tetra.mcc = 218, look.now.tetra.mnc = 1, look.now.tetra.main = 390.8e6, look.now.tetra.is_main = true;
+    const DeepAnswer t = deep_answer(look);
+    CHECK(t.label == "TETRA" && t.done && t.sure > 95 && t.name == "TETRA 218-1 main", "what a decoder read is certain (%s)", t.name.c_str());
+    d.answer(390.8e6, true, t);
+    CHECK(d.next(2000).freq == 96.5e6, "and goes on to the next");
+    DeepLook radio;
+    radio.freq = 96.5e6, radio.signal = true, radio.now.rds.ps = " RADIO 1 ";
+    d.answer(96.5e6, true, deep_answer(radio));
+    CHECK(d.known() == 3 && d.finds()[0].name == "RADIO 1" && d.finds()[0].label == "Radio", "a station is named by its RDS (%s)", d.finds()[0].name.c_str());
+    CHECK(d.next(3000).freq == 145.65e6, "one after the other");
+    d.answer(145.65e6, false, {});
+    int spots = 0;
+    DeepScan::Stop s = d.next(4000);
+    for (; s.what == What::Spot; s = d.next(4000)) ++spots;
+    CHECK(spots == 5 && s.what == What::Sweep, "then the spots with short bursts, and round again (%d)", spots);
+    DeepLook sensor;
+    sensor.freq = 433.92e6, sensor.signal = true, sensor.message = "Sensor", sensor.from = "Weather sensor";
+    d.answer(433.92e6, true, deep_answer(sensor));
+    CHECK(d.finds().size() == 5 && d.finds().back().label == "Sensors", "a burst that was read becomes a find of its own");
+    d.found({hit(96.5e6, 30), hit(145.65e6, 20), hit(162.0e6, 12)});
+    CHECK(d.next(5000).freq == 162.0e6 && d.next(5000).freq == 145.65e6, "in the next round, new ones come before those already tried");
+    Guess maybe;
+    maybe.name = "Radio on a narrow channel", maybe.confidence = 45, maybe.mode = Mode::NFM;
+    DeepLook vague;
+    vague.freq = 145.65e6, vague.signal = true, vague.guesses = {maybe};
+    d.answer(145.65e6, true, deep_answer(vague));
+    CHECK(d.labels().back().first == "Unknown" && d.known() == 4, "a guess stays unknown (%d known)", d.known());
+    const std::string file = ".test-deep.tsv";
+    CHECK(d.next(100000).what == What::Finished && !d.running() && d.save(file), "it ends when the time is up");
+    DeepScan e;
+    e.load(file);
+    CHECK(e.finds().size() == d.finds().size() && e.known() == d.known() && e.labels() == d.labels() && e.when() == 1790000000 && e.finds()[0].mode == Mode::WFM && !e.running(), "and what it found is kept (%zu)", e.finds().size());
+    std::remove(file.c_str());
+    e.load(file);
+    CHECK(e.finds().empty() && e.when() == 0, "nothing where there was none");
 }
 
 static void test_welcome_setting() {
@@ -1940,6 +2043,16 @@ static void test_tetra() {
     second.listen(tetra_air(tetra_cell(4000, 700, true), {-900, 25}), SimCell::kSecond);
     CHECK(second.d.live().here && second.d.live().lane[1].encrypted == 1 && second.seconds == 0, "a channel with only encrypted calls stays silent (%.1f s)", static_cast<double>(second.seconds));
 
+    // The simulator's open call away from the main channel: announced here, heard there.
+    SimCell::away = true;
+    TetraHeard away, there;
+    away.listen(tetra_air(tetra_cell(2560, 900, false), {0, 25}), SimCell::kMain);
+    bool sent = false;
+    for (const auto& c : away.d.live().calls) sent |= c.to == SimCell::kAwayGroup && std::fabs(c.freq - SimCell::kSecond) < 1;
+    there.listen(tetra_air(tetra_cell(2560, 900, true), {0, 25}), SimCell::kSecond);
+    SimCell::away = false;
+    CHECK(sent && there.seconds > 2 && std::fabs(there.d.live().main - SimCell::kMain) < 1, "a call announced for another channel is heard there, and that channel names the main one (%d, %.1f s)", sent, static_cast<double>(there.seconds));
+
     // From the main channel to the one it sends calls to: who takes part stays known.
     TetraHeard both;
     both.listen(tetra_air(tetra_cell(4000, 700, false), {0, 25}), SimCell::kMain);
@@ -2473,7 +2586,7 @@ int main(int argc, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
     // Names after the program run only those checks, which is quicker while working on one thing.
-    static const std::pair<const char*, void (*)()> quick[] = {{"tetra", test_tetra}, {"tetra_places", test_tetra_places}, {"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"streets", test_streets}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}, {"narrow", test_narrow}, {"ais", test_ais}, {"pager", test_pager}, {"scan", test_scan}, {"data", test_short_data}, {"sondes", test_sondes}, {"history", test_history}, {"stats", test_stats}, {"faces", test_faces}, {"full", test_full_list}, {"wanted", test_wanted}, {"wanted_air", test_wanted_air}};
+    static const std::pair<const char*, void (*)()> quick[] = {{"tetra", test_tetra}, {"labels", test_labels}, {"deep", test_deep}, {"tetra_places", test_tetra_places}, {"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"streets", test_streets}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}, {"narrow", test_narrow}, {"ais", test_ais}, {"pager", test_pager}, {"scan", test_scan}, {"data", test_short_data}, {"sondes", test_sondes}, {"history", test_history}, {"stats", test_stats}, {"faces", test_faces}, {"full", test_full_list}, {"wanted", test_wanted}, {"wanted_air", test_wanted_air}};
     if (argc > 1) {
         for (int i = 1; i < argc; ++i)
             for (const auto& q : quick)
@@ -2516,6 +2629,8 @@ int main(int argc, char** argv) {
     test_place_stays_here();
     test_sites();
     test_log_settings();
+    test_labels();
+    test_deep();
     test_welcome_setting();
     test_messages();
     test_faces();

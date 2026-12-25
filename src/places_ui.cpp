@@ -55,6 +55,7 @@ void Ui::go_to_place(int id) {
     eng_.cancel_seek();
     if (!rec_path_.empty()) toggle_record();
     if (visit_freq_ > 0) note_visit(0);
+    if (follow_main_ > 0) follow_back(true);
     save_scan();
     dmr_memory::save(), tetra_memory::save();
     if (!store_.go_to_site(id)) return toast("Couldn't save. Is the memory card full?", 3000);
@@ -74,7 +75,7 @@ void Ui::go_to_place(int id) {
     pair_closed_.clear();
     pair_asked_ = pair_heard_ = 0, pair_at_ = 0, watch_focus_ = 0;
     recent_.clear();
-    history_ = false, saved_row_ = saved_top_ = 0;
+    saved_tab_ = SavedTab::All, deep_page_ = DeepPage::Setup, saved_row_ = saved_top_ = 0;
     picked_ = 0, raw_ = false;
     stops_.clear(), scan_heard_.clear(), scan_quiet_.clear(), scan_tried_.clear();
     scanner_at_ = 0;
@@ -85,6 +86,7 @@ void Ui::go_to_place(int id) {
     lander_.clear(), landing_ = Landing();
     fdma_at_ = pager_at_ = 0;
     take_scan();
+    deep_.load(store_.site_file("deepscan.tsv"));
     go(View::Explore);
     apply();
     const int n = static_cast<int>(store_.bookmarks.size());

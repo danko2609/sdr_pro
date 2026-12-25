@@ -396,6 +396,38 @@ const std::vector<Chapter>& chapters() {
                 {S::MorseCall, 1, "Q codes save time: QTH is my place, QRM is interference, QSL is confirmed. They mean the same in every language."},
                 {S::MorseCall, 2, "Politeness is short too. TU is thank you, 73 is best regards. And 599 says you are heard perfectly."}},
                 "What does CQ mean?", {"Calling anyone", "Good bye", "Say again"}, 0, "Anybody who hears it may answer.", Now::None, Sample::Morse}}},
+        {"Learn SDR Pro", {
+            {"appplan", "How it fits together", "app start setup organise organize folder", {
+                {S::AppPlan, 0, "Everything begins with a place, because every town has other signals. A place holds your bookmarks. K saves one while you listen."},
+                {S::AppPlan, 1, "Bookmarks get labels, words of your own such as Air or Work. Each label is a list of its own in Bookmarks."},
+                {S::AppPlan, 2, "Then the scanner goes round what you choose: all bookmarks, one label, or a scan list you put together."}},
+                "Which holds which?", {"A label holds places", "A place holds bookmarks", "A bookmark holds places"}, 1, "First the place, then its bookmarks, then the labels on them."},
+            {"applabels", "Bookmarks and labels", "label labels tag folder bookmark list sort", {
+                {S::AppLabels, 0, "L opens Bookmarks. Pick one and press T. Enter puts a label on it or takes it off, and N makes a new one."},
+                {S::AppLabels, 1, "Each label is a tab at the top. Left and Right go from list to list. A bookmark with two labels is in both."},
+                {S::AppLabels, 2, "When you save with K, press Tab instead of Enter after the name, and the labels open straight away."}},
+                "How do you put a label on a bookmark?", {"Press T on it", "Rename it", "Move it to a place"}, 0, "T opens its labels, and Enter switches one on or off."},
+            {"appscan", "What to scan", "scan scanner list round skip priority", {
+                {S::AppScan, 0, "Tab, then S starts the scanner. It goes from channel to channel, stops where somebody talks, and then goes on."},
+                {S::AppScan, 1, "W chooses what it goes round: everything, one label, or a scan list. In Bookmarks, M scans the list that is open."},
+                {S::AppScan, 2, "A scan list is a mix: whole labels and single bookmarks. Whatever gets that label later joins in by itself."}},
+                "What can a scan list hold?", {"Only one label", "Only places", "Labels and bookmarks"}, 2, "Whole labels, single bookmarks, or both."},
+            {"appalerts", "Alerts", "alert alerts bell ring notify", {
+                {S::AppAlerts, 0, "An alert plays two notes when something comes on the air. In Bookmarks, A puts a bell on a frequency."},
+                {S::AppAlerts, 1, "It can be about somebody, too: Tab, then A, then N takes a talkgroup, a radio number or a callsign."},
+                {S::AppAlerts, 2, "There is one receiver, and it sees 2 MHz at a time. Let the scanner run, and alerts cover all it goes round."}},
+                "An alert can only ring when", {"The channel is received", "The map is open", "The log is on"}, 0, "What the receiver is not near, it can't notice."},
+            {"appfollow", "Following calls", "auto follow autofollow tetra trunk main talking", {
+                {S::AppFollow, 0, "On a TETRA main channel the app goes along: when a call is announced on another channel, it tunes there."},
+                {S::AppFollow, 1, "When the call is over it comes back to the main channel by itself. Esc goes back sooner."},
+                {S::AppFollow, 2, "How is it known that they belong together? Each sends the same network number and colour code, and names the main channel."},
+                {S::AppFollow, 3, "Tab, then E switches following off, and you stay where you tuned. The screen still says where the calls are."}},
+                "What shows that two channels are one network?", {"They are close", "Network and colour code", "They sound alike"}, 1, "Both are sent all the time. Being close proves nothing."},
+            {"appdeep", "Deep scan", "deep scan identify everything automatic discover find", {
+                {S::AppDeep, 0, "Tab, then D. Say how long and where, and leave it alone. First it sweeps to see what is on the air."},
+                {S::AppDeep, 1, "Then it goes to each signal and works out what it is. Unclear ones get another visit in the next round."},
+                {S::AppDeep, 2, "At the end A saves all it recognised as bookmarks, each with a label of its kind, ready to be scanned."}},
+                "Why give a deep scan more time?", {"It plays louder", "It saves power", "Some talk only rarely"}, 2, "A radio that talks once an hour is only found by somebody still listening."}}},
     };
     return all;
 }

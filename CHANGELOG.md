@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.11.0
+
+- Labels for your bookmarks. In Bookmarks, press T on one and give it words of your own, such as Air or Work.
+  Each label becomes a list of its own at the top, and one bookmark can have several. When you save with K, Tab
+  after the name goes straight to the labels.
+- Choose what to scan. In the scanner press W: all bookmarks, one label, or a scan list you put together from
+  labels and single bookmarks. M in Bookmarks scans the list that is open.
+- Alerts for a frequency. A on a bookmark, and the app plays two notes when something comes on the air there.
+- Deep scan: Tab, then D. Say how long it may run and where, and leave it alone. It finds what is on the air,
+  works out what each signal is, and can save all of it as bookmarks, each with a label of its kind.
+- On a TETRA main channel the app now goes along to where each open call is, tells you, and comes back when it
+  is over. Esc goes back sooner. Tab, then E, switches it off.
+- Learn SDR Pro, a new tile in Learn: the tour from the first start, all the keys, and six lessons on places,
+  labels, scanning, alerts, following calls and the deep scan. 79 lessons in all.
+- The card of an alert no longer takes the Enter key away in lists where you are picking something.
+
 ## 0.10.0
 
 - Places. Another town has other signals, so each place you listen from now has its own bookmarks,

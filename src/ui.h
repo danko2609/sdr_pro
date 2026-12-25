@@ -8,6 +8,7 @@
 
 #include "bandplan.h"
 #include "cliplog.h"
+#include "deep.h"
 #include "engine.h"
 #include "geo.h"
 #include "history.h"
@@ -40,8 +41,8 @@ private:
     Store& store_;
     ClipLog& log_;
     Settings& set_;
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map, Welcome, Scan, Alerts, Places, Past, Stats };
-    enum class Entry { None, Frequency, Name, Pair, Town, Who, WhoName, PlaceName, PlaceCopy, PlaceFar };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map, Welcome, Scan, Alerts, Places, Past, Stats, Lists, Deep };
+    enum class Entry { None, Frequency, Name, Pair, Town, Who, WhoName, Labels, LabelName, ListName, PlaceName, PlaceCopy, PlaceFar };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
     void apply();
@@ -185,7 +186,10 @@ private:
     int find_row_{0};
     Canvas small_;              // for the picture beside a list
     // The Morse school
-    static constexpr int kMorseRows = 6;  // what comes before the lessons in its list
+    static constexpr int kMorseRows = 6, kAppRows = 2;  // what comes before the lessons in their lists
+    static int extra_rows(int chapter) { return chapter == kMorse ? kMorseRows : chapter == kApp ? kAppRows : 0; }
+    void back_to_app();  // from the tour or the keys to the chapter about the app
+    bool guide_from_learn_{false};
     void key_morse_row(const KeyPress& k);
     std::string morse_row(int i, bool value) const;
     void say(const std::string& text, const morse::Timing& t);
@@ -419,7 +423,65 @@ private:
 
     int band_row_{0}, band_top_{0};
     int saved_row_{0}, saved_top_{0};
-    bool history_{false};
+    // Bookmarks by label, and what to scan, in saved_ui.cpp
+    enum class SavedTab { All, Label, Plain, History };
+    struct SavedTabAt {
+        SavedTab kind;
+        std::string name;
+        int count;  // -1 to say nothing
+    };
+    std::vector<SavedTabAt> saved_tabs() const;
+    int saved_tab();  // which of them is open
+    std::vector<size_t> saved_rows() const;
+    void open_saved();
+    void add_bookmark(const Bookmark& b);
+    void listen_to(double f, Mode m);
+    SavedTab saved_tab_{SavedTab::All};
+    std::string saved_label_;
+    std::vector<std::string> label_choices() const;
+    void key_labels(const KeyPress& k);
+    void draw_labels(Canvas& c);
+    void key_label_name(const KeyPress& k);
+    void draw_label_name(Canvas& c);
+    double label_freq_{0};      // whose labels are being chosen
+    std::string label_old_;     // the label that gets another name, empty for a new one
+    int label_row_{0}, label_top_{0};
+    void open_lists();
+    void key_lists(const KeyPress& k);
+    void draw_lists(Canvas& c);
+    void name_list(const std::string& typed);
+    void scan_this(const ScanChoice& what);
+    std::vector<ScanChoice> scan_choices() const;
+    std::string choice_name(const ScanChoice& w) const;
+    View lists_from_{View::Scan};
+    int list_edit_{-1}, list_naming_{-1};  // rows of the scan lists, -1 for none
+    int list_row_{0}, list_top_{0};
+
+    // The deep scan, in deep_ui.cpp
+    enum class DeepPage { Setup, Running, Results };
+    void open_deep();
+    void deep_start();
+    void deep_sweep();
+    void deep_next(long now);
+    void deep_end(const std::string& why);  // empty when the person stopped it
+    void deep_tick(long now, bool fresh);
+    void deep_message(const Message& m);
+    std::vector<int> deep_rows() const;
+    bool deep_keep(const DeepFind& f);
+    void key_deep(const KeyPress& k);
+    void draw_deep(Canvas& c);
+    DeepScan deep_;
+    DeepPage deep_page_{DeepPage::Setup};
+    DeepScan::Stop deep_stop_;    // where it is
+    DeepLook deep_look_;          // and what was seen there
+    std::map<std::string, float> deep_votes_;
+    int deep_time_{2}, deep_band_{0};  // what is chosen: the time's row, and the band's plus one
+    int deep_row_{0}, deep_top_{0}, deep_tab_{0};
+    int deep_pass_{0}, deep_shots_{0}, deep_seen_{0};
+    long deep_since_{0}, deep_fresh_{0}, deep_heard_{0};
+    double deep_back_{0};
+    Mode deep_back_mode_{Mode::NFM};
+    std::vector<float> deep_now_, deep_peak_;
     std::vector<LogEntry> recent_;
     long delete_until_{0};
     int option_row_{0}, help_page_{0};
@@ -432,7 +494,8 @@ private:
         std::vector<Guess> guesses;
         double freq{0};
     };
-    std::future<Finding> work_;
+    static std::future<Finding> look_closely(Capture cap, Mode m);
+    std::future<Finding> work_, deep_work_;
     Finding finding_;
     std::map<std::string, float> votes_;
     int findings_{0};
@@ -472,6 +535,18 @@ private:
     void scan_go(double freq, Mode m, long now, bool followed);
     bool scan_follow(long now);
     bool plainly_quiet(double freq, Mode m) const;
+    ScanStay::Look scan_look() const;
+    const TetraDecoder::Call* call_elsewhere(const CallFilter& f, long now);
+    // While listening to a TETRA main channel: along to each call, and back after it.
+    void follow_tick(long now, bool fresh);
+    void follow_back(bool leave_call);
+    void follow_toggle();
+    bool may_follow() const;
+    double follow_main_{0};           // where it goes back to, 0 when nothing is followed
+    double follow_from_{0};           // the frequency just left, so the screen holds on to TETRA
+    long follow_since_{0};            // unix time it came back; only news after that is followed
+    std::string follow_who_;
+    ScanStay follow_stay_;
     void open_scan();
     void key_scan(const KeyPress& k);
     void draw_scan(Canvas& c);
@@ -488,6 +563,13 @@ private:
     void alert_tick(long now, bool fresh);
     void alert_message(const Message& m);
     void alert_see(long now, const Party& p, const std::string& text);
+    void alert_channels(long now);    // bookmarks with an alert
+    void ring_alert(long now);
+    bool banner_enter() const;
+    std::map<long, std::pair<int, long>> bell_seen_;  // by kHz: looks in a row with a signal, and when the last was
+    double bell_freq_{0};
+    long bell_since_{0};              // when the receiver came to where it is
+    std::vector<size_t> belled() const;  // rows of the bookmarks with an alert
     std::vector<Party> parties() const;  // everybody talking on the channel received now
     bool key_banner(const KeyPress& k);  // true when it took the key
     void draw_banner(Canvas& c);

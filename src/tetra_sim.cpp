@@ -143,6 +143,8 @@ Row random_bits(int n, uint32_t seed) {
 
 }  // namespace
 
+bool SimCell::away = false;
+
 void SimCell::slot(long n, bool second, uint8_t* out) {
     static const uint8_t speech[] = {
 #include "tetra_sim_speech.inc"
@@ -156,8 +158,9 @@ void SimCell::slot(long n, bool second, uint8_t* out) {
     constexpr long over = 216;
     const long at = turn % (4 * over), who = at / over;
     const bool open = !second && ts == 1 && at < 3 * over;
+    const bool gone = away && second && ts == 3 && at >= 3 * over && at < 4 * over - 40;
     const bool locked = second ? ts == 1 || ts == 2 : ts == 2;
-    const int marker = open ? kMarker : locked ? kLockedMarker + (second ? ts : 0) : 0;
+    const int marker = open ? kMarker : gone ? kMarker + 1 : locked ? kLockedMarker + (second ? ts : 0) : 0;
 
     uint8_t access[30], one[432], two[216];
     Row a;
@@ -185,6 +188,13 @@ void SimCell::slot(long n, bool second, uint8_t* out) {
     }
     if (marker) {
         const long f = locked ? turn : at % over;
+        if (gone && f % 54 == 10) {
+            Send s{kAwayGroup};
+            s.takes_all = true;
+            half(wrap(s, granted(kCall + 1, kRadio[1]), 124), one);
+            half(wrap(Send{kAwayGroup}, Row{}, 124), two);
+            return build_slot(Slot::Two, one, access, two, out);
+        }
         if (open && f % 54 == 10) {  // who is talking, in place of the speech
             Send s{kGroup};
             s.takes_all = true;
@@ -193,7 +203,7 @@ void SimCell::slot(long n, bool second, uint8_t* out) {
             return build_slot(Slot::Two, one, access, two, out);
         }
         uint8_t a1[TetraSpeech::kBits], a2[TetraSpeech::kBits];
-        if (open) {
+        if (open || gone) {
             for (int i = 0; i < TetraSpeech::kBits; ++i) {
                 const long p = (2 * f % frames) * TetraSpeech::kBits + i, q = ((2 * f + 1) % frames) * TetraSpeech::kBits + i;
                 a1[i] = speech[p / 8] >> (7 - p % 8) & 1;
@@ -217,7 +227,13 @@ void SimCell::slot(long n, bool second, uint8_t* out) {
     Row say;
     switch (turn % 24) {
         case 2: case 3: case 14: case 15:
-            if (at >= 3 * over) break;
+            if (at >= 3 * over) {
+                if (!away || at >= 3 * over + 60) break;
+                to = {kAwayGroup};
+                to.marker = kMarker + 1, to.slot = 4, to.where = kSecond;
+                say = setup(kCall + 1, kRadio[1], false);
+                break;
+            }
             to.marker = kMarker, to.slot = 2, to.where = kMain;
             say = setup(kCall, kRadio[who], false);
             break;

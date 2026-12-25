@@ -99,6 +99,33 @@ inline int pill(Canvas& c, int x, int y, const std::string& s, Rgb fill, Rgb ink
 }
 inline int pill_width(const std::string& s) { return Canvas::width(font_pill, s) + 12; }
 
+// Lists beside each other as a row of pills, moved along so that the open one can be seen.
+inline void tab_row(Canvas& c, int y, const std::vector<std::pair<std::string, Rgb>>& tabs, int at) {
+    int total = 0, left = 0;
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        if (static_cast<int>(i) < at) left += pill_width(tabs[i].first) + 5;
+        total += pill_width(tabs[i].first) + 5;
+    }
+    const int room = Canvas::W - 12, mine = pill_width(tabs[static_cast<size_t>(at)].first);
+    const int shift = total <= room ? 0 : std::clamp(left + mine / 2 - room / 2, 0, total - 5 - room);
+    int x = 6 - shift;
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        const bool on = static_cast<int>(i) == at;
+        x = pill(c, x, y, tabs[i].first, on ? tabs[i].second : kPanel, on ? kInk : tabs[i].second) + 5;
+    }
+    // More of them that way.
+    if (shift > 0) c.rect(0, y, 11, 13, kInk), c.text(font_small, 1, y, I_LEFT, kDim);
+    if (total - 5 - shift > room) c.rect(Canvas::W - 11, y, 11, 13, kInk), c.text_right(font_small, Canvas::W - 1, y, I_RIGHT, kDim);
+}
+
+inline void bell(Canvas& c, float x, float y, Rgb col) {  // about 11 pixels square, from its top left corner
+    c.disc(x + 5.5f, y + 4, 3.4f, col);
+    c.fill({{x + 2.1f, y + 4}, {x + 8.9f, y + 4}, {x + 10.5f, y + 8.6f}, {x + 0.5f, y + 8.6f}}, col);
+    c.disc(x + 5.5f, y + 10, 1.4f, col);
+}
+
+Rgb label_ink(const std::string& label);  // a colour of its own for each label, always the same
+
 inline std::string clock_of(float seconds) {
     char b[16];
     const int s = std::max(0, static_cast<int>(seconds));

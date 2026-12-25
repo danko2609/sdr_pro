@@ -150,6 +150,7 @@ void Engine::load_scan(double lo, double hi, std::vector<ScanHit> hits) {
     for (const ScanHit& h : hits_) next_id_ = std::max(next_id_, h.id + 1);
     snap_.scan_lo = scan_lo_;
     snap_.scan_hi = snap_.scan_at = scan_hi_;
+    snap_.scan_pass = 0;  // these came from another sweep, which is counted by whoever kept them
 }
 
 void Engine::stop_scan() {

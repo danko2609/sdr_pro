@@ -40,7 +40,7 @@ struct Chapter {
 };
 
 const std::vector<Chapter>& chapters();
-enum { kBasics, kBroadcast, kTwoWay, kDmr, kTetra, kAircraft, kData, kMorse, kChapters };
+enum { kBasics, kBroadcast, kTwoWay, kDmr, kTetra, kAircraft, kData, kMorse, kApp, kChapters };
 
 struct LessonAt {
     int chapter{-1}, lesson{-1};

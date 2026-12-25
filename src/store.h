@@ -14,6 +14,9 @@ struct Bookmark {
     std::string name;
     double pair{0};             // the other half of a dual watch, 0 when there is none
     Mode pair_mode{Mode::NFM};
+    std::vector<std::string> labels{};  // the person's own words for sorting them, in alphabetical order
+    bool bell{false};           // tell when something comes on the air here
+    bool labelled(const std::string& label) const;
 };
 
 struct LogEntry {  // one frequency something was received on
@@ -52,8 +55,26 @@ struct Activity {
     }
 };
 
-// Bookmarks the bookmark scan goes round, and the one it keeps checking.
+// A scan list the person put together: whole labels, which bring along whatever gets that label
+// later, and single bookmarks.
+struct NamedList {
+    std::string name;
+    std::vector<std::string> labels{};
+    std::vector<double> freqs{};
+};
+
+// What the scan goes round: every bookmark, those with one label, or one of the lists.
+struct ScanChoice {
+    enum class Kind { All, Label, List };
+    Kind kind{Kind::All};
+    std::string name{};
+    bool operator==(const ScanChoice& o) const { return kind == o.kind && name == o.name; }
+};
+
+// How the scan goes, and what it can choose from.
 struct ScanList {
+    ScanChoice what;
+    std::vector<NamedList> lists;
     std::vector<double> skip;  // left out
     double priority{0};        // 0 for none
     CallFilter::Stops stops{CallFilter::Stops::All};  // which DMR and TETRA calls it stops for
@@ -87,6 +108,7 @@ struct Settings {
     double home_lat{0}, home_lon{0};  // the spot of the present place; both 0 when not set
     std::string home_name;
     bool guided{false};    // has seen the welcome, or skipped it
+    bool follow{true};     // on a TETRA main channel, go along to where each call is
     double gsm{0};         // the phone mast channel that worked last time, 0 for none
 };
 
@@ -114,6 +136,14 @@ public:
     bool save_activity();
     bool save_scan_list() const;
     bool save_wanted() const;
+    std::vector<std::string> labels() const;  // all in use here, in alphabetical order
+    // Gives a bookmark a label or takes it away. A label written in other capitals is the same one.
+    void set_label(size_t bookmark, const std::string& label, bool on);
+    void rename_label(const std::string& from, const std::string& to);  // to nothing: takes it off everywhere
+    void remove_bookmark(size_t i);  // from the scan lists too
+    // The bookmarks a choice stands for, by row. Those left out of the scan are only there with `all`.
+    std::vector<size_t> channels(const ScanChoice& what, bool all = false) const;
+    bool exists(const ScanChoice& what) const;
     // One look at a channel at the present hour of the day, and whether something was on it.
     void note_activity(double freq, bool busy);
     const Activity* activity_at(double freq) const;  // null when never looked at

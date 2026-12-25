@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <ctime>
 #include <sstream>
@@ -118,6 +119,19 @@ bool AlertBook::see(long now, const Party& p, const std::string& text, const std
     }
     if (!news) return false;
     hits_.push_front({static_cast<long>(std::time(nullptr)), p, first->name.empty() ? first->label() : first->name, first->kind, text});
+    if (hits_.size() > 100) hits_.pop_back();
+    return true;
+}
+
+bool AlertBook::see_channel(long now, double freq, const std::string& name, const std::string& text, bool quietly) {
+    auto at = std::find_if(channels_.begin(), channels_.end(), [&](const auto& c) { return std::fabs(c.first - freq) < 1; });
+    const bool news = at == channels_.end() || now - at->second > kQuiet;
+    if (at == channels_.end()) channels_.push_back({freq, now});
+    else at->second = now;
+    if (!news || quietly) return false;
+    Party p;
+    p.freq = freq;
+    hits_.push_front({static_cast<long>(std::time(nullptr)), p, name, Wanted::Kind::Sign, text, true});
     if (hits_.size() > 100) hits_.pop_back();
     return true;
 }
