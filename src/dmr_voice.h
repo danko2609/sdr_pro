@@ -19,6 +19,8 @@ public:
     // The same with how clearly each symbol arrived (-3, -1, 1 or 3 when perfect), which lets the
     // error correction trust the clear ones more. This repairs about twice as many errors.
     void burst(const float* levels);
+    // One frame of 36 symbols on its own, as NXDN and dPMR send them.
+    void one(const float* levels36) { errors_ = 0, frame(levels36); }
     // A burst that never arrived: carries the last sound on for a moment, then fades.
     void gap();
     // A new call, or a different time slot: forget the last speech so it does not bleed in.

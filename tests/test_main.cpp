@@ -427,9 +427,11 @@ static void test_ais() {
     std::vector<uint8_t> bytes((bits.size() + 7) / 8, 0);
     for (size_t i = 0; i < bits.size(); ++i)
         if (bits[i]) bytes[i / 8] = static_cast<uint8_t>(bytes[i / 8] | 1 << (7 - i % 8));
-    AisDecoder d;
+    ShipDecoder d;
     std::vector<Report> out;
-    d.push(fsk(hdlc(bytes), 9600, 2400), out);
+    auto wave = fsk(hdlc(bytes), 9600, 2400);
+    wave.resize(wave.size() + 8000);
+    d.push_hz(0, wave, out);
     CHECK(out.size() >= 1 && out[0].from == "Ship 227006760" && out[0].text.find("43.500 N") != std::string::npos,
           "AIS '%s' '%s'", out.empty() ? "-" : out[0].from.c_str(), out.empty() ? "-" : out[0].text.c_str());
 }

@@ -9,6 +9,10 @@
 #include "dmr.h"
 #include "dmr_voice.h"
 #include "dsp.h"
+#include "fdma.h"
+#include "pagers.h"
+#include "report.h"
+#include "ships.h"
 #include "sstv.h"
 #include "tetra.h"
 
@@ -19,14 +23,6 @@ struct Message {
     std::string from;
     std::string text;
     std::shared_ptr<Picture> picture{};  // SSTV: the picture, filling in as it arrives
-};
-
-uint16_t crc_x25(const uint8_t* d, size_t n);
-uint16_t crc_ccitt(const uint8_t* d, size_t n);
-uint8_t crc8(const uint8_t* d, size_t n, uint8_t poly);
-
-struct Report {
-    std::string from, text;
 };
 
 // 1200 baud packet radio. Takes FM discriminator samples at 48 kHz.
@@ -69,47 +65,6 @@ private:
     std::vector<Pulse> pulses_;
     std::string last_;
     long n_{0}, last_at_{0};
-};
-
-// POCSAG pagers: 512, 1200 or 2400 baud two-level FSK. Takes 48 kHz discriminator samples.
-class PagerDecoder {
-public:
-    void push(const std::vector<float>& hz, std::vector<Report>& out);
-
-private:
-    struct Rate {
-        int baud;
-        double clock{0};
-        int last{0}, ones{0}, count{-1}, frame{0};
-        bool in{false};
-        uint32_t shift{0};
-        long address{0};
-        int function{0};
-        std::string text;
-        int bits{0};
-        uint32_t chars{0};
-        bool numeric{false};
-    };
-    void word(Rate& r, uint32_t w, std::vector<Report>& out);
-    void flush(Rate& r, std::vector<Report>& out);
-    Rate rates_[3]{{512}, {1200}, {2400}};
-    float dc_{0};
-};
-
-// AIS ship reports: 9600 baud GMSK in HDLC frames. Takes 48 kHz discriminator samples.
-class AisDecoder {
-public:
-    void push(const std::vector<float>& hz, std::vector<Report>& out);
-
-private:
-    void bit(int b, std::vector<Report>& out);
-    static bool parse(const uint8_t* d, size_t bits, Report& out);
-    double clock_{0};
-    float dc_{0};
-    int last_{0}, level_{0}, ones_{0}, bits_{0};
-    bool in_{false};
-    uint8_t byte_{0};
-    std::vector<uint8_t> frame_;
 };
 
 // ACARS: short text between aircraft and the ground, 2400 baud MSK sent as 1200 and 2400 Hz
@@ -247,7 +202,7 @@ private:
     bool aprs_on_{false}, sensor_on_{false}, balloon_on_{false}, dmr_on_{false}, morse_on_{false}, pager_on_{false}, ais_on_{false}, dcs_on_{false};
     AprsDecoder aprs_;
     PagerDecoder pager_;
-    AisDecoder ais_;
+    ShipDecoder ais_;
     AcarsDecoder acars_;
     MeterDecoder meter_;
     SstvDecoder sstv_;
