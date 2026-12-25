@@ -215,6 +215,27 @@ static void test_store() {
 }
 
 // The log is off until it is asked for, on one frequency at a time or on all.
+static void test_welcome_setting() {
+    const std::string dir = ".test-welcome";
+    std::remove((dir + "/settings.ini").c_str());
+    Store a(dir);
+    a.load();
+    CHECK(!a.settings.guided, "a new install shows the welcome");
+    a.save_settings();
+    Store b(dir);
+    b.load();
+    CHECK(!b.settings.guided, "and again when it was cut short");
+    b.settings.guided = true;
+    b.save_settings();
+    Store c(dir);
+    c.load();
+    CHECK(c.settings.guided, "but only until it was finished or skipped");
+    if (std::FILE* f = std::fopen((dir + "/settings.ini").c_str(), "w")) std::fputs("freq=446000000\n", f), std::fclose(f);
+    Store d(dir);
+    d.load();
+    CHECK(d.settings.guided, "someone updating from an older version is not shown it");
+}
+
 static void test_log_settings() {
     const std::string dir = ".test-log";
     (void)!std::system(("rm -rf " + dir).c_str());
@@ -2224,6 +2245,7 @@ int main(int argc, char** argv) {
     test_two_way();
     test_cleaner();
     test_log_settings();
+    test_welcome_setting();
     test_messages();
     test_faces();
     test_clips();
