@@ -936,6 +936,357 @@ void linked(Draw& d, int v) {
     d.hand(18, 74, kAmber, true);
 }
 
+// ---------------------------------------------------------------- TETRA
+
+constexpr Rgb kSlotInk[] = {kSky, kAmber, kMint, kViolet};
+
+void tetra_work(Draw& d, int v) {
+    static const char* n[] = {"Police", "Airport", "Tram", "Power"};
+    static const float at[][2] = {{44, 74}, {112, 74}, {216, 74}, {284, 74}};
+    const int turn = static_cast<int>(d.t / 2.2f) % 4;
+    if (v == 0) {
+        for (int i = 0; i < 4; ++i) {
+            const Rgb ink = kSlotInk[i];
+            const int x = 8 + i * 78;
+            d.c.round_rect(x, 32, 70, 54, 8, i == turn ? 0x1D2748 : kPanel);
+            d.hand(static_cast<float>(x) + 35, 60, ink, i == turn);
+            d.label(static_cast<float>(x) + 35, 72, n[i], i == turn ? kText : kDim, font_small);
+        }
+        return;
+    }
+    d.hills(0x18213E, 88, 5, 1);
+    d.tower(164, 78, kCoral, 34);
+    const float p = std::fmod(d.t, 4.f);
+    for (int i = 0; i < 4; ++i) {
+        const bool from = v == 2 ? i == 0 : i == turn, heard = v == 2 ? p > 0.9f : !from && i % 2 == turn % 2;
+        const Rgb ink = from ? kAmber : heard ? kMint : kLine;
+        d.hand(at[i][0], at[i][1], ink, from);
+        if (from) d.flow(at[i][0], at[i][1] - 18, 158, 46, kAmber);
+        else if (heard) d.flow(170, 46, at[i][0], at[i][1] - 18, kMint);
+    }
+    if (v == 1) d.label(164, 25, "base station", kDim);
+    else d.c.text_centre(font_small, 164, 24, p < 0.35f ? "press" : p < 0.9f ? "0.3 seconds" : "everybody hears it", p < 0.9f ? kAmber : kMint);
+}
+
+void tetra_slots(Draw& d, int v) {
+    Canvas& c = d.c;
+    if (v == 2) {  // eighteen rounds, the last of them without speech
+        const int k = static_cast<int>(d.t * 5) % 22;
+        for (int i = 0; i < 18; ++i) {
+            const int x = 10 + i * 17;
+            const bool last = i == 17;
+            c.round_rect(x, 38, 14, 26, 4, i > k ? kPanel : last ? kCoral : kAmber, i == k ? 255 : 170);
+            c.text_centre(font_tiny, x + 7, 45, std::to_string(i + 1), i > k ? kDim : kInk);
+        }
+        d.left(10, 72, k < 17 ? "speech, round after round" : "no speech: time and news from the station", k < 17 ? kAmber : kCoral, font_small);
+        c.text_right(font_tiny, 312, 25, "one second", kDim);
+        return;
+    }
+    const float shift = std::fmod(d.t * 22, 88.f);
+    d.left(8, 27, "On air", kDim);
+    c.clip(46, 312);
+    for (int i = -1; i < 14; ++i) {
+        const int s = (i + 4) % 4, x = 46 + static_cast<int>(static_cast<float>(i) * 22 - shift);
+        auto brick = [&](int y, int h, int alpha) {
+            const int x0 = std::max(46, x), x1 = std::min(312, x + 20);
+            if (x1 - x0 > 3) c.round_rect(x0, y, x1 - x0, h, 3, kSlotInk[s], alpha);
+        };
+        brick(25, 14, 255);
+        if (v == 0) brick(44 + s * 13, 10, 170);
+    }
+    c.unclip();
+    static const char* n[] = {"the network's own", "one talk", "another talk", "a third one"};
+    for (int s = 0; s < 4; ++s) {
+        const int y = 44 + s * 13;
+        d.left(8, y - 1, "Slot " + std::to_string(s + 1), kSlotInk[s]);
+        if (v == 1) {
+            c.round_rect(46, y, 266, 11, 3, kSlotInk[s], 215);
+            c.text_centre(font_tiny, 179, y - 1, n[s], kInk);
+            c.rect(46 + static_cast<int>(std::fmod(d.t * 60 + static_cast<float>(s) * 50, 262.f)), y, 3, 11, kText, 150);
+        }
+    }
+}
+
+void tetra_cell(Draw& d, int v) {
+    if (v == 0) {
+        const float x0 = 120, x1 = 200;
+        for (int y = 62; y < 94; y += 2)
+            for (int x = 0; x < 320; x += 4) {
+                const bool in = static_cast<float>(x) > x0 && static_cast<float>(x) < x1;
+                const float h = hash(x * 7 + (y / 2 - static_cast<int>(d.t * 12)) * 131);
+                d.c.rect(x, y, 4, 2, in ? mix(0xD63E5C, kAmber, h) : mix(kInk, 0x2B1B54, h));
+            }
+        d.curve(0, 319, kText, [&](float x) {
+            const float g = 3 * hash(static_cast<int>(x) + static_cast<int>(d.t * 12) * 977);
+            const float up = std::min(ease((x - x0 + 6) / 10), ease((x1 + 6 - x) / 10));
+            return 58 - g - 26 * up;
+        }, 1.4f, 2);
+        d.label(160, 44, "25 kHz", kAmber, font_small);
+        return;
+    }
+    d.tower(40, 88, kCoral, 48);
+    d.rings(40, 40, kCoral, 34);
+    static const char* a[][2] = {{"Country", "218"}, {"Network", "101"}, {"Colour code", "1"}};
+    static const char* b[][2] = {{"Answer on", "418.3875"}, {"Send with", "3 watts"}, {"The time is", "12:30"}};
+    const float p = std::fmod(d.t, 6.f);
+    for (int i = 0; i < 3; ++i) {
+        const float s = part(p, static_cast<float>(i) * 0.8f, 0.5f + static_cast<float>(i) * 0.8f);
+        if (s <= 0) continue;
+        const int x = 110 + static_cast<int>(20 * (1 - s)), y = 28 + i * 22;
+        d.c.round_rect(x, y, 196, 18, 6, kPanel, fade(s));
+        d.c.text(font_small, x + 8, y + 3, v == 1 ? a[i][0] : b[i][0], kDim);
+        d.c.text_right(font_small, x + 188, y + 3, v == 1 ? a[i][1] : b[i][1], kText);
+    }
+    d.flow(52, 44, 104, 58, kCoral);
+}
+
+void tetra_calls(Draw& d, int v) {
+    Canvas& c = d.c;
+    const float p = std::fmod(d.t, 6.f);
+    static const char* n[] = {"Main channel", "Second", "Third"};
+    for (int r = 0; r < 3; ++r) {
+        const int y = 28 + r * 22;
+        c.text(font_tiny, 8, y + 4, n[r], r ? kDim : kCoral);
+        for (int s = 0; s < 4; ++s) {
+            const int x = 74 + s * 60;
+            const bool control = r == 0 && s == 0, call = r == 1 && s == 2 && p > 2.4f && v != 0, busy = v == 2 && r == 2 && s == 1;
+            const Rgb ink = control ? kCoral : call ? kAmber : kViolet;
+            c.round_rect(x, y, 56, 17, 5, control || call || busy ? ink : kPanel, control ? 190 + static_cast<int>(60 * std::sin(d.t * 5)) : 255);
+            c.text_centre(font_tiny, x + 28, y + 3, control ? "control" : call ? "4001" : busy ? "4007" : "slot " + std::to_string(s + 1), control || call || busy ? kInk : kDim);
+        }
+    }
+    if (v == 0) {
+        static const char* say[] = {"4001: call from 99901", "99907 has signed in", "4007: call from 99930"};
+        d.bubble(136, 27, say[static_cast<int>(d.t / 1.8f) % 3], kText);
+    } else if (v == 1 && p < 2.6f) {
+        const float k = part(p, 1.4f, 2.6f);
+        d.hand(102 + 120 * k, 46 + 22 * k, kAmber);
+        if (p < 1.4f) d.bubble(136, 27, "4001: second, slot 3", kText);
+    }
+}
+
+void tetra_turns(Draw& d, int v) {
+    static const float turn[] = {45, 135, -135, -45};
+    static const char* bits[] = {"00", "01", "11", "10"};
+    const int n = static_cast<int>(d.t / 1.1f);
+    const float cx = 70, cy = 59;
+    if (v == 0) {
+        // The wave itself, and a hand that shows its phase.
+        float now = 0;
+        for (int i = 0; i < n; ++i) now += turn[static_cast<int>(hash(i + 3) * 3.99f)];
+        const int k = static_cast<int>(hash(n + 3) * 3.99f);
+        now += turn[k] * ease(frac(d.t / 1.1f) * 2);
+        const float a = now * kPi / 180;
+        d.c.ring(cx, cy, 28, 1.4f, kLine);
+        d.c.line(cx, cy, cx + 28 * std::cos(a), cy - 28 * std::sin(a), 2.4f, kAmber);
+        d.c.disc(cx + 28 * std::cos(a), cy - 28 * std::sin(a), 4, kText);
+        d.sine(130, 306, 50, 14, 44, d.t * 0.8f - a / (2 * kPi), kAmber);
+        d.label(218, 74, std::string(k == 0 || k == 3 ? "a small turn " : "a large turn ") + (k < 2 ? "to the left" : "to the right"), kText, font_small);
+        return;
+    }
+    d.c.ring(cx, cy, 28, 1.2f, kLine);
+    d.c.line(cx - 34, cy, cx + 34, cy, 1, kLine), d.c.line(cx, cy - 34, cx, cy + 34, 1, kLine);
+    if (v == 1) {
+        const int k = static_cast<int>(hash(n) * 3.99f);
+        for (int i = 0; i < 4; ++i) {
+            const float a = turn[i] * kPi / 180, x = cx + 28 * std::cos(a), y = cy - 28 * std::sin(a);
+            d.c.disc(x, y, i == k ? 6.f : 3.f, i == k ? kAmber : kDim);
+            d.label(cx + 46 * std::cos(a), cy - 34 * std::sin(a) - 6, bits[i], i == k ? kAmber : kDim, font_small);
+        }
+        for (int i = 0; i < 6; ++i) {
+            const int j = static_cast<int>(hash(n - 5 + i) * 3.99f);
+            if (n - 5 + i >= 0) d.c.text_centre(font_title, 156 + i * 28, 40, bits[j], i == 5 ? kAmber : kDim);
+        }
+        d.label(226, 66, "18 000 turns a second", kDim, font_small);
+        return;
+    }
+    const float wide = 2 + 9 * (0.5f - 0.5f * std::cos(d.t * 0.9f));
+    for (int i = 0; i < 140; ++i) {
+        const float a = turn[i % 4] * kPi / 180;
+        const int seed = i + static_cast<int>(d.t * 8) * 200;
+        const float r = std::sqrt(hash(seed)) * wide, w = hash(seed + 7777) * 2 * kPi;
+        d.c.disc(cx + 28 * std::cos(a) + r * std::cos(w), cy - 28 * std::sin(a) + r * std::sin(w), 1.1f, kAmber, 190);
+    }
+    d.left(140, 38, wide < 5 ? "clean" : wide < 8 ? "some noise" : "a lot of noise", wide < 5 ? kMint : wide < 8 ? kAmber : kRose, font_title);
+    d.c.round_rect(140, 64, 160, 8, 4, kPanel);
+    d.c.round_rect(140, 64, std::max(8, static_cast<int>(160 * (1 - (wide - 2) / 10))), 8, 4, kMint);
+    d.left(140, 75, "bits that arrive right", kDim);
+}
+
+void tetra_voice(Draw& d, int v) {
+    if (v == 2) {
+        const int k = static_cast<int>(d.t / 0.6f) % 8;
+        for (int i = 0; i < 8; ++i) {
+            const int x = 12 + i * 38;
+            const bool bad = i == 4, here = i <= k;
+            d.c.round_rect(x, 34, 34, 22, 5, !here ? kPanel : bad ? kRose : kMint, i == k ? 255 : 150);
+            if (here) d.voice(x + 5, 24, 45, 14, kInk, true, static_cast<float>(bad ? 3 : i));
+        }
+        d.left(12, 66, k == 4 ? "broken: the last sound is held" : "arrived well", k == 4 ? kRose : kMint, font_small);
+        return;
+    }
+    // Pulses, and the mouth they go through.
+    d.left(10, 26, "pulses", kDim), d.left(128, 26, "shape of the mouth", kDim), d.left(250, 26, "voice", kDim);
+    const float shift = std::fmod(d.t * 14, 26.f);
+    for (int i = 0; i < 4; ++i) {
+        const float x = 14 + static_cast<float>(i) * 26 + shift;
+        if (x > 98) continue;
+        d.c.line(x, 62, x, 62 - 22 * (0.6f + 0.4f * hash(i - static_cast<int>(d.t * 14 / 26) + 99)), 2, kAmber);
+        d.c.line(x + 9, 62, x + 9, 70, 1.6f, kAmber, 180);
+    }
+    d.c.rect(10, 62, 92, 1, kLine);
+    d.c.round_rect(122, 38, 92, 42, 8, kPanel);
+    const float m = std::sin(d.t * 1.3f);
+    d.curve(128, 208, kSky, [&](float x) {
+        const float a = (x - 142 - 5 * m) / 9, b = (x - 172 + 9 * m) / 8, e = (x - 196) / 9;
+        return 75 - 28 * std::exp(-a * a) - 20 * std::exp(-b * b) - 11 * std::exp(-e * e);
+    }, 2);
+    d.flow(104, 59, 119, 59, kAmber), d.flow(217, 59, 232, 59, kSky);
+    d.voice(238, 72, 59, 44, kMint);
+    d.label(160, 82, v ? "played through the same shape" : "137 bits every 30 milliseconds", v ? kMint : kAmber);
+}
+
+void tetra_echo(Draw& d, int v) {
+    if (v == 0) {
+        d.c.fill({{96, 95}, {150, 34}, {178, 58}, {196, 48}, {240, 95}}, 0x18213E);
+        d.tower(30, 88, kCoral, 40);
+        d.hand(290, 78, kAmber);
+        d.flow(36, 50, 282, 66, kAmber, true, -4);
+        d.flow(36, 46, 148, 34, kRose), d.flow(152, 34, 284, 60, kRose);
+        d.label(204, 25, "the long way", kRose), d.label(100, 72, "straight", kAmber);
+        return;
+    }
+    const float late = 22, y = v == 1 ? 42 : 36;
+    static const char* bits[] = {"00", "11", "01", "10", "00", "01", "11", "10"};
+    const float shift = std::fmod(d.t * 12, 42.f);
+    const int first = static_cast<int>(d.t * 12 / 42);
+    d.c.clip(62, 312);
+    const float gone = v == 2 ? part(std::fmod(d.t, 6.f), 1.5f, 3.5f) : 0;
+    for (int i = -1; i < 8; ++i) {
+        const float x = 62 + static_cast<float>(i) * 42 - shift + 42;
+        auto brick = [&](float at, float top, Rgb ink, int alpha, bool say) {
+            const int a = std::max(62, static_cast<int>(at)), b = std::min(312, static_cast<int>(at) + 39);
+            if (b - a < 4) return;
+            d.c.round_rect(a, static_cast<int>(top), b - a, 18, 4, ink, alpha);
+            if (say) d.c.text_centre(font_small, static_cast<int>(at) + 20, static_cast<int>(top) + 3, bits[(first + i + 8) % 8], kInk);
+        };
+        brick(x, y, kAmber, 255, true);
+        brick(x + late, y, kRose, static_cast<int>(130 * (1 - gone)), false);
+        if (v == 1) brick(x + late, 66, kRose, 150, true);
+    }
+    d.c.unclip();
+    d.left(8, static_cast<int>(y) + 3, "you hear", kDim);
+    if (v == 1) d.left(8, 69, "the echo", kRose);
+    else d.left(62, 66, gone < 0.1f ? "learning the echo" : gone < 0.95f ? "taking it out" : "clear again", gone < 0.95f ? kAmber : kMint, font_title);
+}
+
+void tetra_lock(Draw& d, int v) {
+    if (v == 0) {
+        static const char* n[] = {"Police", "Trams"};
+        for (int i = 0; i < 2; ++i) {
+            const int x = 10 + i * 154;
+            d.c.round_rect(x, 30, 146, 58, 8, kPanel);
+            d.lock(static_cast<float>(x) + 20, 48, i ? kMint : kRose, i);
+            d.left(x + 38, 38, n[i], kText, font_title);
+            if (i) d.voice(x + 12, 122, 72, 22, kMint);
+            else for (int k = 0; k < 24; ++k) {
+                const int h = 3 + static_cast<int>(18 * hash(k + static_cast<int>(d.t * 12) * 41));
+                d.c.rect(x + 12 + k * 5, 72 - h / 2, 3, h, kRose, 180);
+            }
+        }
+        return;
+    }
+    if (v == 1) {
+        const int k = static_cast<int>(d.t / 1.5f) % 3;
+        static const char* n[] = {"Call for 4001", "Text for 99902", "Call for 4100"};
+        for (int i = 0; i < 3; ++i) {
+            const int y = 28 + i * 22;
+            const bool shut = i == 2;
+            d.c.round_rect(20, y, 280, 18, 6, i == k ? 0x1D2748 : kPanel);
+            d.c.text(font_small, 30, y + 3, n[i], kText);
+            d.c.round_rect(222, y + 3, 70, 12, 5, shut ? kRose : kMint, i <= k ? 255 : 60);
+            d.label(257, static_cast<float>(y) + 3, shut ? "mark: locked" : "mark: open", kInk);
+        }
+        return;
+    }
+    d.lock(48, 62, kRose);
+    d.c.text(font_title, 76, 34, "Encrypted call", kText);
+    d.c.text(font_small, 76, 54, "Slot 3, " + std::to_string(1 + static_cast<int>(d.t) % 60) + " seconds", kDim);
+    d.c.round_rect(76, 74, 220, 10, 4, kPanel);
+    d.c.round_rect(296 - std::min(216, 20 + static_cast<int>(d.t * 12)), 74, std::min(216, 20 + static_cast<int>(d.t * 12)), 10, 4, kRose);
+}
+
+void tetra_screen(Draw& d, int v) {
+    Canvas& c = d.c;
+    const int k = static_cast<int>(d.t / 2) % 3;
+    if (v == 1) {
+        static const char* n[] = {"Now on 428.8875: group 4001", "Neighbours: 427.1125, 429.6375", "Network time: 12:30"};
+        c.round_rect(8, 34, 304, 46, 8, kPanel);
+        c.text(font_small, 18, 40, "Bosnia and Herzegovina, network 101", kText);
+        c.text_right(font_tiny, 304, 42, "Area 101", kDim);
+        c.text(font_small, 18, 59, n[k], k ? kDim : kAmber);
+        c.round_rect(18, 76, std::max(4, static_cast<int>(284 * frac(d.t / 2))), 2, 1, kLine);
+        return;
+    }
+    if (v == 2) {
+        static const char* key[] = {"I", "J", "X"};
+        static const char* what[] = {"Everything about it", "Messages", "Keep the calls"};
+        for (int i = 0; i < 3; ++i) {
+            const int x = 8 + i * 104;
+            c.round_rect(x, 32, 96, 54, 8, i == k ? 0x1D2748 : kPanel);
+            c.round_rect(x + 36, 40, 24, 22, 6, i == k ? kAmber : kLine);
+            c.text_centre(font_title, x + 48, 42, key[i], i == k ? kInk : kText);
+            c.text_centre(font_tiny, x + 48, 68, what[i], i == k ? kText : kDim);
+        }
+        return;
+    }
+    static const char* right[] = {"control", "", "", "free"};
+    for (int i = 0; i < 4; ++i) {
+        const int y = 27 + i * 17, end = 312;
+        c.text(font_tiny, 8, y + 1, "Slot " + std::to_string(i + 1), i == 1 || i == 2 ? kText : kDim);
+        c.round_rect(46, y, 266, 14, 4, kPanel);
+        c.text_right(font_tiny, 308, y + 1, right[i], i ? kDim : kSky);
+        if (i == 1) {
+            const int w = std::min(150, 20 + static_cast<int>(d.t * 9));
+            c.round_rect(end - w, y, w, 14, 4, kAmber);
+            if (w > 50) c.text(font_pill, end - w + 5, y + 1, "99901", kInk);
+            c.round_rect(end - w - 76, y + 2, 70, 10, 3, kSky, 200);
+            c.text(font_pill, end - w - 70, y + 1, "99902", kInk);
+        }
+        if (i == 2) {
+            const int w = std::min(110, 8 + static_cast<int>(d.t * 9));
+            c.round_rect(end - w, y, w, 14, 4, kRose);
+        }
+    }
+}
+
+void tetra_roam(Draw& d, int v) {
+    if (v == 2) {
+        d.c.fill({{20, 95}, {90, 34}, {160, 30}, {232, 36}, {300, 95}}, 0x18213E);
+        d.hand(110, 78, kAmber, std::fmod(d.t, 4.f) < 2), d.hand(214, 78, kSky, std::fmod(d.t, 4.f) >= 2);
+        const bool left = std::fmod(d.t, 4.f) < 2;
+        d.flow(left ? 122.f : 204.f, 70, left ? 204.f : 122.f, 70, left ? kAmber : kSky);
+        d.label(160, 40, "no station down here", kDim);
+        return;
+    }
+    static const float at[] = {50, 160, 270};
+    static const char* n[] = {"428.3875", "427.1125", "429.6375"};
+    const float x = 160 - 130 * std::cos(d.t * 0.5f);
+    const int near = x < 105 ? 0 : x < 215 ? 1 : 2;
+    d.c.rect(8, 91, 304, 1, kLine);
+    for (int i = 0; i < 3; ++i) {
+        const bool on = v == 0 ? i == near : static_cast<int>(d.t / 1.6f) % 3 == i;
+        d.tower(at[i], 76, on ? kCoral : kDim, 24);
+        if (on) d.rings(at[i], 52, kCoral, 14);
+        d.label(at[i], 24, n[i], on ? kText : kDim);
+    }
+    if (v == 0) {
+        d.c.round_rect(static_cast<int>(x) - 11, 82, 22, 8, 3, kAmber);
+        d.c.disc(x - 6, 91, 2.6f, kText), d.c.disc(x + 6, 91, 2.6f, kText);
+        d.flow(x, 80, at[near], 56, kAmber);
+    }
+}
+
 // ---------------------------------------------------------------- aircraft
 
 void sky(Draw& d, int v) {
@@ -1209,7 +1560,7 @@ void satellite(Draw& d, int) {
 }
 
 void closed(Draw& d, int v) {
-    static const char* n[] = {"Phones", "Police", "TETRA", "Your voice?"};
+    static const char* n[] = {"Phones", "Police", "Car keys", "Your voice?"};
     if (v == 2) {
         static const char* q[] = {"Listen?", "Record?", "Pass on?"};
         for (int i = 0; i < 3; ++i) d.box(14 + i * 100, 42, 92, 26, q[i], kAmber, static_cast<int>(d.t / 1.2f) % 3 == i);
@@ -1392,6 +1743,16 @@ void draw_scene(Canvas& c, Scene s, int v, float t) {
         case Scene::Lock: lock_scene(d, v); break;
         case Scene::DmrData: dmr_data(d, v); break;
         case Scene::Linked: linked(d, v); break;
+        case Scene::TetraWork: tetra_work(d, v); break;
+        case Scene::TetraSlots: tetra_slots(d, v); break;
+        case Scene::TetraCell: tetra_cell(d, v); break;
+        case Scene::TetraCalls: tetra_calls(d, v); break;
+        case Scene::TetraTurns: tetra_turns(d, v); break;
+        case Scene::TetraVoice: tetra_voice(d, v); break;
+        case Scene::TetraEcho: tetra_echo(d, v); break;
+        case Scene::TetraLock: tetra_lock(d, v); break;
+        case Scene::TetraScreen: tetra_screen(d, v); break;
+        case Scene::TetraRoam: tetra_roam(d, v); break;
         case Scene::Sky: sky(d, v); break;
         case Scene::Handoff: handoff(d, v); break;
         case Scene::BothHeard: both_heard(d, v); break;

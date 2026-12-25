@@ -448,7 +448,7 @@ private:
             s.burst = next ? slot - 1 : slot;
             while (s.levels.size() < 2 * n) {
                 uint8_t bits[tetra::kSlotBits];
-                tetra::SimCell::slot(s.burst + static_cast<long>(s.levels.size()) / n, *s.name != 0, bits);
+                tetra::SimCell::slot(s.burst + static_cast<long>(s.levels.size()) / n, s.freq != tetra::SimCell::kMain, bits);
                 for (int i = 0; i < n; ++i) {
                     s.before = std::fmod(s.before + 8 + static_cast<float>(tetra::SimCell::turn(bits + 2 * i)), 8.f);
                     s.levels.push_back(s.before);

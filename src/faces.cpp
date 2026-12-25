@@ -544,7 +544,7 @@ void Ui::face_tetra(Canvas& c) {
         if (locked(at)) {
             padlock(c, 11, 26, kRose);
             c.text(font_head, 50, 22, coded > 1 ? std::to_string(coded) + " encrypted calls" : "Encrypted call", kText);
-            const std::string who = now->who ? "Radio " + std::to_string(now->who) + (to.empty() ? "" : " to " + to) : to.empty() ? "The network hides who is calling, too" : "To " + to;
+            const std::string who = now->who ? "Radio " + std::to_string(now->who) + (to.empty() ? "" : " to " + to) : to.empty() ? l.is_main ? "The network hides who is calling, too" : "Who is calling is only said on the main channel" : "To " + to;
             c.text(font_small, 50, 49, Canvas::fit(font_small, who, 262), kDim);
             c.text_right(font_mono, 312, 28, time, kDim);
         } else {
@@ -591,7 +591,7 @@ void Ui::face_tetra(Canvas& c) {
     }
     const auto& [text, ink] = say[static_cast<size_t>(millis() / 5000) % say.size()];
     c.text(font_small, 8, 141, Canvas::fit(font_small, text, 304), ink);
-    hints(c, "J Messages|I About|H Learn|" I_UP I_DOWN " Seek" + log_hint, true);
+    hints(c, I_ENTER " About|J Messages|H Learn|" I_UP I_DOWN " Seek" + log_hint, true);
 }
 
 // The four points of a TETRA signal: how far the wave turned from one symbol to the next.

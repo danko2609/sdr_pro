@@ -817,23 +817,51 @@ void TetraDecoder::short_data(Bits& r, uint32_t from, uint32_t to) {
         if (!text.empty()) note(false, sender, "\"" + text + "\"" + towards);
         return;
     }
-    if (app == 0x0A && r.left >= 67 && r.get(2) == 0) {  // where the radio is
-        static const char* old[] = {"", ", under 30 min old", ", under an hour old", ", old"};
-        const uint32_t age = r.get(2);
-        const auto sign = [](uint32_t v, int bits) { return static_cast<double>(v >> (bits - 1) & 1 ? static_cast<int32_t>(v) - (1 << bits) : static_cast<int32_t>(v)); };
-        const double lon = sign(r.get(25), 25) * 360 / (1 << 25), lat = sign(r.get(24), 24) * 180 / (1 << 24);
-        const uint32_t miss = r.get(3), speed = r.get(7);
-        static const char* ways[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
-        const uint32_t way = r.get(4);
-        if (miss == 7 || std::fabs(lat) > 90) return note(false, sender, "Does not know where it is");
-        const double kmh = speed < 29 ? speed : 16 * std::pow(1.038, static_cast<double>(speed) - 13);
-        char t[160];
-        std::snprintf(t, sizeof t, "Position: %.5f %c, %.5f %c", std::fabs(lat), lat < 0 ? 'S' : 'N', std::fabs(lon), lon < 0 ? 'W' : 'E');
-        std::string text = t;
-        if (speed && speed < 127) std::snprintf(t, sizeof t, ", moving %s at %.0f km/h", ways[(way + 1) / 2 % 8], kmh), text += t;
-        return note(false, sender, text + old[age]);
+    if (app == 0x0A && r.left >= 6) {  // about where radios are (TS 100 392-18-1)
+        const auto place = [&r](bool& there) {
+            const auto part = [&r](int bits, double turn) {
+                const uint32_t v = r.get(bits);
+                return (v >> (bits - 1) & 1 ? static_cast<double>(v) - static_cast<double>(1u << bits) : static_cast<double>(v)) * turn / static_cast<double>(1u << bits);
+            };
+            const double lon = part(25, 360), lat = part(24, 180);
+            there = std::fabs(lat) <= 90;
+            char t[80];
+            std::snprintf(t, sizeof t, "Position: %.5f %c, %.5f %c", std::fabs(lat), lat < 0 ? 'S' : 'N', std::fabs(lon), lon < 0 ? 'W' : 'E');
+            return std::string(t);
+        };
+        static const char* old[] = {"", ", under 5 min old", ", under 30 min old", ""};
+        const uint32_t type = r.get(2);
+        bool there = false;
+        if (type == 0 && r.left >= 65) {
+            const uint32_t age = r.get(2);
+            std::string text = place(there);
+            const uint32_t miss = r.get(3), speed = r.get(7), way = r.get(4);
+            if (miss == 7 || !there) return note(false, sender, "Does not know where it is");
+            static const char* ways[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+            const double kmh = speed < 29 ? speed : 16 * std::pow(1.038, static_cast<double>(speed) - 13);
+            char t[60];
+            if (speed && speed < 127) std::snprintf(t, sizeof t, ", moving %s at %.0f km/h", ways[(way + 1) / 2 % 8], kmh), text += t;
+            return note(false, sender, text + old[age]);
+        }
+        if (type == 1) {
+            const uint32_t kind = r.get(4);
+            if (kind == 3) {
+                const uint32_t timed = r.get(2), age = timed == 1 ? r.get(2) : 0;
+                if (timed == 2) r.get(22);
+                const uint32_t shape = r.get(4);
+                if (shape == 0) return note(false, sender, "Does not know where it is");
+                if (shape <= 10 && r.left >= 49) {
+                    const std::string text = place(there);
+                    if (there) return note(false, sender, text + old[age]);
+                }
+            }
+            static const char* about[] = {nullptr, "Asks for the position now", nullptr, "Position report", "Position received", "Settings for position reports", "Sets when to report the position", "Ends a rule for position reports",
+                                          "Rules for position reports", "Settings for position reports", "Switches position reports on or off", "Changes position reports for a while", "Asks for stored positions", nullptr, nullptr, nullptr};
+            if (about[kind]) return note(false, sender, about[kind] + towards);
+        }
+        return note(false, sender, "Message about positions" + towards);
     }
-    const char* what = app == 0x0A ? "Long position report" : app == 8 || app == 0x88 ? "Encrypted message" : app == 1 ? "New keys for encryption" : app == 3 || app == 0x83 ? "Position, in a maker's own form" : app == 12 || app == 0x8C ? "Part of a long message" : nullptr;
+    const char* what = app == 8 || app == 0x88 ? "Encrypted message" : app == 1 ? "New keys for encryption" : app == 3 || app == 0x83 ? "Position, in a maker's own form" : app == 12 || app == 0x8C ? "Part of a long message" : nullptr;
     note(false, sender, (what ? std::string(what) : "Data of kind " + std::to_string(app) + ", " + std::to_string(length / 8) + " bytes") + towards);
 }
 
@@ -895,13 +923,13 @@ std::vector<TetraDecoder::Fact> TetraDecoder::lesson() const {
     else if (coded) out.push_back({"Right now: an encrypted call", "Someone is talking, but the speech is locked with a secret key. SDR Pro stays silent and shows only what is sent openly."});
     else out.push_back({"Right now: nobody is talking", "The base station never stops sending. Radios use its signal to keep time and to know that they are in range."});
     out.push_back({"What TETRA is", "A digital radio network for work that cannot wait: police, ambulances, airports, trams, power companies. It works like a small phone network with groups instead of numbers."});
-    out.push_back({network(mcc_, mnc_), "Each network sends its country and its own number in the clear, 70 times a minute, so radios know whom they have found. Colour code " + std::to_string(colour_) + " tells apart stations of one network that share a frequency."});
+    out.push_back({network(mcc_, mnc_), "Each network sends its country and its own number in the clear, over and over, so radios know whom they have found. Colour code " + std::to_string(colour_) + " tells apart stations of one network that share a frequency."});
     if (main_ > 0) {
         const bool is = std::fabs(main_ - freq) < 9e3;
         out.push_back({is ? "This is the cell's main channel" : "Main channel: " + mhz(main_), is ? "All calls are announced here in slot 1. The talking is often on another frequency; the call list says where." : "This frequency only carries calls. Who calls whom is announced on the main channel."});
     }
     if (uplink_ > 0) out.push_back({"Radios answer on " + mhz(uplink_), "You hear the base station, which repeats everybody. The radios themselves send on this other frequency, and are only heard close by."});
-    out.push_back({"Four time slots", slots + "The four take turns 70 times a second, so four calls fit on one frequency."});
+    out.push_back({"Four time slots", slots + "They take turns, 14 milliseconds each, so four calls fit on one frequency."});
     for (const Timeslot& t : ts_) {
         if (t.lane.use != Use::Voice || !t.lane.to) continue;
         out.push_back({"Slot " + std::to_string(&t - ts_ + 1) + ": " + who(t.lane.to, t.lane.group), (t.lane.from ? "Radio " + std::to_string(t.lane.from) + " is talking. " : std::string()) + (t.lane.group ? "Everyone whose radio follows this group hears it, wherever they are in the network." : "One radio calls one other, like a phone call.")});

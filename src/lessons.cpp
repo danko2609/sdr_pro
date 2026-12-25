@@ -112,7 +112,7 @@ const std::vector<Chapter>& chapters() {
                 {S::Spelling, 1, "You will hear it in callsigns. Amateurs, pilots and ships all use the same 26 words, whatever language they speak."},
                 {S::Spelling, 2, "An amateur callsign begins with its country. E7 is Bosnia and Herzegovina, 9A Croatia, S5 Slovenia, YU Serbia, DL Germany."}},
                 "Echo Seven Alfa is", {"E7A", "A7E", "EA7"}, 0, "Each word stands for its first letter."},
-            {"trunked", "Networks that hop", "trunk trunking control channel tier iii tetra", {
+            {"trunked", "Networks that hop", "trunk trunking control channel tier iii", {
                 {S::Trunk, 0, "Large networks share a handful of channels. One of them, the control channel, sends all the time and tells each radio where to go."},
                 {S::Trunk, 1, "A call gets whichever channel is free, and the next answer may be on another. That is why a talk can stop in the middle."},
                 {S::Trunk, 2, "The channel that never goes quiet and only buzzes is the control channel. The voices are on its neighbours."}},
@@ -187,6 +187,68 @@ const std::vector<Chapter>& chapters() {
                 {S::Linked, 1, "So a small radio in Mostar can talk to Japan. The last stretch is always radio, the long way is cable."},
                 {S::Linked, 2, "A group you call can stay switched on for some minutes. That is why far voices suddenly appear on a local repeater."}},
                 "How does a hand radio reach another country?", {"By satellite", "Through linked repeaters", "With more power"}, 1, "The internet covers the distance between the repeaters.", Now::Group}}},
+        {"TETRA", {
+            {"tetra", "What TETRA is", "tetra trunked radio emergency police ambulance airport tram network", {
+                {S::TetraWork, 0, "A digital radio network for work that cannot wait: police, ambulance, airports, trams. The name is short for Terrestrial Trunked Radio."},
+                {S::TetraWork, 1, "It works like a small phone network of its own. A base station on a hill serves an area, and radios press to talk instead of dialling."},
+                {S::TetraWork, 2, "A call is set up in about a third of a second, and one press can reach hundreds of people. No phone does that."}},
+                "What is TETRA made for?", {"Teams at work", "Music", "Satellites"}, 0, "One press, and the whole group hears it at once.", Now::Network},
+            {"tetraslots", "Four in one", "slot timeslot tdma frame multiframe four", {
+                {S::TetraSlots, 0, "Four slots share one frequency, 25 kHz wide. Each has it for 14 milliseconds, then the next. DMR does the same with two."},
+                {S::TetraSlots, 1, "The receiver puts the pieces of one slot in a row, and a call sounds unbroken. So four calls fit where one used to be."},
+                {S::TetraSlots, 2, "Every 18th round carries no speech. It keeps everybody in step and brings news. The voice does not miss it, because it is sent a little faster."}},
+                "How many calls fit on one TETRA frequency?", {"Two", "Four", "Eighteen"}, 1, "Four time slots, so four calls at once.", Now::Slots},
+            {"tetracell", "Always on the air", "base station cell mcc mnc colour code country network always on carrier", {
+                {S::TetraCell, 0, "A TETRA base sends day and night, also when nobody talks. In the waterfall it is a steady band, 25 kHz wide and flat on top."},
+                {S::TetraCell, 1, "Again and again it says who it is: the country, the number of the network and a colour code. 218 is Bosnia and Herzegovina."},
+                {S::TetraCell, 2, "It also tells where radios may answer, how strongly they may send, and what the time is. All of that is open for anyone to read."}},
+                "A flat steady band near 420 MHz is most likely", {"A lost phone", "A fault", "A TETRA station"}, 2, "It never pauses, because radios keep time by it.", Now::Network},
+            {"tetramain", "The main channel", "control channel main announce call setup carrier follow", {
+                {S::TetraCalls, 0, "A station often has several frequencies, but only one main channel. There, in slot 1, every call is announced."},
+                {S::TetraCalls, 1, "'Group 4001, go to the second frequency, slot 3.' The radios of that group jump there and hear the call. The others stay."},
+                {S::TetraCalls, 2, "So a frequency can be strong and yet silent. SDR Pro shows which one is the main channel, and where the calls are."}},
+                "Where is a call announced?", {"In slot 1 of the main channel", "On every frequency", "By telephone"}, 0, "All waiting radios listen there.", Now::Main},
+            {"tetragroups", "Groups and numbers", "group ssi issi gssi number radio private call emergency", {
+                {S::Group, 0, "Every radio and every group has a number of up to eight digits. A call goes to a group, and all its radios open at once."},
+                {S::Group, 2, "A radio can also call a single other one, almost like a phone. The red button starts an emergency call, which goes before all others."},
+                {S::TetraCalls, 1, "There is no public list of names. SDR Pro shows the numbers, gives each talker a colour, and marks an emergency."}},
+                "What does a number like 4001 stand for?", {"A frequency", "A group or a radio", "A password"}, 1, "Only the network knows who stands behind it.", Now::Group},
+            {"tetraturns", "Four turns", "phase dqpsk psk constellation symbol points raw", {
+                {S::TetraTurns, 0, "DMR changes its frequency. TETRA turns the phase of the wave instead: a small or a large turn, to the left or to the right."},
+                {S::TetraTurns, 1, "Four turns stand for two bits: 00, 01, 10 or 11. With 18 000 turns a second that makes 36 000 bits."},
+                {S::TetraTurns, 2, "Drawn as dots, a clean signal gives four tight clouds. Noise spreads them. Press Tab, then Z on a TETRA channel to see it live."}},
+                "What carries the bits in TETRA?", {"How loud the wave is", "Turns of the wave", "Its colour"}, 1, "How far the wave turned says which two bits were sent."},
+            {"tetravoice", "A voice in 137 bits", "acelp codec speech vocoder voice", {
+                {S::TetraVoice, 0, "Speech is cut into pieces of 30 milliseconds. Of each, only 137 bits are sent: the shape of the mouth, the pitch, and a few pulses."},
+                {S::TetraVoice, 1, "The receiver sends the pulses through a filter shaped like that mouth. It is closer to the real sound than DMR, which only describes it."},
+                {S::TetraVoice, 2, "The bits that matter most get the best protection. If they still arrive broken, the last sound is held for a moment, so there is no crack."}},
+                "What does a TETRA radio send of a voice?", {"A recording", "Written words", "Shape, pitch and pulses"}, 2, "From these the voice is built again at the other end.", Now::Speech},
+            {"tetraecho", "Echoes between hills", "echo multipath reflection equalizer fading blur mountain", {
+                {S::TetraEcho, 0, "A signal also reaches you by way of hills and houses. That is a longer path, so a copy arrives a few millionths of a second late."},
+                {S::TetraEcho, 1, "The copy lies over the next symbol and blurs it. Then the signal is strong, and still full of mistakes."},
+                {S::TetraEcho, 2, "SDR Pro learns the echo and takes it out again. If the reception stays poor, move the antenna by half a metre. Often that is enough."}},
+                "A signal is strong but full of mistakes. Perhaps", {"An echo blurs it", "The battery is low", "It is too far away"}, 0, "Strength alone is not everything: the copies have to fit.", Now::Strength},
+            {"tetradata", "Texts, places, sign-ins", "sds text message status position lip gps register sign in", {
+                {S::DmrData, 0, "Radios send short texts and status numbers, such as 'on the way' or 'arrived'. When switched on they sign in to the network."},
+                {S::DmrData, 1, "Many report where they are. If a network sends that openly, SDR Pro reads it, keeps it in the messages, and puts it on the map."},
+                {S::TetraCalls, 0, "Such news travels on the main channel, between the call announcements. So that is the place to wait for it. J shows what came in."}},
+                "Where do most messages appear?", {"On the main channel", "In slot 4 only", "On FM radio"}, 0, "Radios that are not in a call listen there."},
+            {"tetralock", "Open or encrypted", "encryption encrypted key open lock tea secret", {
+                {S::TetraLock, 0, "Police and ambulance networks mostly lock everything with keys that change. Companies often do not: then the speech is open."},
+                {S::TetraLock, 1, "The station itself says whether it offers encryption, and most messages carry a mark that says if they are locked. SDR Pro reads both."},
+                {S::TetraLock, 2, "A locked call stays silent and gets a padlock. SDR Pro does not try to open it. Often even the numbers are hidden."},
+                {S::Closed, 2, "Open does not mean that you may use it. What you overhear is often not meant for you, and the rules differ by country."}},
+                "How does SDR Pro treat a locked call?", {"It opens it", "It marks it and stays silent", "It records it"}, 1, "Without the key there is nothing to hear, and it is not ours to open.", Now::Speech},
+            {"tetrascreen", "Reading the screen", "screen lane control free slot help", {
+                {S::TetraScreen, 0, "Four lanes, one for each slot. A bar is a call, with a colour for each talker, and red for an encrypted one. 'Control' is the network's own talk."},
+                {S::TetraScreen, 1, "Below is the network: country, number and area. The last line changes: where the calls are, neighbours, the time, new messages."},
+                {S::TetraScreen, 2, "Press Enter, then I for everything the station says. J has the messages, and Tab, then X keeps the calls you hear."}},
+                "What does a red bar mean?", {"A fault", "The strongest call", "An encrypted call"}, 2, "It is there, but locked.", Now::Slots},
+            {"tetraroam", "Moving about", "roaming neighbour handover area direct mode dmo gateway cell", {
+                {S::TetraRoam, 0, "Each station lists its neighbours. A radio on the move measures them and changes over by itself before the signal gets too weak."},
+                {S::TetraRoam, 1, "SDR Pro shows that list as well. Tune to a neighbour: you may receive it too, and other calls are heard there."},
+                {S::TetraRoam, 2, "Without any station, in a tunnel or a valley, radios talk straight to each other. That is direct mode. SDR Pro follows stations only."}},
+                "What does a radio do when it leaves an area?", {"It switches off", "It changes to a neighbour", "It gets louder"}, 1, "It knows the neighbours from the list the station sends.", Now::Main}}},
         {"Aircraft", {
             {"sky", "Why you hear the plane", "aircraft plane pilot tower range altitude", {
                 {S::Sky, 0, "An aircraft at 10 kilometres height sees more than 350 kilometres in every direction. Nothing stands between it and you."},
@@ -249,7 +311,7 @@ const std::vector<Chapter>& chapters() {
                 {S::Picture, 1, "The space station does it now and then on 145.800 MHz. Then a simple antenna is enough, because it flies right above you."},
                 {S::Satellite, 0, "Weather satellites circle over the poles and send the ground below them live, near 137 MHz. A pass lasts about ten minutes."}},
                 "In slow-scan TV a high tone means", {"A bright dot", "A dark dot", "The end"}, 0, "Brightness is turned into pitch.", Now::None, Sample::Sstv, 145.8e6},
-            {"closed", "What stays closed", "encrypted tetra gsm phone police law legal", {
+            {"closed", "What stays closed", "encrypted gsm phone police law legal", {
                 {S::Closed, 0, "Phones, police radio and many company networks are encrypted. You can see that they are there, and nothing more."},
                 {S::Closed, 1, "SDR Pro names them and leaves them alone. It reads only what is sent openly."},
                 {S::Closed, 2, "Receiving is not the same as being allowed to use it. The rules differ from country to country, so look up yours."}},
