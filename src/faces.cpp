@@ -833,6 +833,7 @@ int Ui::section() const {
         case View::About:
         case View::Sky:
         case View::Discover: return 2;
+        case View::Stats:
         case View::Log: return 3;
         case View::Help:
         case View::Learn: return 4;
@@ -874,6 +875,8 @@ void Ui::key_sheet(const KeyPress& k) {
         case 'c': return clean_step();
         case 'f': return hunt_here();
         case 'w': return go(View::Data);
+        case 't': return open_past();
+        case 's': return open_stats();
         case 'h': return open_learn();
         default: break;
     }
@@ -930,16 +933,17 @@ void Ui::draw_sheet(Canvas& c) {
         c.text_centre(font_small, x + 8, y + 1, k, lit ? kInk : kText);
         c.text(font_small, x + 19, y + 1, what, kText);
     };
-    c.text(font_tiny, 8, 51, "After Tab, these letters do more than tune", kDim);
+    c.text(font_tiny, 8, 49, "After Tab, these letters do more", kDim);
     const bool logs = set_.logs(focused());
-    key(8, 65, "Z", raw_ ? "Speech" : "Raw buzz", true);
-    key(84, 65, "X", logs ? "Log off" : "Log on", true);
-    key(149, 65, "C", "Cleaner", true);
-    key(216, 65, "F", "Find", true);
-    key(264, 65, "W", "Wave", true);
-    c.rect(8, 86, 304, 1, kLine);
-    c.text(font_tiny, 8, 89, "These work any time", kDim);
+    key(8, 61, "Z", raw_ ? "Speech" : "Raw buzz", true);
+    key(84, 61, "X", logs ? "Log off" : "Log on", true);
+    key(149, 61, "C", "Cleaner", true);
+    key(216, 61, "F", "Find", true);
+    key(264, 61, "W", "Wave", true);
+    key(8, 78, "T", "Last hours", true);
+    key(90, 78, "S", "Statistics", true);
+    c.rect(8, 97, 304, 1, kLine);
     static const char* keys[][2] = {{"Y", "View"}, {"U", "Dual"}, {"G", "Map"}, {"N", "Bands"}, {"J", "Messages"}, {"R", "Record"}, {"K", "Save"}, {"M", "Mode"}, {"L", "Saved"}, {"Q", "Squelch"}, {"O", "Options"}, {"H", "Learn"}};
-    for (int i = 0; i < 12; ++i) key(8 + i % 4 * 78, 103 + i / 4 * 17, keys[i][0], keys[i][1], false);
+    for (int i = 0; i < 12; ++i) key(8 + i % 4 * 78, 102 + i / 4 * 17, keys[i][0], keys[i][1], false);
     hints(c, I_LEFT I_RIGHT " Pick|" I_ENTER " Open|Tab Close");
 }

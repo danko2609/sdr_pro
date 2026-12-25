@@ -367,6 +367,7 @@ bool Ui::update() {
             sort_hits();
         } else if (!snap_.wide.empty() && snap_.frame != before && !snap_.seeking) {
             add_waterfall_row();
+            if (!snap_.calibrating) past_.add(static_cast<long>(std::time(nullptr)), snap_.centre - Source::kRate / 2, Source::kRate, snap_.wide, snap_.floor);
             listen_tick(now);
             map_tick(now);
             if (view_ == View::Hunt && !snap_.calibrating) {
@@ -581,6 +582,8 @@ void Ui::key(const KeyPress& k) {
         case View::Hunt: key_hunt(k); break;
         case View::Sky: key_sky(k); break;
         case View::Log: key_log(k); break;
+        case View::Past: key_past(k); break;
+        case View::Stats: key_stats(k); break;
         case View::Data:
             if (k.key == Key::Left || k.key == Key::Right || k.key == Key::Char) data_view_ = (data_view_ + 1) % 3;
             break;
@@ -1139,6 +1142,8 @@ void Ui::draw(Canvas& c) {
         case View::Options: draw_options(c); break;
         case View::Data: draw_data(c); break;
         case View::Log: draw_log(c); break;
+        case View::Past: draw_past(c); break;
+        case View::Stats: draw_stats(c); break;
         case View::About: draw_about(c); break;
         case View::Help: draw_help(c); break;
         case View::Learn: draw_learn(c); break;
@@ -1521,13 +1526,13 @@ void Ui::draw_options(Canvas& c) {
 void Ui::draw_help(Canvas& c) {
     static const char* pages[6][9][2] = {
         {{I_LEFT " " I_RIGHT, "Tune by one step"}, {I_UP " " I_DOWN, "Seek the next signal"}, {"0-9", "Type a frequency in MHz"}, {"Enter", "Identify this signal"},
-         {"Tab", "All keys, and the four below"}, {"Tab Z", "Raw buzz of DMR and TETRA"}, {"Tab X", "Log on or off here"}, {"Tab C", "Voice cleaner: off to strong"}, {"Tab F", "Find where a signal comes from"}},
+         {"Tab", "All keys, and the four below"}, {"Tab Z", "Raw buzz of digital voice"}, {"Tab X", "Log on or off here"}, {"Tab C", "Voice cleaner: off to strong"}, {"Tab F", "Find where a signal comes from"}},
         {{"Y", "Listening screen or waterfall"}, {"M", "Mode: WFM NFM AM USB LSB CW"}, {"A", "Filter width"}, {"S", "Tuning step"}, {"V B", "Volume down, up"}, {"Space", "Mute"},
          {"Q", "Squelch: silence the noise"}, {"R", "Record to a WAV file"}, {"W E", "Waterfall: zoom out, in"}},
         {{"D", "Discover: sweep a band"}, {"N", "Bands and what lives there"}, {"L", "Bookmarks and history"}, {"K", "Save a bookmark"}, {"U U", "Dual watch on and off"}, {"G", "Live map. In dual: other guess"},
          {"Tab W", "Wave, eye and symbols of data"}, {"O", "Options"}, {"Esc", "Hold it to close the app"}},
         {{"Tab 4", "Open the log"}, {"J", "Its messages"}, {"Enter", "Play, or read"}, {"A", "This frequency, or all of them"}, {"P", "Play everything new"},
-         {"T", "Tune to where it was"}, {"D", "Delete"}, {"LOG", "The log is on here"}, {"LOG 0:06", "Writing to the card right now"}},
+         {"T", "Tune to where it was"}, {"D", "Delete"}, {"LOG 0:06", "On. With a time: writing now"}, {"Tab T S", "Last hours, statistics"}},
         {{"433.92", "Weather sensors and remotes"}, {"144.800", "Amateur positions (APRS)"}, {"162.025", "Ships (AIS)"}, {"403", "Weather balloons"}, {"466", "Pagers with text"},
          {"118-137", "Aircraft, in AM"}, {"156.800", "Marine channel 16"}, {"145.800", "Space station pictures"}, {"131.725", "Aircraft text (ACARS)"}},
         {{"Blue", "Mark above a signal found"}, {"Green", "Mark below: your bookmark"}, {"Amber", "The slice you hear"}, {"NEW", "Never heard before here"}, {"75%", "How often sweeps found it"},

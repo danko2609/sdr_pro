@@ -10,6 +10,7 @@
 #include "cliplog.h"
 #include "engine.h"
 #include "geo.h"
+#include "history.h"
 #include "streets.h"
 #include "gfx.h"
 #include "lessons.h"
@@ -19,6 +20,7 @@
 #include "pairs.h"
 #include "platform.h"
 #include "stations.h"
+#include "stats.h"
 #include "store.h"
 
 class Ui {
@@ -37,7 +39,7 @@ private:
     Store& store_;
     ClipLog& log_;
     Settings& set_;
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map, Welcome };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map, Welcome, Past, Stats };
     enum class Entry { None, Frequency, Name, Pair, Town };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
@@ -98,6 +100,22 @@ private:
     void over_strip(Canvas& c, int x, int y, int w, int h, Rgb strong, Rgb weak);
     void lane(Canvas& c, int y, int which, int tall = 15);
     const Overs& overs() const;
+    // The waterfall of the last hours, in past_ui.cpp
+    void open_past();
+    long past_top() const;
+    void key_past(const KeyPress& k);
+    void draw_past(Canvas& c);
+    History past_;
+    int past_scale_{0}, past_row_{0};
+    long past_end_{0};  // the moment at the top of the picture, 0 to follow the present
+    double past_freq_{0};
+    // Statistics, in stats_ui.cpp
+    void open_stats();
+    void key_stats(const KeyPress& k);
+    void draw_stats(Canvas& c);
+    Stats stats_;
+    long stats_at_{0};
+    int stats_page_{0}, stats_row_{0}, stats_top_{0};
     // The keys behind Tab
     void key_sheet(const KeyPress& k);
     void draw_sheet(Canvas& c);
