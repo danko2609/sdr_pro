@@ -8,11 +8,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <random>
 #include <string>
 #include <thread>
+#include <tuple>
 
 #include "dsp.h"
+#include "data_sim.h"
 #include "decode.h"
 #include "source.h"
 #include "tetra_sim.h"
@@ -81,7 +84,7 @@ std::vector<float> sstv_tones() {
     return t;
 }
 
-enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier, Acars, Sstv, Gsm, Dmr, Aprs };
+enum class Sig { Fm, Nfm, Am, Tetra, Fob, Carrier, Acars, Sstv, Gsm, Dmr, Aprs, Wave, Sonde };
 struct Station {
     double freq;
     Sig type;
@@ -93,6 +96,8 @@ struct Station {
     long burst{-1};                // DMR, TETRA: the one being sent, its levels, and the end of the one before
     std::vector<float> levels{};
     float before{0};
+    std::shared_ptr<data_sim::Wave> wave{};
+    data_sim::Sonde sonde{};
 };
 
 // An ACARS block as a plane sends it: bits low first, each character with odd parity, then
@@ -293,7 +298,16 @@ public:
         st_.push_back({446.00625e6 + 7 * 12.5e3, Sig::Nfm, 0.015f, ""});
         st_.push_back({390.8e6, Sig::Tetra, 0.05f, ""});
         st_.push_back({391.15e6, Sig::Tetra, 0.03f, ""});
-        st_.push_back({433.92e6, Sig::Fob, 0.08f, ""});
+        st_.push_back({434.42e6, Sig::Fob, 0.08f, ""});
+        // The made-up transmitters of data_sim. Each is worked out when it is first tuned near.
+        for (const auto& [f, a, name] : {std::tuple<double, float, const char*>{161.975e6, 0.03f, "ships A"}, {162.025e6, 0.03f, "ships B"}, {466.075e6, 0.03f, "pagers"},
+                                         {454.1e6, 0.03f, "nxdn"}, {454.3e6, 0.03f, "nxdn secret"}, {454.5e6, 0.03f, "nxdn control"}, {456.3e6, 0.04f, "nxdn wide"},
+                                         {446.10625e6, 0.03f, "dpmr"}, {433.92e6, 0.06f, "sensors"}, {868.3e6, 0.05f, "stations"}})
+            st_.push_back({f, Sig::Wave, a, name});
+        for (const auto& [f, kind] : {std::pair<double, data_sim::Sonde>{403.0e6, data_sim::Sonde::Rs41}, {404.5e6, data_sim::Sonde::Dfm}, {402.7e6, data_sim::Sonde::M10}, {405.1e6, data_sim::Sonde::M20}}) {
+            st_.push_back({f, Sig::Sonde, 0.03f, ""});
+            st_.back().sonde = kind;
+        }
         st_.push_back({432.0e6, Sig::Carrier, 0.01f, ""});
         st_.push_back({942.4e6, Sig::Gsm, 0.05f, ""});
         st_.push_back({943.6e6, Sig::Gsm, 0.02f, ""});
@@ -336,6 +350,13 @@ public:
     std::string name() const override { return "Simulated SDR"; }
 
 private:
+    static std::shared_ptr<data_sim::Wave> wave_of(const std::string& name) {
+        using namespace data_sim;
+        Wave w = name == "ships A" ? ships(0) : name == "ships B" ? ships(1) : name == "pagers" ? pagers() : name == "nxdn" ? nxdn() : name == "nxdn secret" ? nxdn(true)
+                 : name == "nxdn control" ? nxdn_control() : name == "nxdn wide" ? nxdn(false, 4800) : name == "dpmr" ? dpmr() : sensors(name == "stations");
+        return std::make_shared<Wave>(std::move(w));
+    }
+
     static constexpr int kPulse = 64;
     static uint8_t quant(float v) { return static_cast<uint8_t>(std::min(255.f, std::max(0.f, v * 128 + 127.5f))); }
     static float rrc(float t) {
@@ -347,6 +368,7 @@ private:
 
     void render(Station& s, double off, std::vector<cf>& x) {
         const double dt = 1 / kRate, w = 2 * M_PI;
+        if (s.type == Sig::Wave && !s.wave) s.wave = wave_of(s.name);
         for (size_t i = 0; i < x.size(); ++i) {
             const double t = static_cast<double>(t_ + i) * dt;
             float amp = s.amp, extra = 0;
@@ -400,6 +422,19 @@ private:
                     if (!tone) continue;
                     s.mod = std::fmod(s.mod + (tone == 2 ? 1200 : 2200) * dt, 1.0);
                     dev = 3000 * std::sin(w * s.mod);
+                    break;
+                }
+                case Sig::Wave: {
+                    const double pos = std::fmod(t * s.wave->rate, static_cast<double>(s.wave->hz.size() - 1));
+                    const size_t k = static_cast<size_t>(pos);
+                    if (s.wave->amp[k] == 0) continue;
+                    dev = s.wave->hz[k] + (s.wave->hz[k + 1] - s.wave->hz[k]) * (pos - static_cast<double>(k));
+                    break;
+                }
+                case Sig::Sonde: {
+                    const long second = static_cast<long>(t);
+                    if (second != s.burst) s.levels = data_sim::sonde(s.sonde, second), s.burst = second;
+                    dev = s.levels[std::min(s.levels.size() - 1, static_cast<size_t>((t - static_cast<double>(second)) * 48000))];
                     break;
                 }
                 case Sig::Sstv: {

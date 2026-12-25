@@ -405,9 +405,17 @@ std::vector<DmrDecoder::Fact> Decoders::detail() const {
     std::vector<DmrDecoder::Fact> out;
     if (tetra_active())
         for (TetraDecoder::Fact& f : tetra_.lesson()) out.push_back({std::move(f.title), std::move(f.text)});
+    else if (fdma_active())
+        for (FdmaDecoder::Fact& f : (narrow_.active() ? narrow_ : wide_).lesson()) out.push_back({std::move(f.title), std::move(f.text)});
     else if (dmr_on_)
         out = dmr_.lesson(dmr_known_);
     return out;
+}
+
+FdmaDecoder::Live Decoders::fdma() const {
+    if (!fdma_on_ || dmr_active() || tetra_active()) return {};
+    const FdmaDecoder::Live l = narrow_.live();
+    return l.here ? l : wide_.live();
 }
 
 // Airband channels in AM, where aircraft and ground stations also send ACARS text.
@@ -425,11 +433,12 @@ void Decoders::select(double f, Mode m) {
     if (f == freq_ && m == mode_) return;
     remember_dmr();
     remember_tetra();
+    if (fdma_on_ && heard_fdma()) fdma_known_[std::lround(freq_ / 1000)] = narrow_.heard() ? fdma_front_.offset() : 0;
     freq_ = f;
     mode_ = m;
     const bool fm = m == Mode::NFM;
     aprs_on_ = fm && f >= 144e6 && f <= 146e6;
-    sensor_on_ = m != Mode::WFM && f >= 433.0e6 && f <= 434.8e6;
+    sensor_on_ = m != Mode::WFM && ((f >= 433.0e6 && f <= 434.8e6) || (f >= 867.9e6 && f <= 868.7e6));
     balloon_on_ = fm && f >= 400.1e6 && f <= 406.1e6;
     dmr_on_ = dmr_here(f, m);
     pager_on_ = fm && ((f >= 138e6 && f <= 174e6) || (f >= 440e6 && f <= 470e6));
@@ -459,6 +468,13 @@ void Decoders::select(double f, Mode m) {
     if (dmr_before_) dmr_.expect(dmr_known_);
     dmr_front_.reset(dmr_known_.offset);
     voice_.reset();
+    fdma_on_ = dmr_on_;
+    fdma_voice_ = false;
+    const auto seen = fdma_known_.find(std::lround(f / 1000));
+    fdma_before_ = fdma_on_ && seen != fdma_known_.end();
+    fdma_front_.reset(fdma_before_ ? seen->second : 0);
+    narrow_.reset(), wide_.reset();
+    fdma_quiet_ = 0;
     tetra_on_ = tetra_here(f, m);
     tetra_.freq = f;
     tetra_.reset();
@@ -512,8 +528,13 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
         for (TetraDecoder::Note note; tetra_.take_note(note);)
             out.push_back({static_cast<long>(std::time(nullptr)), freq_, note.call ? "TETRA" : "TETRA data", note.from, note.text});
     }
-    if (dmr_on_ && !tetra_active()) {
-        dmr_.push(dmr_front_.run(iq, n));
+    if (fdma_active() && !dmr_active()) {
+        push_fdma(iq, n, wide_.active() ? &dmr_front_.run(iq, n) : nullptr, out);
+    } else if (dmr_on_ && !tetra_active()) {
+        const std::vector<float>& hz = dmr_front_.run(iq, n);
+        dmr_.push(hz);
+        if (dmr_active()) fdma_voice_ = false;
+        else push_fdma(iq, n, &hz, out);
         if (float hz; dmr_.take_offset(hz)) dmr_front_.off_by(hz);
         // Three seconds without a single burst: look a little to each side, in case the
         // transmitter sits off its nominal frequency or the receiver's crystal is out. Once
@@ -551,12 +572,40 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
     }
 }
 
+void Decoders::push_fdma(const cf* iq, size_t n, const std::vector<float>* wide, std::vector<Message>& out) {
+    float hz;
+    if (!wide_.active()) {
+        narrow_.push(fdma_front_.run(iq, n));
+        if (narrow_.take_offset(hz)) fdma_front_.off_by(hz);
+        fdma_quiet_ = narrow_.heard() || fdma_before_ ? 0 : fdma_quiet_ + n;
+        if (fdma_quiet_ > 240000L * 3) fdma_quiet_ = 0, fdma_front_.hunt();
+    }
+    if (wide && !narrow_.active()) {
+        wide_.push(*wide);
+        if (wide_.take_offset(hz)) dmr_front_.off_by(hz);
+    }
+    for (FdmaDecoder* d : {&narrow_, &wide_}) {
+        for (FdmaDecoder::Note note; d->take_note(note);) {
+            const std::string kind = note.nxdn ? "NXDN" : "dPMR";
+            out.push_back({static_cast<long>(std::time(nullptr)), freq_, note.call ? kind : kind + " data", note.from, note.text});
+        }
+        frames_.clear();
+        d->take_voice(frames_);
+        for (const FdmaDecoder::Voice& v : frames_) {
+            if (v.fresh || !fdma_voice_) voice_.restart();
+            fdma_voice_ = true;
+            voice_.one(v.level);
+        }
+    }
+}
+
 std::string Decoders::status() const {
     if (sstv_on_ && sstv_.busy()) {
         const auto& p = *sstv_.picture();
         return "picture coming in, " + std::to_string(100 * p.rows / std::max(1, p.height)) + "%";
     }
     if (tetra_active()) return tetra_.status();
+    if (fdma_active()) return (narrow_.active() ? narrow_ : wide_).status();
     if (dmr_on_ && !dmr_.status().empty()) return dmr_.status();
     if (morse_on_ && mode_ == Mode::CW && !morse_.text().empty()) return morse_.text();
     if (ais_on_) return "waiting for a ship report";

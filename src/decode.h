@@ -3,6 +3,7 @@
 #pragma once
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -155,15 +156,18 @@ public:
     DmrDecoder::Brief brief() const { return dmr_on_ ? dmr_.brief() : DmrDecoder::Brief{}; }
     bool tetra_before() const { return tetra_before_; }  // and TETRA
     bool tetra_active() const { return tetra_on_ && tetra_.active(); }
-    // Either of the two: what the ear would hear of it is a buzz.
-    bool digital_active() const { return dmr_active() || tetra_active(); }
-    bool digital_before() const { return dmr_before_ || tetra_before_; }
+    bool fdma_before() const { return fdma_before_; }  // and NXDN or dPMR
+    bool fdma_active() const { return fdma_on_ && (narrow_.active() || wide_.active()); }
+    // Any of them: what the ear would hear of it is a buzz.
+    bool digital_active() const { return dmr_active() || tetra_active() || fdma_active(); }
+    bool digital_before() const { return dmr_before_ || tetra_before_ || fdma_before_; }
     std::vector<DmrDecoder::Fact> detail() const;
     TetraDecoder::Live tetra() const { return tetra_on_ ? tetra_.live() : TetraDecoder::Live{}; }
+    FdmaDecoder::Live fdma() const;
     DmrDecoder::Live live() const { return dmr_on_ ? dmr_.live() : DmrDecoder::Live{}; }
     int dcs() const { return dcs_on_ ? dcs_.code() : -1; }  // digital squelch code, -1 for none
-    // DMR or TETRA speech, from any call that is not encrypted.
-    bool voice_here() const { return tetra_on_ && tetra_.heard() ? true : dmr_on_ && dmr_.voice_on(); }
+    // DMR, TETRA, NXDN or dPMR speech, from any call that is not encrypted.
+    bool voice_here() const { return (tetra_on_ && tetra_.heard()) || (fdma_on_ && fdma_voice_) || (dmr_on_ && dmr_.voice_on()); }
     bool voice_playing() const { return tetra_on_ && tetra_.heard() ? tetra_.voice().playing() : voice_here() && voice_.playing(); }
     bool take_voice(float* out, size_t n) { return tetra_on_ && tetra_.heard() ? tetra_.voice().take(out, n) : voice_.take(out, n); }
 
@@ -195,6 +199,16 @@ private:
     bool tetra_on_{false}, tetra_before_{false};
     size_t tetra_samples_{0}, tetra_quiet_{0};
     void remember_tetra();
+    // NXDN and dPMR share the channel frequencies of DMR. The narrow kind has a filter of its own;
+    // the wide NXDN is as wide as DMR and is read from the same samples.
+    bool heard_fdma() const { return narrow_.heard() || wide_.heard(); }
+    void push_fdma(const cf* iq, size_t n, const std::vector<float>* wide, std::vector<Message>& out);
+    FdmaFront fdma_front_;
+    FdmaDecoder narrow_{2400}, wide_{4800};
+    std::vector<FdmaDecoder::Voice> frames_;
+    bool fdma_on_{false}, fdma_before_{false}, fdma_voice_{false};
+    size_t fdma_quiet_{0};
+    std::map<long, float> fdma_known_;  // where it was heard since the start, and how far off
     MorseDecoder morse_;
     DcsDecoder dcs_;
 };

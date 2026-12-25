@@ -48,7 +48,7 @@ Wave nxdn(bool secret, int baud) {
         fdma::nxdn_frame(f, s.data() + s.size() - 192);
     };
     int say = 0;
-    for (const auto& [who, frames] : {std::pair<int, int>{2101, 48}, {2114, 32}}) {
+    for (const auto& [who, frames] : {std::pair<int, int>{2101, 48 * baud / 2400}, {2114, 32 * baud / 2400}}) {
         s = {3, 3, 3, -3, 3, -3, 3, 3, -3, -3, -3, 3};  // what every NXDN transmission opens with
         const uint8_t to = 40;
         const uint8_t call[10] = {0x01, 0x00, 0x20, static_cast<uint8_t>(who >> 8), static_cast<uint8_t>(who), 0, to, static_cast<uint8_t>(secret ? 0xC5 : 0), 0, 0};
@@ -61,7 +61,13 @@ Wave nxdn(bool secret, int baud) {
         f.option = 3, f.channel = 2, f.slow = call;
         for (int i = 0; i < frames; ++i) {
             f.part = i % 4;
-            for (int k = 0; k < 4; ++k) f.voice[k] = speech(say++);
+            // At the double rate a frame lasts 40 ms and has room for 80 ms of speech, so every
+            // other one says again who is calling instead.
+            const bool talk = baud == 2400 || i % 2 == 0;
+            f.option = talk ? 3 : 0;
+            f.fast[0] = f.fast[1] = talk ? nullptr : call;
+            if (talk)
+                for (int k = 0; k < 4; ++k) f.voice[k] = speech(say++);
             frame(f);
         }
         f = {};
