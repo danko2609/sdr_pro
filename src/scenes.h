@@ -7,6 +7,7 @@ enum class Scene {
     Multiplex, Rds, Capture,
     Simplex, Repeater, Pair, Tone, Squelch, Channels, Spelling, Trunk, Finder,
     Slots, Colour, Group, RadioId, Idle, Vocoder, Buzz, Frames, Lock, DmrData, Linked,
+    TetraWork, TetraSlots, TetraCell, TetraCalls, TetraTurns, TetraVoice, TetraEcho, TetraLock, TetraScreen, TetraRoam,
     Sky, Handoff, BothHeard, Spacing, Acars,
     Bits, Check, Aprs, Balloon, Sensor, Pager, Ship, Picture, Satellite, Closed,
     MorseShape, MorseTime, MorseLearn, MorseCall

@@ -1,5 +1,5 @@
 // Decoders for data that can be shown as text: APRS, 433 MHz weather sensors, RS41 weather
-// balloons, DMR channel details and Morse identifiers.
+// balloons, DMR and TETRA channel details and Morse identifiers.
 #pragma once
 #include <cstdint>
 #include <deque>
@@ -10,6 +10,7 @@
 #include "dmr_voice.h"
 #include "dsp.h"
 #include "sstv.h"
+#include "tetra.h"
 
 struct Message {
     long time{0};  // Unix time
@@ -217,19 +218,26 @@ public:
     bool waiting() const { return aprs_on_ || sensor_on_ || balloon_on_ || ais_on_ || meter_on_ || acars_channel(); }  // listening for short bursts
     std::string status() const;
     static bool dmr_here(double freq, Mode mode);  // a frequency where DMR is used
+    static bool tetra_here(double freq, Mode mode);  // and where TETRA is
     static bool acars_here(double freq, Mode mode);  // aircraft data may be heard here
-    ~Decoders() { remember_dmr(); }
+    ~Decoders() { remember_dmr(), remember_tetra(); }
     bool dmr_before() const { return dmr_before_; }  // DMR was heard here on an earlier visit
     bool dmr_active() const { return dmr_on_ && dmr_.active(); }
     bool dmr() const { return dmr_on_ && !dmr_.status().empty(); }
     DmrDecoder::Brief brief() const { return dmr_on_ ? dmr_.brief() : DmrDecoder::Brief{}; }
-    std::vector<DmrDecoder::Fact> detail() const { return dmr_on_ ? dmr_.lesson(dmr_known_) : std::vector<DmrDecoder::Fact>{}; }
+    bool tetra_before() const { return tetra_before_; }  // and TETRA
+    bool tetra_active() const { return tetra_on_ && tetra_.active(); }
+    // Either of the two: what the ear would hear of it is a buzz.
+    bool digital_active() const { return dmr_active() || tetra_active(); }
+    bool digital_before() const { return dmr_before_ || tetra_before_; }
+    std::vector<DmrDecoder::Fact> detail() const;
+    TetraDecoder::Live tetra() const { return tetra_on_ ? tetra_.live() : TetraDecoder::Live{}; }
     DmrDecoder::Live live() const { return dmr_on_ ? dmr_.live() : DmrDecoder::Live{}; }
     int dcs() const { return dcs_on_ ? dcs_.code() : -1; }  // digital squelch code, -1 for none
-    // DMR speech, from any call that is not encrypted.
-    bool voice_here() const { return dmr_on_ && dmr_.voice_on(); }
-    bool voice_playing() const { return voice_here() && voice_.playing(); }
-    bool take_voice(float* out, size_t n) { return voice_.take(out, n); }
+    // DMR or TETRA speech, from any call that is not encrypted.
+    bool voice_here() const { return tetra_on_ && tetra_.heard() ? true : dmr_on_ && dmr_.voice_on(); }
+    bool voice_playing() const { return tetra_on_ && tetra_.heard() ? tetra_.voice().playing() : voice_here() && voice_.playing(); }
+    bool take_voice(float* out, size_t n) { return tetra_on_ && tetra_.heard() ? tetra_.voice().take(out, n) : voice_.take(out, n); }
 
 private:
     bool acars_channel() const;  // tuned to one of the usual ACARS channels
@@ -255,6 +263,10 @@ private:
     size_t dmr_samples_{0};
     size_t dmr_quiet_{0};      // samples since DMR was last heard here
     void remember_dmr();
+    TetraDecoder tetra_;
+    bool tetra_on_{false}, tetra_before_{false};
+    size_t tetra_samples_{0}, tetra_quiet_{0};
+    void remember_tetra();
     MorseDecoder morse_;
     DcsDecoder dcs_;
 };

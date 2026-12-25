@@ -9,11 +9,11 @@
 #include "decode.h"
 #include "engine.h"
 
-enum class Face { Fm, Voice, Air, AirData, Dmr, Balloon, Sensors, Reports };
+enum class Face { Fm, Voice, Air, AirData, Dmr, Balloon, Sensors, Reports, Tetra };
 
-// dmr: digital voice is here, or was a moment ago. talking: a voice has been heard lately, which
+// dmr, tetra: digital voice is here, or was a moment ago. talking: a voice has been heard lately, which
 // on a sensor or balloon frequency means somebody is using it to talk.
-Face face_for(double freq, Mode mode, bool dmr, bool talking);
+Face face_for(double freq, Mode mode, bool dmr, bool talking, bool tetra = false);
 
 // Each time somebody talked on one frequency, for the strips that show who and when.
 class Overs {
@@ -28,6 +28,7 @@ public:
     };
     // What is on a lane now. Called often; a gap of a second or less does not end an over.
     void feed(long now, int lane, bool talking, uint32_t who = 0, float level = 0, bool coded = false);
+    void forget(long since);  // what began after that was not a person
     const std::deque<Over>& list() const { return list_; }  // oldest first
     const Over* live(int lane) const;                       // null when nobody talks there
     const Over* last() const;                               // the one that ended most recently

@@ -1,7 +1,7 @@
 {
     "id": "com.github.danko2609.sdr_pro",
     "name": "SDR Pro",
-    "version": "0.8.0",
+    "version": "0.9.0",
     "platform": {
         "minimum": "1.0.0"
     },

@@ -7,6 +7,20 @@
   Turn it on in SPKG Store: Settings, App backups. Your place on the map is not backed up. It stays
   on the device, so set it again after a restore.
 
+## 0.9.0
+
+- TETRA. The app recognises TETRA base stations by itself and opens a screen for them: which network it
+  is, its four time slots, who talks to which group, and on which frequency other calls are going on.
+- Unencrypted TETRA calls are played as speech. Encrypted calls stay silent and are marked with a lock.
+- Texts, status numbers, positions and sign-ins that a TETRA network sends openly are kept with the
+  messages of that frequency, and positions appear on the map.
+- Enter, then I explains everything a TETRA station says about itself, in plain words.
+- 12 new lessons in Learn about TETRA, with moving pictures and questions.
+- "DMR while watching" in Options is now "Digital while watching" and covers TETRA too.
+- A welcome guide the first time the app opens. It shows the main keys, the Tab key that lists all the
+  others, the screens for each kind of signal with DMR and TETRA among them, and Learn, and helps you
+  set your place by street or town. Esc skips it. To see it again, open Options and pick the last row.
+
 ## 0.8.0
 
 - A street map. Zoom in on the map (E) and it shows every street with its name, houses, parks,

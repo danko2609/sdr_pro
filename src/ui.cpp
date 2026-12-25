@@ -28,9 +28,9 @@ const Band kEverything = {"Whole range", "Everything", Source::kMin, Source::kMa
 const char* kSortNames[] = {"strongest first", "by frequency", "new first", "busiest first"};
 const char* kSquelchNames[] = {"Off", "1", "2", "3", "4", "5"};
 const char* kWidthNames[] = {"Narrow", "Normal", "Wide"};
-constexpr int kOptions = 15;
+constexpr int kOptions = 16;
 // Rows of Options that do something when Enter is pressed, rather than hold a value.
-bool action_row(int row) { return row == 11 || row == 12; }
+bool action_row(int row) { return row == 11 || row == 12 || row == 15; }
 
 }  // namespace
 
@@ -51,6 +51,7 @@ Ui::Ui(Engine& e, Store& s, ClipLog& l) : eng_(e), store_(s), log_(l), set_(s.se
     }
     for (int i = 0; i < static_cast<int>(bands().size()); ++i)
         if (&bands()[i] == &band_at(set_.freq)) band_row_ = i + 1;
+    if (!set_.guided) view_ = View::Welcome, guide_at_ = millis();
     apply();
     // The first thing the receiver does, before there is any sound to interrupt.
     if (set_.auto_ppm) eng_.calibrate(set_.gsm);
@@ -84,7 +85,7 @@ void Ui::apply() {
     t.width = set_.width;
     const float v = static_cast<float>(set_.volume) / 10;
     t.gain = v * v * 1.4f;
-    t.mute = mute_;
+    t.mute = mute_ || view_ == View::Welcome || where_for_guide_;  // reading in peace
     // Going round the found channels, empty ones would be a string of chopped-up hiss. And with two
     // frequencies the receiver has to know when one falls silent, to look at the other.
     t.squelch = monitor_ || scanner_ || dual() ? std::max(set_.squelch, 2) : set_.squelch;
@@ -127,9 +128,15 @@ void Ui::go(View v) {
     if (view_ == View::Sky && v != View::Sky) sky_leave();
     const bool hunt = view_ == View::Hunt || v == View::Hunt || view_ == View::Learn;
     if (view_ == View::Learn && v != View::Learn && snap_.playing < 0) eng_.stop_playing();
+    const bool guide = (view_ == View::Welcome) != (v == View::Welcome) || where_for_guide_;
+    if (guide && v != View::Welcome) {  // finished, skipped or left through Tab: once is enough
+        where_for_guide_ = false;
+        set_.guided = true;
+        settings_at_ = millis() + 500;
+    }
     view_ = v;
     dirty_ = true;
-    if (hunt) apply();
+    if (hunt || guide) apply();
 }
 
 void Ui::tune(double f, bool follow_band) {
@@ -227,7 +234,7 @@ void Ui::dual_toggle() {
     if (dual()) return dual_off();
     pair_at_ = 0;
     // A repeater sends both sides on the frequency that is heard already.
-    const bool repeats = snap_.live.here ? snap_.live.repeater : paired_freq(set_.freq) > 0 && band_at(set_.freq).down_hi > 0 && set_.freq >= band_at(set_.freq).down_lo && set_.freq <= band_at(set_.freq).down_hi && std::string(band_at(set_.freq).name).find("amateur") != std::string::npos;
+    const bool repeats = snap_.tetra.here || (snap_.live.here ? snap_.live.repeater : paired_freq(set_.freq) > 0 && band_at(set_.freq).down_hi > 0 && set_.freq >= band_at(set_.freq).down_lo && set_.freq <= band_at(set_.freq).down_hi && std::string(band_at(set_.freq).name).find("amateur") != std::string::npos);
     if (repeats && !set_.waterfall) {
         toast_until_ = 0;
         pair_asked_ = set_.freq;
@@ -386,7 +393,7 @@ bool Ui::update() {
     }
     if (clip_playing_ && now > animate_at_ + 100) dirty_ = true;
     const double tagged = snap_.dmr > 0 ? snap_.dmr : set_.freq;
-    const Tag tag = snap_.dmr > 0 ? Tag::Dmr : snap_.tag;
+    const Tag tag = snap_.tetra.here ? Tag::Tetra : snap_.dmr > 0 ? Tag::Dmr : snap_.tag;
     if (tag != Tag::None) {
         for (ScanHit& h : hits_)
             if (std::fabs(h.freq - tagged) < 3e3 && h.tag != tag) h.tag = tag, eng_.tag_hit(tagged, tag);
@@ -394,7 +401,7 @@ bool Ui::update() {
     // Watching the found channels: sit on each in turn, and stay wherever someone is talking.
     if (monitor_ && view_ == View::Discover && !hits_.empty()) {
         const long now = millis();
-        const auto left_out = [&](const ScanHit& h) { return set_.skip_dmr && h.tag == Tag::Dmr; };
+        const auto left_out = [&](const ScanHit& h) { return set_.skip_dmr && (h.tag == Tag::Dmr || h.tag == Tag::Tetra); };
         const bool dmr = set_.skip_dmr && snap_.dmr > 0 && std::fabs(snap_.dmr - set_.freq) < 1;
         const bool talking = snap_.open && snap_.snr > 8 && !dmr;
         if (dmr) monitor_until_ = 0;  // nothing to hear: on to the next one
@@ -410,7 +417,7 @@ bool Ui::update() {
             if (tried >= hits_.size()) {
                 monitor_ = false;
                 apply();
-                toast("Only DMR here, and that is left out. See Options.", 3000);
+                toast("Only digital voice here, and that is left out. See Options.", 3000);
                 return true;
             }
             const ScanHit& h = hits_[monitor_at_];
@@ -429,6 +436,7 @@ bool Ui::update() {
     check_tuning(now);
     if (view_ == View::Sky) sky_tick(now);
     if (view_ == View::Learn) learn_tick(now);
+    if (view_ == View::Welcome && now > animate_at_ + 40) dirty_ = true;
     if (scanner_) scanner_step(now);
     note_activity(now);
     double f;
@@ -537,6 +545,7 @@ void Ui::key(const KeyPress& k) {
         busy_card_ = false;
         stop_identify();
         sheet_ = true;
+        if (view_ == View::Welcome) guide_tab_ = true;
         sheet_at_ = section();
         return;
     }
@@ -547,6 +556,7 @@ void Ui::key(const KeyPress& k) {
     }
     if (view_ == View::Learn) return key_learn(k);
     if (view_ == View::Map) return key_map(k);
+    if (view_ == View::Welcome) return key_welcome(k);
     if (view_ == View::Explore) {
         if (key_pair_card(k)) return;
         if (dual() && k.key == Key::Esc) return esc_home_ = false, dual_off();
@@ -599,7 +609,8 @@ void Ui::key(const KeyPress& k) {
             else open_learn();
             break;
         case View::Learn:
-        case View::Map: break;  // have had it already
+        case View::Map:
+        case View::Welcome: break;  // have had it already
     }
 }
 
@@ -958,6 +969,7 @@ void Ui::option(int row, int dir) {
         case 8: set_.skip_dmr = !set_.skip_dmr; break;
         case 9: set_.ppm = std::clamp(set_.ppm + static_cast<float>(dir), -200.f, 200.f); break;
         case 10: set_.auto_ppm = !set_.auto_ppm; break;
+        case 15: return open_welcome();
         case 11:
             if (!snap_.connected) return toast("No receiver");
             if (snap_.calibrating) return toast("Already measuring");
@@ -1131,10 +1143,11 @@ void Ui::draw(Canvas& c) {
         case View::Help: draw_help(c); break;
         case View::Learn: draw_learn(c); break;
         case View::Map: draw_map(c); break;
+        case View::Welcome: draw_welcome(c); break;
         case View::Hunt: draw_hunt(c); break;
         case View::Sky: draw_sky(c); break;
     }
-    if (view_ != View::Explore && view_ != View::Log && view_ != View::Learn && view_ != View::Map) log_mark(c, Canvas::W - 6);
+    if (view_ != View::Explore && view_ != View::Log && view_ != View::Learn && view_ != View::Map && view_ != View::Welcome) log_mark(c, Canvas::W - 6);
     if (snap_.calibrating && snap_.connected && (view_ == View::Explore || view_ == View::Hunt)) {
         c.round_rect(60, 52, 200, 32, 5, kPanel);
         c.text_centre(font_body, 160, 53, "Checking the tuning", kText);
@@ -1222,7 +1235,7 @@ void Ui::draw_dual(Canvas& c) {
     // picture is, said once instead of in both.
     c.rect(0, 69, Canvas::W, 12, kPanel);
     c.text(font_small, 6, 70, "240 kHz across", kDim);
-    c.text_centre(font_small, Canvas::W / 2, 70, snap_.hushed || snap_.watch_hushed ? "DMR left out" : together ? "both at once" : "taking turns", kSky);
+    c.text_centre(font_small, Canvas::W / 2, 70, snap_.hushed || snap_.watch_hushed ? "digital left out" : together ? "both at once" : "taking turns", kSky);
     c.text_right(font_small, Canvas::W - 6, 70, fmt("%.0f dB", std::max(0.f, snap_.snr)), kDim);
     pane(c, 82, 53, set_.watch, set_.watch_mode, snap_.narrow_b, watch_focus_ == 1, b_live, together || snap_.on_watch);
     hints(c, I_LEFT I_RIGHT " Tune|" I_UP I_DOWN " Seek|U Swap|G Pair|UU Off|K Save", true);
@@ -1471,7 +1484,7 @@ void Ui::draw_saved(Canvas& c) {
 }
 
 void Ui::draw_options(Canvas& c) {
-    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "DMR while watching", "Frequency correction", "Correct by itself", "Correct from a phone mast", "Correct from this station", "Voice cleaner", "Transmission log"};
+    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "Digital while watching", "Frequency correction", "Correct by itself", "Correct from a phone mast", "Correct from this station", "Voice cleaner", "Transmission log", "Welcome guide"};
     static const char* notes[kOptions] = {
         "WFM for radio stations, NFM for two-way radio, AM for aircraft, USB, LSB and CW for amateurs.",
         "Narrow cuts neighbours and noise, wide sounds fuller.",
@@ -1481,13 +1494,14 @@ void Ui::draw_options(Canvas& c) {
         "Colours of the spectrum and waterfall.",
         "Keeps a trace of the highest level, to catch short signals.",
         "Brings loud stations down and quiet ones up, so nothing hits your ear. A limiter stays on either way.",
-        "Digital voice. Left out, dual watch and Discover's watch skip it. Tuned to directly, unencrypted DMR is always played as speech.",
+        "Digital voice. Left out, dual watch and Discover's watch skip it. Tuned to directly, unencrypted DMR and TETRA are always played as speech.",
         "Error of the crystal inside the receiver. It drifts as the receiver warms up.",
         "Checks on a phone mast when the app opens, while Discover sweeps, and after a quiet minute. Never while something plays.",
         "Measures the error now on the strongest GSM phone mast between 935 and 948 MHz. Takes about two seconds.",
         "Measures the error on a strong FM radio station and corrects it.",
         "Takes hiss, clicks and steady whistles out of NFM, AM and SSB. C changes it while listening.",
         "Off until you turn it on. Keeps what is said and sent, on this frequency or on every one you listen to. Tab X switches it too.",
+        "The short tour from the first start: keys, screens, Learn and your place.",
     };
     title(c, "Options", snap_.connected ? snap_.device + (snap_.lost ? ", " + std::to_string(snap_.lost) + " gaps" : "") : "no receiver");
     constexpr int rows = 6, row_h = 17;
@@ -1507,7 +1521,7 @@ void Ui::draw_options(Canvas& c) {
 void Ui::draw_help(Canvas& c) {
     static const char* pages[6][9][2] = {
         {{I_LEFT " " I_RIGHT, "Tune by one step"}, {I_UP " " I_DOWN, "Seek the next signal"}, {"0-9", "Type a frequency in MHz"}, {"Enter", "Identify this signal"},
-         {"Tab", "All keys, and the four below"}, {"Tab Z", "Raw buzz of a DMR signal"}, {"Tab X", "Log on or off here"}, {"Tab C", "Voice cleaner: off to strong"}, {"Tab F", "Find where a signal comes from"}},
+         {"Tab", "All keys, and the four below"}, {"Tab Z", "Raw buzz of DMR and TETRA"}, {"Tab X", "Log on or off here"}, {"Tab C", "Voice cleaner: off to strong"}, {"Tab F", "Find where a signal comes from"}},
         {{"Y", "Listening screen or waterfall"}, {"M", "Mode: WFM NFM AM USB LSB CW"}, {"A", "Filter width"}, {"S", "Tuning step"}, {"V B", "Volume down, up"}, {"Space", "Mute"},
          {"Q", "Squelch: silence the noise"}, {"R", "Record to a WAV file"}, {"W E", "Waterfall: zoom out, in"}},
         {{"D", "Discover: sweep a band"}, {"N", "Bands and what lives there"}, {"L", "Bookmarks and history"}, {"K", "Save a bookmark"}, {"U U", "Dual watch on and off"}, {"G", "Live map. In dual: other guess"},
@@ -1672,7 +1686,7 @@ void Ui::draw_identify(Canvas& c) {
         c.text(font_title, x + 12, y + 4, Canvas::fit(font_title, g.name, w - 90), kAmber);
         c.text(font_small, x + 12, y + 23, Canvas::fit(font_small, g.why, w - 24), kDim);
         const std::string about = g.open == Openness::Plain ? g.about : std::string(g.listen[0] ? g.listen : openness_note(g.open));
-        if (snap_.brief.here && !snap_.detail.empty()) c.paragraph(font_small, x + 12, y + 38, w - 24, 13, 2, snap_.detail[0].title, kText);
+        if ((snap_.brief.here || snap_.tetra.here) && !snap_.detail.empty()) c.paragraph(font_small, x + 12, y + 38, w - 24, 13, 2, snap_.detail[0].title, kText);
         else c.paragraph(font_small, x + 12, y + 38, w - 24, 13, 2, g.about + (snap_.tag != Tag::None ? std::string(" ") + tag_about(snap_.tag) : std::string()), kText);
         c.rect(x + 12, y + 67, w - 24, 1, kLine);
         auto fact = [&](int col, const char* name, const std::string& v) {
@@ -1680,7 +1694,15 @@ void Ui::draw_identify(Canvas& c) {
             c.text(font_small, x + 12 + (col ? 10 : 0) + col * 68, y + 81, v, kText);
         };
         const DmrDecoder::Brief& d = snap_.brief;
-        if (d.here) {
+        if (const TetraDecoder::Live& r = snap_.tetra; r.here) {
+            int open = 0, coded = 0;
+            for (const TetraDecoder::Lane& a : r.lane)
+                if (a.use == TetraDecoder::Use::Voice) ++(a.encrypted == 1 || a.end_to_end ? coded : open);
+            fact(0, "Network", std::to_string(r.mcc) + "-" + std::to_string(r.mnc));
+            fact(1, "Area", r.area >= 0 ? std::to_string(r.area) : "not yet");
+            fact(2, "Calls now", std::to_string(open + coded));
+            fact(3, "Encrypted", std::to_string(coded));
+        } else if (d.here) {
             fact(0, "Colour code", d.colour);
             fact(1, "Talkgroup", d.group);
             fact(2, "Talking", Canvas::fit(font_small, d.from, 62));
@@ -1695,7 +1717,7 @@ void Ui::draw_identify(Canvas& c) {
             else if (f.pilot) fact(3, "Pilot", "19 kHz");
             else fact(3, "Strength", fmt("%.0f dB", f.snr));
         }
-        if (snap_.brief.here) c.text(font_small, x + 12, y + 94, "Press I to learn what all of this means.", kSky);
+        if (snap_.brief.here || snap_.tetra.here) c.text(font_small, x + 12, y + 94, "Press I to learn what all of this means.", kSky);
         else if (g.open != Openness::Plain) c.text(font_small, x + 12, y + 94, Canvas::fit(font_small, about, w - 24), g.open == Openness::Encrypted ? kRose : kDim);
         else if (finding_.guesses.size() > 1) c.text(font_small, x + 12, y + 94, Canvas::fit(font_small, "or: " + finding_.guesses[1].name, w - 24), kDim);
     }

@@ -36,6 +36,8 @@
 #include "stations.h"
 #include "streets.h"
 #include "store.h"
+#include "tetra.h"
+#include "tetra_sim.h"
 #include "radio_ids.h"
 
 extern "C" {
@@ -243,6 +245,29 @@ static void test_place_stays_here() {
 }
 
 // The log is off until it is asked for, on one frequency at a time or on all.
+static void test_welcome_setting() {
+    const std::string dir = ".test-welcome";
+    (void)!std::system(("rm -rf " + dir).c_str());
+    Store a(dir);
+    a.load();
+    CHECK(!a.settings.guided, "a new install shows the welcome");
+    a.save_settings();
+    Store b(dir);
+    b.load();
+    CHECK(!b.settings.guided, "and again when it was cut short");
+    b.settings.guided = true;
+    b.save_settings();
+    Store c(dir);
+    c.load();
+    CHECK(c.settings.guided, "but only until it was finished or skipped");
+    std::remove((dir + "/options.ini").c_str());  // older versions had only settings.ini
+    if (std::FILE* f = std::fopen((dir + "/settings.ini").c_str(), "w")) std::fputs("freq=446000000\n", f), std::fclose(f);
+    Store d(dir);
+    d.load();
+    CHECK(d.settings.guided, "someone updating from an older version is not shown it");
+    (void)!std::system(("rm -rf " + dir).c_str());
+}
+
 static void test_log_settings() {
     const std::string dir = ".test-log";
     (void)!std::system(("rm -rf " + dir).c_str());
@@ -1724,6 +1749,198 @@ static void test_dmr_screen() {
     (void)!std::system(("rm -rf " + dir).c_str());
 }
 
+// TETRA from bits to radio waves: what a base station sends, tuned a little off, with an echo.
+struct TetraAir {
+    double off{0}, snr{30};
+    float echo{0};
+    double late{0};
+};
+static std::vector<cf> tetra_air(const std::vector<std::vector<uint8_t>>& slots, const TetraAir& air) {
+    std::vector<cf> sym;
+    int phase = 0;
+    for (const auto& s : slots)
+        for (size_t i = 0; i < s.size(); i += 2) {
+            phase = (phase + tetra::SimCell::turn(&s[i]) + 8) % 8;
+            sym.push_back(std::polar(1.f, static_cast<float>(phase) * static_cast<float>(M_PI) / 4));
+        }
+    // Root raised cosine, 0.35, at 40 places between two symbols.
+    static float shape[40][13];
+    for (int p = 0; p < 40; ++p)
+        for (int k = 0; k < 13; ++k) {
+            const double u = p / 40. + 6 - k, a = 0.35;
+            shape[p][k] = static_cast<float>(std::fabs(u) < 1e-6 ? 1 - a + 4 * a / M_PI : (std::sin(M_PI * u * (1 - a)) + 4 * a * u * std::cos(M_PI * u * (1 + a))) / (M_PI * u * (1 - 16 * a * a * u * u)));
+        }
+    const auto wave = [&](double at) {
+        const long step = std::lround(at * 40), s = step >= 0 ? step / 40 : -1;
+        cf z{};
+        if (s < 0) return z;
+        for (int k = 0; k < 13; ++k)
+            if (const long j = s - 6 + k; j >= 0 && j < static_cast<long>(sym.size())) z += sym[static_cast<size_t>(j)] * shape[step % 40][k];
+        return z;
+    };
+    std::mt19937 rng(1);
+    std::normal_distribution<float> noise(0, static_cast<float>(std::sqrt(240. / 18 / std::pow(10, air.snr / 10) / 2)));
+    std::vector<cf> out(sym.size() * 40 / 3);
+    for (size_t i = 0; i < out.size(); ++i) {
+        const double t = static_cast<double>(i) / 240e3;
+        cf z = wave(t * 18000);
+        if (air.echo > 0) z += wave((t - air.late) * 18000) * std::polar(air.echo, 2.f);
+        out[i] = z * std::polar(1.f, static_cast<float>(std::fmod(2 * M_PI * air.off * t, 2 * M_PI))) + cf(noise(rng), noise(rng));
+    }
+    return out;
+}
+
+struct TetraHeard {
+    TetraDecoder d;
+    float seconds{0};
+    std::vector<TetraDecoder::Note> notes;
+    void listen(const std::vector<cf>& iq, double freq) {
+        d.freq = freq;
+        float sound[960];
+        for (size_t at = 0; at + 4800 <= iq.size(); at += 4800) {
+            d.push(iq.data() + at, 4800);
+            if (d.voice().take(sound, 960)) seconds += 0.02f;
+            TetraDecoder::Note n;
+            while (d.take_note(n)) notes.push_back(n);
+        }
+    }
+    bool said(const char* text) const {
+        for (const auto& n : notes)
+            if (n.text.find(text) != std::string::npos) return true;
+        return false;
+    }
+};
+
+static std::vector<std::vector<uint8_t>> tetra_cell(long first, long n, bool second) {
+    std::vector<std::vector<uint8_t>> v(static_cast<size_t>(n), std::vector<uint8_t>(tetra::kSlotBits));
+    for (long i = 0; i < n; ++i) tetra::SimCell::slot(first + i, second, v[static_cast<size_t>(i)].data());
+    return v;
+}
+
+static void test_tetra() {
+    using namespace tetra;
+    std::mt19937 rng(5);
+    bool whole = true, mended = true, refused = true;
+    for (const int k : {120, 216, 432}) {
+        const int n = k == 120 ? 60 : k == 216 ? 124 : 268;
+        std::vector<uint8_t> in(static_cast<size_t>(n)), sent(static_cast<size_t>(k)), got(static_cast<size_t>(n));
+        for (auto& b : in) b = rng() & 1;
+        encode_block(in.data(), k, sent.data());
+        std::vector<float> soft;
+        for (uint8_t b : sent) soft.push_back(b ? -1.f : 1.f);
+        whole &= decode_block(soft.data(), k, got.data()) && got == in;
+        for (int i = 0; i < k / 40; ++i) soft[rng() % soft.size()] *= -1;
+        mended &= decode_block(soft.data(), k, got.data()) && got == in;
+        for (float& v : soft) v = rng() & 1 ? 1.f : -1.f;
+        refused &= !decode_block(soft.data(), k, got.data());
+    }
+    CHECK(whole, "TETRA blocks are read");
+    CHECK(mended, "one bit in forty wrong is repaired");
+    CHECK(refused, "and noise is refused");
+
+    TetraHeard main;
+    main.listen(tetra_air(tetra_cell(4000, 2200, false), {2600, 20}), SimCell::kMain);
+    const auto l = main.d.live();
+    CHECK(l.here && l.mcc == SimCell::kMcc && l.mnc == SimCell::kMnc && l.colour == SimCell::kColour && l.is_main && std::fabs(l.uplink - 380.8e6) < 1 && l.area == 1205, "the network, its main channel and where radios answer (%s)", main.d.status().c_str());
+    CHECK(l.neighbours.size() == 2 && !l.clock.empty(), "its neighbours and its clock (%zu, %s)", l.neighbours.size(), l.clock.c_str());
+    CHECK(std::fabs(main.d.offset() - 2600) < 60, "and it is followed 2.6 kHz beside the tuned frequency (%.0f)", static_cast<double>(main.d.offset()));
+    CHECK(l.lane[2].use == TetraDecoder::Use::Voice && l.lane[2].encrypted == 1 && l.lane[1].encrypted != 1, "an open and an encrypted call are told apart");
+    CHECK(main.seconds > 18 && main.d.voice().bad() == 0, "the open call is heard (%.1f s, %ld bad pieces)", static_cast<double>(main.seconds), main.d.voice().bad());
+    CHECK(main.said("Meeting point is the north gate") && main.said("Position: 43.8") && main.said("4001"), "texts in two parts, positions and calls are read");
+
+    TetraHeard second;
+    second.listen(tetra_air(tetra_cell(4000, 700, true), {-900, 25}), SimCell::kSecond);
+    CHECK(second.d.live().here && second.d.live().lane[1].encrypted == 1 && second.seconds == 0, "a channel with only encrypted calls stays silent (%.1f s)", static_cast<double>(second.seconds));
+
+    // From the main channel to the one it sends calls to: who takes part stays known.
+    TetraHeard both;
+    both.listen(tetra_air(tetra_cell(4000, 700, false), {0, 25}), SimCell::kMain);
+    const auto told = both.d.live().calls;
+    both.d.freq = SimCell::kMain;
+    both.d.reset();
+    CHECK(!both.d.live().here, "a new channel starts from nothing");
+    both.listen(tetra_air(tetra_cell(4700, 40, false), {0, 25}), SimCell::kMain);
+    CHECK(!told.empty() && both.d.live().calls.size() >= told.size() && both.d.live().lane[1].to == 4001 && both.d.live().lane[1].group, "but calls announced on the main channel are remembered");
+
+    TetraHeard hills;
+    hills.listen(tetra_air(tetra_cell(4000, 900, false), {1000, 25, 0.7f, 25e-6}), SimCell::kMain);
+    CHECK(hills.seconds > 6 && hills.d.voice().bad() * 50 < hills.d.voice().frames(), "a strong echo is taken out (%.1f s, %ld of %ld bad)", static_cast<double>(hills.seconds), hills.d.voice().bad(), hills.d.voice().frames());
+
+    TetraHeard nothing;
+    std::vector<cf> hiss(240000 * 4);
+    std::normal_distribution<float> g;
+    for (cf& z : hiss) z = {g(rng), g(rng)};
+    nothing.listen(hiss, 390e6);
+    CHECK(!nothing.d.active() && nothing.d.status().empty() && nothing.seconds == 0, "noise is not taken for TETRA");
+
+    TetraKnown known;
+    CHECK(main.d.learned(known), "what a network said can be kept");
+    CHECK(face_for(428.3875e6, Mode::NFM, false, true, true) == Face::Tetra, "TETRA brings up its own screen");
+}
+
+// What radios and dispatchers send each other about positions.
+static void test_tetra_places() {
+    using namespace tetra;
+    using Row = std::vector<uint8_t>;
+    const auto put = [](Row& b, uint64_t v, int n) { for (int i = n; i-- > 0;) b.push_back(static_cast<uint8_t>(v >> i & 1)); };
+    const uint32_t code = scramble_code(SimCell::kMcc, SimCell::kMnc, SimCell::kColour);
+    // One message in a slot of the main channel.
+    const auto send = [&](const Row& sdu, uint32_t to) {
+        Row b;
+        put(b, 1, 3), put(b, 0, 4), put(b, (43 + sdu.size() + 8) / 8, 6), put(b, 1, 3), put(b, to, 24), put(b, 0, 3);
+        b.insert(b.end(), sdu.begin(), sdu.end());
+        b.push_back(1);
+        b.resize(268, 0);
+        Row one(432), access(30), out(kSlotBits), a;
+        encode_block(b.data(), 432, one.data());
+        scramble(one.data(), 432, code);
+        put(a, 0x249, 14);
+        encode_access(a.data(), access.data());
+        scramble(access.data(), 30, code);
+        build_slot(Slot::One, one.data(), access.data(), one.data() + 216, out.data());
+        return out;
+    };
+    // Data from radio 99901.
+    const auto message = [&](const Row& payload, uint32_t to = 99902) {
+        Row sdu;
+        put(sdu, 2, 4), put(sdu, 2, 3), put(sdu, 15, 5), put(sdu, 1, 2), put(sdu, 99901, 24), put(sdu, 3, 2), put(sdu, 8 + payload.size(), 11), put(sdu, 10, 8);
+        sdu.insert(sdu.end(), payload.begin(), payload.end());
+        sdu.push_back(0);
+        return send(sdu, to);
+    };
+    const auto spot = [&](Row& b, double lat, double lon) {
+        put(b, static_cast<uint32_t>(std::lround(lon / 360 * (1 << 25))) & 0x1FFFFFF, 25), put(b, static_cast<uint32_t>(std::lround(lat / 180 * (1 << 24))) & 0xFFFFFF, 24);
+    };
+    Row brief, full, lost, ask, change;
+    put(brief, 0, 2), put(brief, 1, 2), spot(brief, -33.5, -70.25), put(brief, 1, 3), put(brief, 20, 7), put(brief, 8, 4), put(brief, 0, 9);
+    put(full, 1, 2), put(full, 3, 4), put(full, 2, 2), put(full, 0, 22), put(full, 2, 4), spot(full, 44.125, 17.75), put(full, 3, 6), put(full, 0, 5);
+    put(lost, 1, 2), put(lost, 3, 4), put(lost, 0, 2), put(lost, 0, 4), put(lost, 0, 5);
+    put(ask, 1, 2), put(ask, 1, 4), put(ask, 0, 1), put(ask, 0, 2);
+    put(change, 1, 2), put(change, 10, 4), put(change, 1, 2), put(change, 1, 8);
+    auto cell = tetra_cell(4000, 1300, false);
+    size_t at = 480;  // slot 1 of a round, well after the network is known
+    for (const Row* r : {&brief, &full, &lost}) cell[at] = message(*r), at += 8;
+    cell[at] = message(ask), at += 8;
+    for (uint32_t to : {99905u, 99902u, 99905u}) cell[at] = message(change, to), at += 8;
+    // A private call: 99901 calls 99902, who then answers.
+    Row setup, turn;
+    put(setup, 2, 4), put(setup, 2, 3), put(setup, 7, 5), put(setup, 501, 14), put(setup, 5, 4), put(setup, 0, 2), put(setup, 0, 8), put(setup, 3, 2), put(setup, 1, 1), put(setup, 0, 4);
+    put(setup, 1, 1), put(setup, 0, 2), put(setup, 1, 1), put(setup, 1, 2), put(setup, 99901, 24), put(setup, 0, 1);
+    put(turn, 2, 4), put(turn, 2, 3), put(turn, 11, 5), put(turn, 501, 14), put(turn, 3, 2), put(turn, 1, 1), put(turn, 0, 2);
+    put(turn, 1, 1), put(turn, 0, 1), put(turn, 1, 1), put(turn, 1, 2), put(turn, 99902, 24), put(turn, 0, 1);
+    cell[at] = send(setup, 99902), at += 8;
+    cell[at] = send(turn, 99901), at += 8;
+    TetraHeard h;
+    h.listen(tetra_air(cell, {0, 25}), SimCell::kMain);
+    std::set<std::string> calls;
+    for (const auto& n : h.notes)
+        if (n.call) calls.insert(n.from + ": " + n.text);
+    CHECK(calls.count("radio 99901: Private call to radio 99902") && calls.count("radio 99902: Private call to radio 99901"), "in a private call the two sides change places");
+    CHECK(h.said("Position: 33.5000") && h.said("moving S at") && h.said("under 5 min old"), "a short position report, south and west too");
+    CHECK(h.said("Position: 44.1250") && h.said("Does not know where it is"), "a long one, and one from a radio without a fix");
+    CHECK(h.said("Asks for the position now to radio 99902") && h.said("Switches position reports on or off, sent to 2: 99902, 99905"), "and what a dispatcher asks of the radios");
+}
+
 // Every lesson has to fit the small screen, draw something that moves, and ask a fair question.
 static void test_lessons() {
     std::set<std::string> ids;
@@ -2024,7 +2241,7 @@ int main(int argc, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
     // Names after the program run only those checks, which is quicker while working on one thing.
-    static const std::pair<const char*, void (*)()> quick[] = {{"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"streets", test_streets}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}};
+    static const std::pair<const char*, void (*)()> quick[] = {{"tetra", test_tetra}, {"tetra_places", test_tetra_places}, {"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"streets", test_streets}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}};
     if (argc > 1) {
         for (int i = 1; i < argc; ++i)
             for (const auto& q : quick)
@@ -2035,6 +2252,8 @@ int main(int argc, char** argv) {
     test_dmr();
     test_dmr_voice();
     test_dmr_late();
+    test_tetra();
+    test_tetra_places();
     test_radio_ids();
     test_fcch();
     test_meteor();
@@ -2059,6 +2278,7 @@ int main(int argc, char** argv) {
     test_cleaner();
     test_place_stays_here();
     test_log_settings();
+    test_welcome_setting();
     test_messages();
     test_faces();
     test_clips();

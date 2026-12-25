@@ -51,9 +51,9 @@ void Ui::take_messages() {
         }
         const bool fresh = messages_.add(m, set_.logs(m.freq));
         stations_.message(m);
-        if (!fresh || m.kind == "DMR") continue;  // who calls whom is on the DMR screen already
+        if (!fresh || m.kind == "DMR" || m.kind == "TETRA") continue;  // who calls whom is on the listening screen already
         const Face f = face();
-        const bool shown = (view_ == View::Explore && here && !set_.waterfall && !dual() && (f == Face::AirData || f == Face::Balloon || f == Face::Sensors || f == Face::Reports || f == Face::Dmr)) || view_ == View::Log;
+        const bool shown = (view_ == View::Explore && here && !set_.waterfall && !dual() && (f == Face::AirData || f == Face::Balloon || f == Face::Sensors || f == Face::Reports || f == Face::Dmr || f == Face::Tetra)) || view_ == View::Log;
         if (shown || view_ == View::Map) continue;
         ++unread_;  // the J mark at the top counts them; nothing pops up over what is on the screen
     }
@@ -106,12 +106,15 @@ const std::vector<Ui::Group>& Ui::groups() {
         Group& g = at(e.m.freq, e.m.time);
         ++g.messages;
         if (e.m.kind.rfind("DMR", 0) == 0) g.kind = "DMR", g.ink = kViolet;
+        else if (e.m.kind.rfind("TETRA", 0) == 0) g.kind = "TETRA", g.ink = kCoral;
         else if (e.m.kind == "Aircraft") g.kind = "AIR", g.ink = kSky;
     }
     for (const Clip& x : clips_) {
         Group& g = at(x.freq, x.when);
         ++g.clips;
-        if (!x.who.empty()) g.kind = "DMR", g.ink = kViolet;
+        TetraKnown t;
+        if (tetra_memory::find(x.freq, t)) g.kind = "TETRA", g.ink = kCoral;
+        else if (!x.who.empty()) g.kind = "DMR", g.ink = kViolet;
         else if (g.kind == "DATA") g.kind = x.mode == Mode::AM ? "AIR" : "VOICE", g.ink = x.mode == Mode::AM ? kSky : kMint;
     }
     std::stable_sort(groups_.begin(), groups_.end(), [](const Group& a, const Group& b) { return a.last > b.last; });

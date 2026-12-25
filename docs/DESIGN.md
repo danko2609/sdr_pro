@@ -55,8 +55,10 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
 - Finding a source fits one wave through eight strengths taken while turning, and crosses such directions on a grid.
   It says how large the likely area is and refuses to answer when the strengths show no clear side.
 - The arrows sit on F, X, Z and C, so letters printed there are reached through Tab, never alone.
+- `welcome` is the guide of the first start. Whether it was seen is kept with the settings; a settings file from before
+  the guide existed counts as seen. It borrows the map's screens to set the place, and the radio is silent meanwhile.
 - `listen` decides which face suits what is heard and remembers who talked when; `faces` draws them, `logs` draws the
-  log. A face follows what is really received, so DMR brings up its own wherever it turns up.
+  log. A face follows what is really received, so DMR and TETRA bring up their own wherever they turn up.
 - One tuner does one thing: it never sweeps while something is playing.
 - `audio` hands finished sound to a ring buffer and pours it into the player from its own
   thread. It keeps a fixed reserve of a fifth of a second. A retune uses some up and the silence around the retune
@@ -73,6 +75,13 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
   cannot decide it alone.
 - `decode` holds the decoders for openly coded signals, and picks the ones that suit where the receiver is tuned.
   Everything encrypted is labelled, never attacked.
+- TETRA is written from ETSI's standards. `tetra_phy` finds the slots by their training sequences, follows timing and
+  tuning, undoes echoes with a filter that learns from the constant strength of the symbols, and corrects errors.
+  `tetra` reads what the network says: who it is, its calls, messages and positions. `tetra_voice` is the speech
+  decoder (EN 300 395-2), and `tetra_sim` a made-up base station for the simulator and the tests. Speech is played only
+  when the network says the call is open, or, tuned in too late to hear that, when the speech itself fits together.
+- DMR and TETRA are looked for by themselves. Once one is found the other rests. A TETRA channel that was heard before is
+  kept in `tetra.tsv`, so its next call is read from the first moment.
 - `calibrate` measures the receiver's error on GSM phone masts. A mast's main channel sends a pure tone
   67.708 kHz above itself for half a millisecond every 46 ms; the masts keep very exact time, so where that tone
   lands says how far off the receiver is. Bursts are found by how alike the phase steps are, measured roughly
