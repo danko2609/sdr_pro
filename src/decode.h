@@ -12,7 +12,9 @@
 #include "fdma.h"
 #include "pagers.h"
 #include "report.h"
+#include "sensors.h"
 #include "ships.h"
+#include "sondes.h"
 #include "sstv.h"
 #include "tetra.h"
 
@@ -47,24 +49,6 @@ private:
     size_t at_{0};
     std::vector<uint8_t> last_;
     long last_at_{0}, n_{0};
-};
-
-// On-off keyed sensors. Takes 240 kS/s IQ.
-class SensorDecoder {
-public:
-    void push(const cf* x, size_t n, std::vector<Report>& out);
-
-private:
-    void finish(std::vector<Report>& out);
-    float acc_{0}, low_{0}, high_{0};
-    int phase_{0}, run_{0};
-    bool on_{false};
-    struct Pulse {
-        int on, off;  // microseconds
-    };
-    std::vector<Pulse> pulses_;
-    std::string last_;
-    long n_{0}, last_at_{0};
 };
 
 // ACARS: short text between aircraft and the ground, 2400 baud MSK sent as 1200 and 2400 Hz
@@ -117,18 +101,6 @@ private:
     long n_{0}, last_at_{0};
 };
 
-// Vaisala RS41 weather balloons, 4800 baud. Takes FM discriminator samples at 48 kHz.
-class BalloonDecoder {
-public:
-    void push(const std::vector<float>& hz, std::vector<Report>& out);
-    static bool parse(const uint8_t* frame, Report& out);  // 320 bytes, whitening removed
-
-private:
-    std::vector<float> buf_;
-    float mean_{0};
-};
-
-// Morse from 48 kHz audio: beacon identifiers and amateur CW.
 // Digital coded squelch: a 23-bit word repeated below the speech at 134.4 bits a second, so a
 // radio only opens for its own group. It is sent in the clear and says nothing private.
 class DcsDecoder {
@@ -144,6 +116,7 @@ private:
     int bits_{0}, code_{-1}, fresh_{0}, agree_{0}, last_{-1};
 };
 
+// Morse from 48 kHz audio: beacon identifiers and amateur CW.
 class MorseDecoder {
 public:
     void push(const std::vector<float>& audio);
@@ -207,7 +180,7 @@ private:
     MeterDecoder meter_;
     SstvDecoder sstv_;
     SensorDecoder sensor_;
-    BalloonDecoder balloon_;
+    SondeDecoder balloon_;
     DmrFront dmr_front_;
     DmrDecoder dmr_;
     DmrVoice voice_;

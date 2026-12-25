@@ -287,6 +287,156 @@ Wave pagers() {
     return w;
 }
 
+// ---------------------------------------------------------------- sensors
+
+std::vector<uint8_t> bits_of(const std::string& hex) {
+    std::vector<uint8_t> b;
+    for (char c : hex) {
+        if (c == ' ') continue;
+        const int v = c <= '9' ? c - '0' : (c | 32) - 'a' + 10;
+        for (int i = 3; i >= 0; --i) b.push_back(static_cast<uint8_t>(v >> i & 1));
+    }
+    return b;
+}
+
+void shift_keyed(Wave& w, const std::vector<uint8_t>& bits, double length) {
+    float v = 0;
+    const size_t n = static_cast<size_t>(static_cast<double>(bits.size()) * length * w.rate / 1e6);
+    for (size_t i = 0; i < n; ++i) {
+        const size_t k = std::min(bits.size() - 1, static_cast<size_t>(static_cast<double>(i) / (length * w.rate / 1e6)));
+        v += 0.45f * ((bits[k] ? 35e3f : -35e3f) - v);  // the corners rounded
+        w.hz.push_back(v), w.amp.push_back(1);
+    }
+}
+
+void switched(Wave& w, const std::vector<int>& times) {
+    bool on = true;
+    for (int t : times) {
+        const size_t n = static_cast<size_t>(t * w.rate / 1e6);
+        w.hz.insert(w.hz.end(), n, 0.f), w.amp.insert(w.amp.end(), n, on ? 1.f : 0.f);
+        on = !on;
+    }
+}
+
+namespace {
+
+using Bytes = std::vector<uint8_t>;
+uint8_t total(const Bytes& d) {
+    unsigned v = 0;
+    for (uint8_t b : d) v += b;
+    return static_cast<uint8_t>(v);
+}
+Bytes checked(Bytes d) {  // the check bytes of Fine Offset's stations
+    d.push_back(crc8(d.data(), d.size(), 0x31));
+    d.push_back(total(d));
+    return d;
+}
+std::vector<uint8_t> spread(const Bytes& d) {
+    std::vector<uint8_t> b;
+    for (uint8_t v : d)
+        for (int i = 7; i >= 0; --i) b.push_back(static_cast<uint8_t>(v >> i & 1));
+    return b;
+}
+void station(Wave& w, const Bytes& d, int opening, double length, int more) {
+    std::vector<uint8_t> b;
+    for (int i = 0; i < opening; ++i) b.push_back(static_cast<uint8_t>(!(i & 1)));
+    for (uint8_t v : bits_of("2DD4")) b.push_back(v);
+    for (uint8_t v : spread(d)) b.push_back(v);
+    b.insert(b.end(), static_cast<size_t>(more), uint8_t{0});
+    shift_keyed(w, b, length);
+}
+void tyre(Wave& w, int bar, int warmth) {
+    Bytes d = {0x21, 0x99, 0x00, 0x00, 0x01, 0x00, static_cast<uint8_t>(bar), static_cast<uint8_t>(warmth), 0x7F};
+    uint8_t x = 0;
+    for (size_t i = 1; i < d.size(); ++i) x ^= d[i];
+    d.push_back(x);
+    std::vector<uint8_t> b = bits_of("55555556");
+    for (uint8_t v : spread(d)) b.push_back(v), b.push_back(static_cast<uint8_t>(!v));
+    for (uint8_t v : bits_of("7E")) b.push_back(v);
+    shift_keyed(w, b, 52);
+}
+// Oregon: digits as they lie in the message, low bit first; the checksum of the first few is added.
+void oregon(Wave& w, std::vector<unsigned> d, bool older) {
+    unsigned sum = 0;
+    for (unsigned v : d) sum += v;
+    d.push_back(sum & 15), d.push_back(sum >> 4 & 15);
+    while (d.size() < (older ? 19u : 20u)) d.push_back(0);
+    std::vector<uint8_t> chips;
+    const auto send = [&](int b) { chips.push_back(static_cast<uint8_t>(b)), chips.push_back(static_cast<uint8_t>(!b)); };
+    if (older)
+        for (int i = 0; i < 32; ++i) send(i & 1);
+    else
+        for (int i = 0; i < 24; ++i) send(0);
+    d.insert(d.begin(), 10);  // the mark
+    for (unsigned v : d)
+        for (int i = 0; i < 4; ++i) {
+            const int b = static_cast<int>(v >> i & 1);
+            if (older) send(!b);
+            send(b);
+        }
+    std::vector<int> t;
+    int level = 1;
+    for (size_t i = chips[0] ? 0 : 1; i < chips.size(); ++i) {
+        if (chips[i] == level && !t.empty()) t.back() += 488;
+        else t.push_back(488), level = chips[i];
+    }
+    if (t.size() % 2) t.push_back(0);
+    t.back() += 11000;
+    switched(w, t);
+}
+
+}  // namespace
+
+Wave sensors(bool high) {
+    Wave w;
+    w.rate = 240000;
+    w.rest(0.4);
+    if (high) {
+        // Two stations, a thermometer, a rain gauge, the soil of a flower bed, fine dust.
+        station(w, checked({0x24, 0xBF, 0x0A, 0x02, 0x4E, 0x4E, 0x18, 0x07, 0x00, 0x4A, 0x04, 0x30, 0x01, 0x5F, 0x90}), 48, 58, 12), w.rest(1.1);
+        station(w, checked({0x30, 0xC3, 0x91, 0xD5, 0x5C}), 48, 58, 40), w.rest(0.9);
+        Bytes b = {0x18, 0x80, 0x02, 0xC3, 0x18, 0xFA, 0x8F, 0xFB, 0x27, 0x68, 0x11, 0x84, 0x81, 0xFF, 0xF0};
+        const uint16_t mark = [&] {
+            uint16_t sum = 0, key = 0x5412;
+            for (uint8_t v : b)
+                for (int k = 7; k >= 0; --k) {
+                    if (v >> k & 1) sum ^= key;
+                    key = static_cast<uint16_t>(key & 1 ? key >> 1 ^ 0x8810 : key >> 1);
+                }
+            return sum;
+        }();
+        b.push_back(static_cast<uint8_t>(255 - total(b)));
+        b.insert(b.begin(), {static_cast<uint8_t>(mark >> 8), static_cast<uint8_t>(mark)});
+        station(w, b, 40, 124, 12), w.rest(1.2);
+        station(w, checked({0x51, 0x00, 0x6B, 0x58, 0x6E, 0x7F, 0x24, 0xF8, 0xD2, 0xFF, 0xFF, 0xFF}), 48, 58, 12), w.rest(1.0);
+        station(w, checked({0x40, 0x00, 0xCD, 0x6F, 0x10, 0x00, 0x7B}), 48, 58, 40), w.rest(1.0);
+        station(w, checked({0x42, 0xCC, 0x40, 0x5A, 0x40, 0x6E}), 48, 58, 12), w.rest(0.8);
+        Bytes tx = {0x92, 0x84, 0x48, 0x6A};
+        tx.push_back(crc8(tx.data(), 4, 0x31));
+        station(w, tx, 34, 58, 4), w.rest(1.3);
+    } else {
+        // A thermometer of the kind sold everywhere: the length of the pause says nought or one.
+        std::vector<int> t;
+        for (int copy = 0; copy < 5; ++copy) {
+            t.push_back(500), t.push_back(4000);
+            for (uint8_t v : bits_of("A7B0D7F30")) t.push_back(500), t.push_back(v ? 2000 : 1000);
+        }
+        t.back() = 20000;
+        switched(w, t), w.rest(1.0);
+        oregon(w, {1, 13, 2, 0, 2, 7, 11, 0, 8, 1, 2, 0, 5, 5, 0}, true), w.rest(1.1);          // 21.8 degrees, 55%
+        oregon(w, {1, 9, 8, 4, 1, 5, 14, 0, 6, 0, 12, 4, 7, 0, 1, 5, 0}, false), w.rest(1.0);   // wind from the south-east
+        tyre(w, 176, 74), w.rest(0.06), tyre(w, 176, 74), w.rest(0.9);
+        Bytes b = {0xA2, 0xE2, 0x26, 0x47, 0x09, 0x12, 0x00, 0xFA, 0x0C};
+        b.push_back(crc8(b.data(), b.size(), 0x31));
+        b.insert(b.begin(), 0xFF);
+        t.clear();
+        for (uint8_t v : spread(b)) t.push_back(v ? 544 : 1524), t.push_back(1036);
+        t.back() = 31000;
+        switched(w, t), w.rest(1.2);
+    }
+    return w;
+}
+
 // ---------------------------------------------------------------- weather balloons
 
 Flight flight(Sonde kind, long second) {

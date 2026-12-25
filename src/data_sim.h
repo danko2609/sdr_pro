@@ -41,6 +41,15 @@ struct Page {
 };
 std::vector<uint8_t> pocsag(const std::vector<Page>& pages);
 
+// What is heard around 433.92 MHz (thermometers, wind and rain gauges, a weather station, a car's
+// tyres) and around 868.3 MHz (weather stations, soil and rain sensors). At 240 kS/s.
+Wave sensors(bool high);
+// Bits in two tones at 240 kS/s, each lasting the given number of microseconds.
+void shift_keyed(Wave& w, const std::vector<uint8_t>& bits, double length);
+// Pulses and pauses, on and off by turns, in microseconds.
+void switched(Wave& w, const std::vector<int>& times);
+std::vector<uint8_t> bits_of(const std::string& hex);
+
 // Weather balloons on their way up: one second of what each sends, as hertz. Give it the number of
 // the second; a balloon never stops sending.
 enum class Sonde { Rs41, Dfm, M10, M20 };
