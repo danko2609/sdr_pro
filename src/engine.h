@@ -299,6 +299,7 @@ private:
     int narrow_count_b_{0};
     std::vector<float> keep_a_, keep_b_;  // the last picture seen on each half while alternating
     int wide_count_{0}, narrow_count_{0}, blocks_{0}, slow_count_{0};
+    std::vector<float> wave_;  // the last of the demodulated signal, for the raw view
     float squelch_gain_{0};
     int hang_{0}, hang_b_{0};
     Cleaner cleaner_;

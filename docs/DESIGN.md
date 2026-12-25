@@ -80,6 +80,14 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
   `tetra` reads what the network says: who it is, its calls, messages and positions. `tetra_voice` is the speech
   decoder (EN 300 395-2), and `tetra_sim` a made-up base station for the simulator and the tests. Speech is played only
   when the network says the call is open, or, tuned in too late to hear that, when the speech itself fits together.
+- NXDN and dPMR share `fdma`: four levels at 2400 or 4800 symbols a second, found by their sync words, with the tuning
+  and the levels followed from frame to frame. A call counts only after enough frames passed their checksums, and speech
+  waits until the call is known to be open.
+- `ships`, `pagers`, `sondes` and `sensors` read the other open signals. Each checks what it reads by checksum, and
+  sensors whose sum is weak must be heard twice. `ships` runs once for each of the two AIS channels. `sondes` guesses the
+  landing from the wind the balloon met on its way up. `data_sim` makes such signals for the simulator and the tests.
+- `history` keeps the spectrum of the last four hours in memory, a line every two seconds. `stats` adds up the busy
+  hours and the logs that are there anyway; neither writes a file.
 - DMR and TETRA are looked for by themselves. Once one is found the other rests. A TETRA channel that was heard before is
   kept in `tetra.tsv`, so its next call is read from the first moment.
 - `calibrate` measures the receiver's error on GSM phone masts. A mast's main channel sends a pure tone

@@ -787,6 +787,10 @@ void Engine::listen() {
     wide_help_.wait();
     log_worst_ = std::max(log_worst_, seconds() - began);
     keeping_up(block_.size());
+    // One block is too short to draw a slow signal, so the last 30 ms are kept.
+    const std::vector<float>& disc = demod_.discriminator();
+    wave_.insert(wave_.end(), disc.begin(), disc.end());
+    if (wave_.size() > 1440) wave_.erase(wave_.begin(), wave_.end() - 1440);
     if (++blocks_ >= 3) publish_spectrum();
     rate_log(block_.size(), left_.size());
 }
@@ -938,12 +942,8 @@ void Engine::publish_spectrum() {
     snap_.loud = std::max(loud_left_, loud_right_);
     snap_.dcs = decoders_.dcs();
     // A slice of the demodulated signal, so the data view can draw what the bits look like.
-    const std::vector<float>& disc = demod_.discriminator();
-    if (!disc.empty()) {
-        const size_t want = 1440;  // 30 ms at 48 kHz
-        snap_.wave.assign(disc.end() - static_cast<long>(std::min(want, disc.size())), disc.end());
-        snap_.wave_rate = 48000;
-    }
+    snap_.wave = wave_;
+    snap_.wave_rate = 48000;
     snap_.waiting = decoders_.waiting();
     if (!messages_.empty()) {
         snap_.messages.insert(snap_.messages.end(), messages_.begin(), messages_.end());

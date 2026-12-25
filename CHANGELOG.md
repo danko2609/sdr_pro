@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.0
+
+- NXDN and dPMR radios. The app recognises both by itself, shows who calls whom, and plays unencrypted
+  calls as speech. Encrypted calls stay silent and are marked with a lock.
+- Ships have a screen of their own: a round chart with names, courses and speeds. The app now listens to both
+  ship channels at once and reads more kinds of report, and the map shows ships by name and direction.
+- Pagers have a screen of their own that looks like the display of a pager.
+- Weather balloons of three more makes (DFM, M10 and M20) besides RS41. The map draws their path and
+  a guess at where they will land.
+- Many more sensors on 433 and 868 MHz: weather stations, soil, air quality and tyre pressure.
+- Last hours: Tab, then T, shows the waterfall of the last four hours. Pick a trace and tune to it.
+- Statistics: Tab, then S, shows the busiest channels, the busiest hours and who talks most.
+- 10 new lessons in Learn, about NXDN, dPMR, ships, tyres, balloon landings and more. 72 in all.
+
 ## 0.9.0
 
 - TETRA. The app recognises TETRA base stations by itself and opens a screen for them: which network it

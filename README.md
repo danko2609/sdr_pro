@@ -14,6 +14,8 @@ finds signals by itself, says what they probably are, and lets you listen.
 | ![TETRA](docs/screenshots/tetra.png) | ![TETRA in Learn](docs/screenshots/tetra_learn.png) |
 | ![Your place, by street](docs/screenshots/streets.png) | ![Discover](docs/screenshots/discover.png) |
 | ![A lesson](docs/screenshots/learn.png) | ![The Morse school](docs/screenshots/morse.png) |
+| ![NXDN](docs/screenshots/nxdn.png) | ![Ships](docs/screenshots/ships.png) |
+| ![The last hours](docs/screenshots/past.png) | ![Statistics](docs/screenshots/stats.png) |
 | ![Two frequencies](docs/screenshots/dual.png) | ![The welcome guide](docs/screenshots/welcome.png) |
 
 Screenshots are from the built-in simulator; the callsigns and stations in them are made up.
@@ -25,8 +27,8 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
   and each shows how often it was on the air.
 - **Identify**: measures width, modulation, symbol rate and tones, then names the likely signal and says why,
   and marks it as open, coded or encrypted.
-- **Reads what is open**: weather sensors and remotes on 433 MHz, amateur positions and weather (APRS), ship
-  reports (AIS), pager text (POCSAG), weather balloons (RS41), aircraft text (ACARS), utility meters on 868.95
+- **Reads what is open**: weather, soil, air and tyre sensors and remotes on 433 and 868 MHz, amateur positions and
+  weather (APRS), ships (AIS), pager text (POCSAG), weather balloons (RS41, DFM, M10 and M20), aircraft text (ACARS), utility meters on 868.95
   (wireless M-Bus: who the meter is, and the reading when it isn't encrypted), DMR channel details and Morse
   identifiers. They collect in the log by frequency, on the J key; Enter there shows a message whole.
 - **Pictures**: SSTV from radio amateurs and from the space station on 145.800 (Robot, Martin, Scottie and PD
@@ -42,13 +44,20 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
   time slots, who talks to which group, and where on its other frequencies calls are going on. Unencrypted calls are
   played as speech. Texts, status numbers, positions and sign-ins sent openly go to the messages and the map.
   Encrypted calls stay silent and are marked.
+- **NXDN and dPMR**: two narrow digital radio systems, recognised by themselves. The screen shows who calls whom, and
+  unencrypted calls are played as speech. Encrypted ones stay silent and are marked.
+- **Ships**: both AIS channels at once, on a round chart with names, courses and speeds, and on the live map.
+- **Balloons**: a weather balloon's path on the map, with a guess at where it will land.
 - **Voice cleaner**: takes hiss, clicks and steady whistles out of narrow FM, AM and SSB voices. C changes how much.
-- **A screen for each kind of signal**: radio stations, two-way voice, airband, DMR, TETRA, sensors, balloons and position
-  reports each show what matters there. Y switches to the waterfall.
+- **A screen for each kind of signal**: radio stations, two-way voice, airband, DMR, TETRA, NXDN and dPMR, ships, pagers,
+  sensors, balloons and position reports each show what matters there. Y switches to the waterfall.
 - **Live map**: everybody who sends a position, with their track, and DMR callers at the town they are registered in.
   Whoever is on the air pulses. The map comes with the app, down to
   streets and houses in Bosnia and Herzegovina. Your own place can be typed in as a street, and it stays on the device.
-- **Learn**: 62 short animated lessons with questions, and a Morse school for listening and sending.
+- **Last hours**: Tab, then T, shows the waterfall of the last four hours, so you can see what was on the air while you
+  weren't looking, and tune to it. It is kept in memory and gone when the app closes.
+- **Statistics**: Tab, then S, shows the busiest channels, the busiest hours and who talks most.
+- **Learn**: 72 short animated lessons with questions, and a Morse school for listening and sending.
 - **Welcome guide**: a short tour the first time the app opens: the main keys, the screens, Learn, and your street or town.
   Esc skips it, and the last row of Options opens it again.
 - **Two frequencies**: notices when only half of a conversation is heard, finds the frequency that answers and
@@ -91,9 +100,10 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 | J | Log of this frequency | U U | Dual watch on and off |
 | Y | Waterfall, or the listening screen | U | Move between the two |
 | I | Find where a signal comes from | M | Watch for traffic (Discover) |
-| Tab | All keys, and the sections 1 to 5 | Tab Z | Raw buzz of DMR and TETRA |
+| Tab | All keys, and the sections 1 to 5 | Tab Z | Raw buzz of digital calls |
 | Tab C | Voice cleaner | Tab X | Log on or off here |
 | Tab F | Find where a signal comes from | G | Live map |
+| Tab T | The last hours as a waterfall | Tab S | Statistics |
 
 In Bookmarks: M scans them, P sets the priority channel, S leaves one out of the scan, and B shows its busy hours.
 B shows busy hours in Discover and History too.
@@ -149,8 +159,8 @@ Fonts: Montserrat and DejaVu Sans Mono, with licences in [assets/fonts](assets/f
 
 The voice cleaner uses [RNNoise](https://github.com/xiph/rnnoise) (BSD licence, in [third_party/rnnoise](third_party/rnnoise)).
 
-DMR speech is decoded with [mbelib](https://github.com/szechyjs/mbelib) (ISC licence, in [src/mbelib](src/mbelib)).
-AMBE+2, the codec DMR uses, was patented by DVSI. The European patents have lapsed; in the United States one runs
+DMR, NXDN and dPMR speech is decoded with [mbelib](https://github.com/szechyjs/mbelib) (ISC licence, in [src/mbelib](src/mbelib)).
+AMBE+2, the codec they use, was patented by DVSI. The European patents have lapsed; in the United States one runs
 until 2028. Check the rules where you are.
 
 The TETRA decoder and its speech codec were written for this app from ETSI's public standards EN 300 392-2, EN 300 395-2
