@@ -7,8 +7,8 @@
 #include "ui_kit.h"
 
 namespace {
-enum { kHello, kKeysPage, kTabPage, kScreens, kLessons, kPlace, kReady, kPages };
-const char* const kTitles[kPages] = {"", "Getting around", "One key shows the rest", "A screen for each signal", "Learn as you listen", "Where do you listen from?", "Ready"};
+enum { kHello, kKeysPage, kTabPage, kScreens, kLessons, kPlace, kPlacesPage, kReady, kPages };
+const char* const kTitles[kPages] = {"", "Getting around", "One key shows the rest", "A screen for each signal", "Learn as you listen", "Where do you listen from?", "Another town, other lists", "Ready"};
 
 int keycap(Canvas& c, int x, int y, const std::string& s, bool lit = false) {
     const int w = std::max(17, Canvas::width(font_small, s) + 10);
@@ -31,6 +31,7 @@ void Ui::guide_place() {
     open_map();
     set_.guided = seen;  // only a detour
     where_for_guide_ = true;
+    where_site_ = store_.here().id;
     where_for_turn_ = where_for_level_ = false;
     where_ = has_home() ? Place{set_.home_lat, set_.home_lon} : map_wanted().middle;
     where_km_ = !has_home() ? 600 : streets_.covers(where_) ? 1.5 : 40;
@@ -42,6 +43,7 @@ void Ui::guide_place() {
 
 void Ui::guide_back() {
     where_for_guide_ = false;
+    where_site_ = -1;
     map_page_ = MapPage::Live, map_km_ = 0;
     guide_at_ = millis();
     go(View::Welcome);
@@ -56,6 +58,7 @@ void Ui::key_welcome(const KeyPress& k) {
     }
     if (k.key == Key::Left || k.key == Key::Backspace) return turn_to(guide_page_ - 1);
     if (guide_page_ == kPlace && (k.ch == 't' || k.ch == 'T' || (k.key == Key::Enter && !has_home())) && map_.ready()) return guide_place();
+    if (guide_page_ == kPlace && (k.ch == 'n' || k.ch == 'N')) return name_place(store_.here().id, store_.here().name);
     if (guide_page_ != kReady) {
         if (k.key == Key::Right || k.key == Key::Enter || k.ch == ' ') turn_to(guide_page_ + 1);
         return;
@@ -158,12 +161,24 @@ void Ui::draw_welcome(Canvas& c) {
             c.disc(x, y, 7, set ? kMint : kDim), c.fill({{x - 6.3f, y + 3}, {x + 6.3f, y + 3}, {x, y + 14}}, set ? kMint : kDim), c.disc(x, y, 2.8f, kPanel);
             const Place me{set_.home_lat, set_.home_lon};
             const std::string street = set ? street_text(me, 80) : "", town = set_.home_name.empty() ? place_text(me) : "Near " + set_.home_name;
-            c.text(font_body, 44, 76, Canvas::fit(font_body, !set ? "Not set yet" : street.empty() ? town : street, 260), set ? kText : kDim);
+            c.text(font_body, 44, 76, Canvas::fit(font_body, !set ? "Not set yet" : street.empty() ? town : street, 164), set ? kText : kDim);
+            pill(c, 304 - pill_width(Canvas::fit(font_pill, store_.here().name, 80)), 84, Canvas::fit(font_pill, store_.here().name, 80), kLine, kAmber);
             c.text(font_small, 44, 92, !map_.ready() ? "The map file did not come with this build" : !set ? "The first letters are enough" : street.empty() ? "Your place is set" : town, kDim);
-            c.text(font_small, 10, 116, "It stays on this Cardputer and is never sent anywhere.", kDim);
-            c.text(font_small, 10, 130, "You can change it later: G for the map, then P.", kDim);
+            c.text(font_small, 10, 116, "The spot stays on this Cardputer. It is never sent.", kDim);
+            c.text(font_small, 10, 130, "N gives it a name. You can change both later: Tab, then P.", kDim);
             if (!map_.ready()) return hints(c, next);
-            return hints(c, set ? I_ENTER " Next|T Change it|" I_LEFT " Back|Esc Skip" : I_ENTER " Type it|" I_RIGHT " Not now|" I_LEFT " Back|Esc Skip");
+            return hints(c, set ? I_ENTER " Next|T Change it|N Name|" I_LEFT " Back|Esc Skip" : I_ENTER " Type it|" I_RIGHT " Not now|" I_LEFT " Back|Esc Skip");
+        }
+        case kPlacesPage: {
+            draw_scene(c, Scene::Places, 0, t);
+            c.rect(0, 0, Canvas::W, 23, kInk);
+            c.text(font_title, 8, 1, kTitles[kPlacesPage], kAmber);
+            for (int i = 1; i < kPages; ++i) c.round_rect(x0 + (i - 1) * piece, 9, piece - 3, 4, 2, i < guide_page_ ? kMint : i == guide_page_ ? kAmber : kLine);
+            c.paragraph(font_body, 8, 97, 304, 14, 3, "Every town has other signals. So each place you listen from has its own bookmarks, scan list, history, busy hours and log.", kText);
+            int x = c.text(font_small, 10, 140, "Somewhere new?", kMint) + 6;
+            x = c.text(font_small, x, 140, "Tab, then P, then N. ", kText);
+            c.text(font_small, x, 140, "Back home? Tab, P.", kDim);
+            return hints(c, next);
         }
         default: {
             c.text(font_body, 8, 25, "What would you like first?", kText);

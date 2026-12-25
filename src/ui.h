@@ -37,8 +37,8 @@ private:
     Store& store_;
     ClipLog& log_;
     Settings& set_;
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map, Welcome };
-    enum class Entry { None, Frequency, Name, Pair, Town };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map, Welcome, Places };
+    enum class Entry { None, Frequency, Name, Pair, Town, PlaceName, PlaceCopy, PlaceFar };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
     void apply();
@@ -240,6 +240,27 @@ private:
     void pair_tick(long now);
     void dual_on(int chosen);
     void dual_off();
+    // The places listened from, each with its own lists, in places_ui.cpp
+    void open_places();
+    void places_back();
+    void go_to_place(int id);
+    void set_spot(int id);  // on the map; 0 for a new place
+    void spot_chosen();
+    void put_spot(int id, const Site& s);
+    void name_place(int id, const std::string& suggestion);
+    void add_place(bool copy);
+    void take_scan();  // the last sweep made here
+    void key_places(const KeyPress& k);
+    void key_place_entry(const KeyPress& k);
+    void draw_places(Canvas& c);
+    void draw_place_entry(Canvas& c);
+    int near_place(const Place& p, int but) const;  // the id of one close by, 0 for none
+    View places_from_{View::Explore};
+    std::vector<int> place_saved_;  // how many bookmarks each has
+    int place_row_{0}, place_top_{0};
+    int where_site_{-1};            // whose spot is being set on the map; 0 a new one, -1 none
+    int naming_site_{0};            // 0 a new one
+    Site draft_;
     // The map, in map_ui.cpp
     enum class MapPage { Live, Station, Where, Turn, Source };
     void open_map();

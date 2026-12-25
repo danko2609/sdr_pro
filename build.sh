@@ -26,7 +26,7 @@ c_libs() {
         $cc -std=gnu99 $CFLAGS "$@" $inc -c -o "$dir/sat_$(echo $f | sed 's|src/meteor/||; s|/|_|g; s|\.c$||').o" $f
     done
 }
-UI="src/main.cpp src/ui.cpp src/faces.cpp src/logs.cpp src/learn.cpp src/morse_ui.cpp src/pair_ui.cpp src/map_ui.cpp src/welcome.cpp src/platform.cpp src/keep_awake.cpp"
+UI="src/main.cpp src/ui.cpp src/faces.cpp src/logs.cpp src/learn.cpp src/morse_ui.cpp src/pair_ui.cpp src/map_ui.cpp src/places_ui.cpp src/welcome.cpp src/platform.cpp src/keep_awake.cpp"
 # RNNoise, for the voice cleaner. Plain C, so it is compiled on its own: noise COMPILER FLAGS...
 NOISE=""
 noise() {

@@ -123,6 +123,40 @@ struct Draw {
     }
 };
 
+// ---------------------------------------------------------------- places
+
+// Two towns, each with its own list. 0: moving from one to the other, 1: one frequency that is
+// something else in each, 2: what stays shared.
+void places(Draw& d, int v) {
+    Canvas& c = d.c;
+    const float p = std::fmod(d.t, 8.f);
+    const float there = part(p, 3, 4) - part(p, 7, 8);  // 0 at home, 1 at the cabin
+    auto pin = [&](float x, float y, Rgb ink) { c.disc(x, y, 6, ink), c.fill({{x - 5.4f, y + 2.6f}, {x + 5.4f, y + 2.6f}, {x, y + 12}}, ink), c.disc(x, y, 2.4f, kInk); };
+    struct Card { const char *name, *rows[3][2]; };
+    static const Card cards[] = {{"Home", {{"92.4", "City radio"}, {"145.650", "Repeater"}, {"438.800", "DMR"}}}, {"Cabin", {{"92.4", "Hill FM"}, {"145.725", "Repeater"}, {"156.800", "Harbour"}}}};
+    for (int i = 0; i < 2; ++i) {
+        const float on = i ? there : 1 - there;
+        const int x = 8 + i * 178, y = kTop + 1;
+        c.round_rect(x - 1, y - 1, 128, 70, 7, mix(kLine, kAmber, on)), c.round_rect(x, y, 126, 68, 6, kPanel);
+        pin(static_cast<float>(x) + 13, static_cast<float>(y) + 10, mix(kDim, kMint, on));
+        d.left(x + 25, y + 3, cards[i].name, mix(kDim, kText, on), font_body);
+        for (int r = 0; r < 3; ++r) {
+            const bool lit = v != 1 || !r;
+            const Rgb ink = mix(kLine, v == 1 && !r ? kAmber : kText, lit ? 0.35f + 0.65f * on : 0.2f);
+            d.left(x + 8, y + 22 + r * 15, cards[i].rows[r][0], ink, font_small);
+            d.left(x + 56, y + 22 + r * 15, cards[i].rows[r][1], mix(kLine, kText, lit ? 0.3f + 0.7f * on : 0.2f), font_small);
+        }
+    }
+    if (v == 2) {
+        static const char* shared[] = {"Options", "Learn", "Morse"};
+        for (int i = 0; i < 3; ++i) c.round_rect(137, kTop + 6 + i * 21, 46, 17, 5, kInk), d.label(160, static_cast<float>(kTop) + 8 + static_cast<float>(i) * 21, shared[i], mix(kSky, kText, 0.5f + 0.5f * std::sin(d.t * 2 + static_cast<float>(i))), font_small);
+        return;
+    }
+    // The way between them, with the radio carried along it.
+    for (int i = 0; i < 5; ++i) c.disc(142 + static_cast<float>(i) * 9, 70, 1.3f, kLine);
+    d.hand(143 + 34 * there, 62, kAmber, there < 0.02f || there > 0.98f);
+}
+
 // ---------------------------------------------------------------- basics
 
 void waves(Draw& d, int v) {
@@ -1716,6 +1750,7 @@ void draw_scene(Canvas& c, Scene s, int v, float t) {
         case Scene::Ruler: ruler(d, v); break;
         case Scene::Spectrum: spectrum(d, v); break;
         case Scene::Strength: strength(d, v); break;
+        case Scene::Places: places(d, v); break;
         case Scene::Reach: reach(d, v); break;
         case Scene::Antenna: antenna(d, v); break;
         case Scene::Modulation: modulation(d, v); break;

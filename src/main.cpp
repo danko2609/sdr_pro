@@ -51,8 +51,8 @@ int main(int argc, char** argv) {
     Store store(dir && *dir ? dir : "data");
     store.load();
     radio_ids::load_async(store.dir());
-    dmr_memory::load(store.dir() + "/dmr.tsv");
-    tetra_memory::load(store.dir() + "/tetra.tsv");
+    dmr_memory::load(store.site_file("dmr.tsv"));
+    tetra_memory::load(store.site_file("tetra.tsv"));
 
     // What happened last time, for when something goes wrong on the device.
     std::FILE* log = std::fopen((store.dir() + "/app.log").c_str(), "w");
@@ -79,6 +79,7 @@ int main(int argc, char** argv) {
         ~KeepDigital() { dmr_memory::save(), tetra_memory::save(); }
     } keep_digital;  // outlives the engine, which adds to it until the end
     ClipLog clips(store.dir() + "/clips");  // outlives the engine, which feeds it
+    clips.at_place(store.here().id);
     std::string last_error;
     Engine engine(
         [&](std::string& error) {

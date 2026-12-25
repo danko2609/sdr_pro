@@ -81,17 +81,30 @@ struct Settings {
     bool waterfall{false};  // show the spectrum instead of the listening screen
     bool skip_dmr{true};   // watching: leave out digital voice, which is only a buzz here
     bool auto_ppm{true};   // measure the receiver's error on phone masts by itself
-    double home_lat{0}, home_lon{0};  // where the person listens from, typed in; both 0 when not
+    double home_lat{0}, home_lon{0};  // the spot of the present place; both 0 when not set
     std::string home_name;
     bool guided{false};    // has seen the welcome, or skipped it
     double gsm{0};         // the phone mast channel that worked last time, 0 for none
 };
 
+// A place the person listens from. Other towns have other signals, so whatever was found out about
+// frequencies belongs to a place: bookmarks, the scan list, history, busy hours, the last sweep, known
+// pairs, what the digital channels said about themselves, and what the receiver was tuned to.
+struct Site {
+    int id{1};
+    std::string name;         // the person's own word for it
+    double lat{0}, lon{0};    // both 0 when it was never set on the map
+    std::string town;         // the nearest one
+    bool placed() const { return lat != 0 || lon != 0; }
+};
+
 class Store {
 public:
+    static constexpr size_t kMostSites = 20;
+
     explicit Store(std::string dir);
     void load();
-    bool save_settings() const;
+    bool save_settings();
     bool save_bookmarks() const;
     bool save_log();
     bool save_scan() const;
@@ -104,6 +117,21 @@ public:
     // Adds a sighting. True when this frequency was never seen before.
     bool note(double freq, float bandwidth, float snr);
     int find_bookmark(double freq, double tolerance) const;
+
+    const std::vector<Site>& sites() const { return sites_; }  // never empty
+    const Site& here() const;  // settings.home_* are its spot
+    const Site* site(int id) const;
+    int bookmarks_at(int id) const;  // how many
+    // A new place, with nothing in it or with a copy of the bookmarks and scan list from here.
+    // Returns its id, or 0 when it can't be saved. It is not gone to yet.
+    int add_site(Site s, bool copy);
+    // Puts away what belongs to the present place and brings back what belongs to that one.
+    bool go_to_site(int id);
+    bool rename_site(int id, const std::string& name);
+    bool move_site(int id, double lat, double lon, const std::string& town);
+    bool remove_site(int id);  // with all it holds; never the present one
+    std::string site_file(const std::string& name) const { return site_dir(here_) + "/" + name; }
+    std::string messages_file() const { return messages_file(here_); }
     std::string recordings_dir() const;
     std::string pictures_dir() const;  // SSTV pictures
     const std::string& dir() const { return dir_; }
@@ -116,8 +144,18 @@ public:
     ScanList scan_list;
 
 private:
-    bool save_place() const;
+    std::string site_dir(int id) const;
+    std::string spot_file(int id) const;
+    std::string messages_file(int id) const;
+    bool save_place();
+    bool save_spot(const Site& s) const;
+    bool save_sites() const;
+    void load_site();  // all that belongs to the present place, except where it is tuned
+    void read_setting(const std::string& key, const std::string& value);
+    std::string tuning() const;
 
     std::string dir_;
+    std::vector<Site> sites_{{1, "Home", 0, 0, ""}};
+    int here_{1};
     bool log_dirty_{false}, activity_dirty_{false};
 };

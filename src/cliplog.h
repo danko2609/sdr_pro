@@ -27,6 +27,7 @@ struct Clip {
     int dcs{-1};
     Tag tag{Tag::None};
     bool heard{false};
+    int place{1};         // where it was received, as in Store
     std::string who, to;  // DMR: the radio talking, and the group or radio it called
     std::string shape;    // how loud it was along its length, 24 digits from 0 to f
 };
@@ -54,6 +55,7 @@ public:
     // which: 0, or 1 for the second frequency of a dual watch. audio: 48 kHz, before the squelch.
     void feed(int which, const Channel& c, const std::vector<float>& audio);
     void end(int which);  // the receiver has gone elsewhere
+    void at_place(int id) { place_ = id; }  // where the person listens from now on
 
     // Seconds of the transmission being written to the card right now, or below 0 when none is.
     float writing() const;
@@ -66,6 +68,7 @@ public:
     void mark_heard(long id);
     void remove(long id);
     void clear();
+    void remove_place(int id);  // everything kept there
     void flush();  // until everything handed over is on the card
     std::string path(long id) const;
 
@@ -97,6 +100,7 @@ private:
 
     std::string dir_;
     Take takes_[2];
+    std::atomic<int> place_{1};
     std::atomic<float> writing_[2]{-1.f, -1.f};
     long next_id_{1};  // radio thread only, after the constructor
 

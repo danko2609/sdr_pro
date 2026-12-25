@@ -9,6 +9,7 @@
 #include <fstream>
 #include <sstream>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "bandplan.h"
 
@@ -20,6 +21,14 @@ bool replace_file(const std::string& path, const std::string& text) {
     if (!f) return false;
     const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
     return std::fclose(f) == 0 && ok && std::rename(tmp.c_str(), path.c_str()) == 0;
+}
+
+// All that a place has in its folder.
+const char* const kSiteFiles[] = {"bookmarks.tsv", "scanlist.txt", "log.csv", "activity.csv", "scan.csv", "pairs.txt", "dmr.tsv", "tetra.tsv", "tuned.ini"};
+
+std::string plain(std::string s) {
+    std::replace_if(s.begin(), s.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
+    return s;
 }
 }  // namespace
 
@@ -35,55 +44,85 @@ void Settings::set_log(double f, bool on) {
 
 Store::Store(std::string dir) : dir_(std::move(dir)) { mkdir(dir_.c_str(), 0700); }
 
+void Store::read_setting(const std::string& k, const std::string& v) {
+    const double d = std::atof(v.c_str());
+    const int i = static_cast<int>(d);
+    if (k == "freq" && d >= 50e6 && d <= 948e6) settings.freq = d;
+    else if (k == "mode") mode_from_name(v, settings.mode);
+    else if (k == "width") settings.width = std::clamp(i, 0, 2);
+    else if (k == "step" && d >= 10 && d <= 10e6) settings.step = d;
+    else if (k == "volume") settings.volume = std::clamp(i, 0, 10);
+    else if (k == "squelch") settings.squelch = std::clamp(i, 0, 5);
+    else if (k == "palette") settings.palette = std::clamp(i, 0, 3);
+    else if (k == "zoom") settings.zoom = std::clamp(i, 0, 5);
+    else if (k == "ppm") settings.ppm = static_cast<float>(std::clamp(d, -200.0, 200.0));
+    else if (k == "peaks") settings.peaks = i != 0;
+    else if (k == "level") settings.level = i != 0;
+    else if (k == "clean") settings.clean = std::clamp(i, 0, 3);
+    // "clips" is what the log was called when it was on by default. It is left unread on
+    // purpose, so the log starts switched off for everyone.
+    else if (k == "log_all") settings.log_all = i != 0;
+    else if (k == "log" && d >= 50e6 && d <= 948e6 && !settings.logs(d)) settings.log_on.push_back(d);
+    else if (k == "waterfall") settings.waterfall = i != 0;
+    else if (k == "skip_dmr") settings.skip_dmr = i != 0;
+    else if (k == "watch" && (d == 0 || (d >= 50e6 && d <= 948e6))) settings.watch = d;
+    else if (k == "watch_mode") mode_from_name(v, settings.watch_mode);
+    else if (k == "auto_ppm") settings.auto_ppm = i != 0;
+    else if (k == "guided") settings.guided = i != 0;
+    else if (k == "gsm") settings.gsm = d >= 935e6 && d <= 948e6 ? d : 0;
+}
+
 void Store::load() {
-    std::string line;
-    auto read_home = [this](const std::string& k, const std::string& v) {
-        if (k == "home_lat") settings.home_lat = std::atof(v.c_str());
-        else if (k == "home_lon") settings.home_lon = std::atof(v.c_str());
-        else if (k == "home_name") settings.home_name = v;
+    std::string line, k, v;
+    auto split = [&] {
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) return false;
+        k = line.substr(0, eq), v = line.substr(eq + 1);
+        return true;
     };
+    auto read_spot = [&](Site& at) {
+        if (k == "home_lat") at.lat = std::atof(v.c_str());
+        else if (k == "home_lon") at.lon = std::atof(v.c_str());
+        else if (k == "home_name") at.town = v;
+    };
+    std::ifstream p(dir_ + "/places.tsv");
+    std::vector<Site> found;
+    int now = 0;
+    while (std::getline(p, line)) {
+        const size_t tab = line.find('\t');
+        if (tab == std::string::npos) continue;
+        const std::string name = line.substr(tab + 1);
+        if (line.compare(0, tab, "now") == 0) now = std::atoi(name.c_str());
+        else if (const int id = std::atoi(line.c_str()); id > 0 && !name.empty() && found.size() < kMostSites && std::none_of(found.begin(), found.end(), [&](const Site& x) { return x.id == id; }))
+            found.push_back({id, name, 0, 0, ""});
+    }
+    if (!found.empty()) {
+        sites_ = std::move(found);
+        here_ = site(now) ? now : sites_[0].id;
+    }
     // Up to 0.9.0 everything was in settings.ini, the person's place too. That file is only read when
     // there is no newer one, and never backed up. It stays, so going back to an old version works.
     std::ifstream s(dir_ + "/options.ini");
     if (!s.is_open()) s.open(dir_ + "/settings.ini");
     settings.guided = s.is_open();  // whoever used the app before the welcome existed knows it already
-    while (std::getline(s, line)) {
-        const size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
-        const double d = std::atof(v.c_str());
-        const int i = static_cast<int>(d);
-        if (k == "freq" && d >= 50e6 && d <= 948e6) settings.freq = d;
-        else if (k == "mode") mode_from_name(v, settings.mode);
-        else if (k == "width") settings.width = std::clamp(i, 0, 2);
-        else if (k == "step" && d >= 10 && d <= 10e6) settings.step = d;
-        else if (k == "volume") settings.volume = std::clamp(i, 0, 10);
-        else if (k == "squelch") settings.squelch = std::clamp(i, 0, 5);
-        else if (k == "palette") settings.palette = std::clamp(i, 0, 3);
-        else if (k == "zoom") settings.zoom = std::clamp(i, 0, 5);
-        else if (k == "ppm") settings.ppm = static_cast<float>(std::clamp(d, -200.0, 200.0));
-        else if (k == "peaks") settings.peaks = i != 0;
-        else if (k == "level") settings.level = i != 0;
-        else if (k == "clean") settings.clean = std::clamp(i, 0, 3);
-        // "clips" is what the log was called when it was on by default. It is left unread on
-        // purpose, so the log starts switched off for everyone.
-        else if (k == "log_all") settings.log_all = i != 0;
-        else if (k == "log" && d >= 50e6 && d <= 948e6 && !settings.logs(d)) settings.log_on.push_back(d);
-        else if (k == "waterfall") settings.waterfall = i != 0;
-        else if (k == "skip_dmr") settings.skip_dmr = i != 0;
-        else if (k == "watch" && (d == 0 || (d >= 50e6 && d <= 948e6))) settings.watch = d;
-        else if (k == "watch_mode") mode_from_name(v, settings.watch_mode);
-        else if (k == "auto_ppm") settings.auto_ppm = i != 0;
-        else if (k == "guided") settings.guided = i != 0;
-        else if (k == "gsm") settings.gsm = d >= 935e6 && d <= 948e6 ? d : 0;
-        else read_home(k, v);
+    while (std::getline(s, line))
+        if (split()) read_setting(k, v), read_spot(sites_[0]);
+    for (Site& x : sites_) {
+        std::ifstream spot(spot_file(x.id));
+        while (std::getline(spot, line))
+            if (split()) read_spot(x);
     }
-    std::ifstream place(dir_ + "/place.ini");
-    while (std::getline(place, line)) {
-        const size_t eq = line.find('=');
-        if (eq != std::string::npos) read_home(line.substr(0, eq), line.substr(eq + 1));
-    }
-    std::ifstream b(dir_ + "/bookmarks.tsv");
+    settings.home_lat = here().lat, settings.home_lon = here().lon, settings.home_name = here().town;
+    load_site();
+}
+
+void Store::load_site() {
+    const std::string at = site_dir(here_);
+    std::string line;
+    bookmarks.clear(), log.clear(), activity.clear();
+    scan = {}, scan_list = {};
+    log_dirty_ = activity_dirty_ = false;
+    std::ifstream b(at + "/bookmarks.tsv");
     while (std::getline(b, line)) {
         std::istringstream in(line);
         std::string f, m, n;
@@ -103,7 +142,7 @@ void Store::load() {
             if (x.freq >= 50e6 && x.freq <= 948e6) bookmarks.push_back(x);
         }
     }
-    std::ifstream sc(dir_ + "/scan.csv");
+    std::ifstream sc(at + "/scan.csv");
     if (std::getline(sc, line) && std::sscanf(line.c_str(), "%lf,%lf,%ld,%d", &scan.lo, &scan.hi, &scan.when, &scan.passes) == 4) {
         while (std::getline(sc, line)) {
             SavedHit h{};
@@ -116,7 +155,7 @@ void Store::load() {
     }
     if (scan.hits.empty()) scan = SavedScan{};
 
-    std::ifstream ac(dir_ + "/activity.csv");
+    std::ifstream ac(at + "/activity.csv");
     std::getline(ac, line);  // heading
     while (std::getline(ac, line)) {
         std::istringstream in(line);
@@ -133,7 +172,7 @@ void Store::load() {
         }
         activity.push_back(a);
     }
-    std::ifstream sl(dir_ + "/scanlist.txt");
+    std::ifstream sl(at + "/scanlist.txt");
     while (std::getline(sl, line)) {
         const size_t sp = line.find(' ');
         if (sp == std::string::npos) continue;
@@ -143,7 +182,7 @@ void Store::load() {
         else if (line.compare(0, sp, "priority") == 0) scan_list.priority = f;
     }
 
-    std::ifstream l(dir_ + "/log.csv");
+    std::ifstream l(at + "/log.csv");
     std::getline(l, line);  // heading
     while (std::getline(l, line)) {
         LogEntry e{};
@@ -151,31 +190,152 @@ void Store::load() {
     }
 }
 
-// Where the person lives has a file of its own, because options.ini is backed up to their SPKG
-// account and the place is promised to stay on the device.
-bool Store::save_place() const {
-    const std::string path = dir_ + "/place.ini";
-    if (settings.home_lat == 0 && settings.home_lon == 0) return std::remove(path.c_str()) == 0 || errno == ENOENT;
+// Where the person lives has a file of its own, because options.ini and the folders of the places are
+// backed up to their SPKG account and the spots are promised to stay on the device.
+bool Store::save_spot(const Site& x) const {
+    const std::string path = spot_file(x.id);
+    if (!x.placed()) return std::remove(path.c_str()) == 0 || errno == ENOENT;
     char b[80];
-    std::snprintf(b, sizeof b, "home_lat=%.5f\nhome_lon=%.5f\nhome_name=", settings.home_lat, settings.home_lon);
-    return replace_file(path, b + settings.home_name + "\n");
+    std::snprintf(b, sizeof b, "home_lat=%.5f\nhome_lon=%.5f\nhome_name=", x.lat, x.lon);
+    return replace_file(path, b + x.town + "\n");
 }
 
-bool Store::save_settings() const {
-    if (!save_place()) return false;  // once options.ini exists, the place in an old settings.ini is not read
-    char b[900];
-    std::snprintf(b, sizeof b,
-                  "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nvolume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nwatch=%.0f\nwatch_mode=%s\nlevel=%d\nskip_dmr=%d\nclean=%d\n", settings.freq,
-                  mode_name(settings.mode), settings.width, settings.step, settings.volume, settings.squelch, settings.palette, settings.zoom, settings.ppm, settings.peaks,
-                  settings.watch, mode_name(settings.watch_mode), settings.level, settings.skip_dmr, settings.clean);
-    char more[100];
-    std::snprintf(more, sizeof more, "auto_ppm=%d\ngsm=%.0f\nwaterfall=%d\nlog_all=%d\nguided=%d\n", settings.auto_ppm, settings.gsm, settings.waterfall, settings.log_all, settings.guided);
-    std::string out = std::string(b) + more;
+bool Store::save_place() {
+    for (Site& x : sites_)
+        if (x.id == here_) {
+            x.lat = settings.home_lat, x.lon = settings.home_lon, x.town = settings.home_name;
+            return save_spot(x);
+        }
+    return false;
+}
+
+// What the receiver is doing at the present place, as lines of the settings.
+std::string Store::tuning() const {
+    char b[200];
+    std::snprintf(b, sizeof b, "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nwatch=%.0f\nwatch_mode=%s\ngsm=%.0f\nlog_all=%d\n", settings.freq, mode_name(settings.mode), settings.width, settings.step,
+                  settings.watch, mode_name(settings.watch_mode), settings.gsm, settings.log_all);
+    std::string out = b;
     for (double f : settings.log_on) {
-        std::snprintf(more, sizeof more, "log=%.0f\n", f);
-        out += more;
+        std::snprintf(b, sizeof b, "log=%.0f\n", f);
+        out += b;
     }
-    return replace_file(dir_ + "/options.ini", out);
+    return out;
+}
+
+bool Store::save_settings() {
+    if (!save_place()) return false;  // once options.ini exists, the place in an old settings.ini is not read
+    char b[400];
+    std::snprintf(b, sizeof b, "volume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nlevel=%d\nskip_dmr=%d\nclean=%d\nauto_ppm=%d\nwaterfall=%d\nguided=%d\n", settings.volume, settings.squelch,
+                  settings.palette, settings.zoom, settings.ppm, settings.peaks, settings.level, settings.skip_dmr, settings.clean, settings.auto_ppm, settings.waterfall, settings.guided);
+    return replace_file(dir_ + "/options.ini", tuning() + b);
+}
+
+// ---------------------------------------------------------------- places
+
+// The first place keeps its files where they were before there were others, so an update moves
+// nothing and going back to an older version still finds them.
+std::string Store::site_dir(int id) const { return id == 1 ? dir_ : dir_ + "/places/" + std::to_string(id); }
+
+// Beside the folders, not in them: those are backed up.
+std::string Store::spot_file(int id) const { return dir_ + (id == 1 ? "/place.ini" : "/place-" + std::to_string(id) + ".ini"); }
+std::string Store::messages_file(int id) const { return dir_ + (id == 1 ? "/messages.tsv" : "/messages-" + std::to_string(id) + ".tsv"); }
+
+const Site* Store::site(int id) const {
+    for (const Site& x : sites_)
+        if (x.id == id) return &x;
+    return nullptr;
+}
+
+const Site& Store::here() const {
+    const Site* x = site(here_);
+    return x ? *x : sites_[0];
+}
+
+bool Store::save_sites() const {
+    std::string out = "now\t" + std::to_string(here_) + "\n";
+    for (const Site& x : sites_) out += std::to_string(x.id) + "\t" + x.name + "\n";
+    return replace_file(dir_ + "/places.tsv", out);
+}
+
+int Store::bookmarks_at(int id) const {
+    if (id == here_) return static_cast<int>(bookmarks.size());
+    std::ifstream in(site_dir(id) + "/bookmarks.tsv");
+    int n = 0;
+    for (std::string line; std::getline(in, line);) n += !line.empty();
+    return n;
+}
+
+int Store::add_site(Site x, bool copy) {
+    if (sites_.size() >= kMostSites) return 0;
+    x.id = 1;
+    for (const Site& o : sites_) x.id = std::max(x.id, o.id + 1);
+    x.name = plain(x.name);
+    mkdir((dir_ + "/places").c_str(), 0700);
+    if (mkdir(site_dir(x.id).c_str(), 0700) != 0 && errno != EEXIST) return 0;
+    for (const char* f : kSiteFiles) std::remove((site_dir(x.id) + "/" + f).c_str());
+    const int was = here_;
+    here_ = x.id;  // the present lists, written into the new folder
+    const bool ok = (!copy || (save_bookmarks() && save_scan_list())) && save_spot(x);
+    here_ = was;
+    if (!ok) return 0;
+    sites_.push_back(x);
+    if (save_sites()) return x.id;
+    sites_.pop_back();
+    return 0;
+}
+
+bool Store::go_to_site(int id) {
+    if (id == here_) return true;
+    if (!site(id)) return false;
+    // Nothing is let go of before all of it is on the card.
+    if (!save_settings() || !replace_file(site_file("tuned.ini"), tuning()) || !save_log() || !save_activity() || !save_scan()) return false;
+    mkdir((dir_ + "/places").c_str(), 0700);  // a restored backup has no empty folders
+    mkdir(site_dir(id).c_str(), 0700);
+    const int was = here_;
+    here_ = id;
+    if (!save_sites()) return here_ = was, false;
+    settings.home_lat = here().lat, settings.home_lon = here().lon, settings.home_name = here().town;
+    // At a new place the receiver stays where it is, with the log off until it is asked for.
+    settings.watch = settings.gsm = 0;
+    settings.log_all = false;
+    settings.log_on.clear();
+    std::ifstream in(site_file("tuned.ini"));
+    for (std::string line; std::getline(in, line);)
+        if (const size_t eq = line.find('='); eq != std::string::npos) read_setting(line.substr(0, eq), line.substr(eq + 1));
+    load_site();
+    save_settings();
+    return true;
+}
+
+bool Store::rename_site(int id, const std::string& name) {
+    for (Site& x : sites_)
+        if (x.id == id) {
+            x.name = plain(name);
+            return save_sites();
+        }
+    return false;
+}
+
+bool Store::move_site(int id, double lat, double lon, const std::string& town) {
+    for (Site& x : sites_)
+        if (x.id == id) {
+            x.lat = lat, x.lon = lon, x.town = town;
+            if (id == here_) settings.home_lat = lat, settings.home_lon = lon, settings.home_name = town;
+            return save_spot(x);
+        }
+    return false;
+}
+
+bool Store::remove_site(int id) {
+    if (id == here_ || !site(id)) return false;
+    const std::vector<Site> before = sites_;
+    sites_.erase(std::remove_if(sites_.begin(), sites_.end(), [&](const Site& x) { return x.id == id; }), sites_.end());
+    if (!save_sites()) return sites_ = before, false;
+    for (const char* f : kSiteFiles) std::remove((site_dir(id) + "/" + f).c_str());
+    std::remove(spot_file(id).c_str());
+    std::remove(messages_file(id).c_str());
+    if (id != 1) rmdir(site_dir(id).c_str());
+    return true;
 }
 
 bool Store::save_bookmarks() const {
@@ -193,7 +353,7 @@ bool Store::save_bookmarks() const {
         }
         out += "\n";
     }
-    return replace_file(dir_ + "/bookmarks.tsv", out);
+    return replace_file(site_file("bookmarks.tsv"), out);
 }
 
 bool Store::save_log() {
@@ -205,7 +365,7 @@ bool Store::save_log() {
         std::snprintf(b, sizeof b, "%.0f,%.0f,%.1f,%d,%ld,%ld\n", e.freq, e.bandwidth, e.best, e.count, e.first, e.last);
         out += b;
     }
-    return replace_file(dir_ + "/log.csv", out);
+    return replace_file(site_file("log.csv"), out);
 }
 
 bool Store::save_scan() const {
@@ -217,7 +377,7 @@ bool Store::save_scan() const {
         std::snprintf(b, sizeof b, "%.0f,%.0f,%.1f,%d,%d\n", h.freq, h.bandwidth, h.best, h.seen, static_cast<int>(h.tag));
         out += b;
     }
-    return replace_file(dir_ + "/scan.csv", out);
+    return replace_file(site_file("scan.csv"), out);
 }
 
 bool Store::note(double f, float bw, float snr) {
@@ -273,7 +433,7 @@ bool Store::save_activity() {
         for (uint16_t v : a.busy) out += "," + std::to_string(v);
         out += "\n";
     }
-    return replace_file(dir_ + "/activity.csv", out);
+    return replace_file(site_file("activity.csv"), out);
 }
 
 bool Store::skipped(double f) const {
@@ -287,7 +447,7 @@ bool Store::save_scan_list() const {
     char b[48];
     for (double f : scan_list.skip) std::snprintf(b, sizeof b, "skip %.0f\n", f), out += b;
     if (scan_list.priority > 0) std::snprintf(b, sizeof b, "priority %.0f\n", scan_list.priority), out += b;
-    return replace_file(dir_ + "/scanlist.txt", out);
+    return replace_file(site_file("scanlist.txt"), out);
 }
 
 int Store::find_bookmark(double f, double tol) const {
