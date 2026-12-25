@@ -6,6 +6,7 @@
 
 #include "dsp.h"
 #include "sound.h"
+#include "wanted.h"
 
 struct Bookmark {
     double freq;
@@ -55,6 +56,7 @@ struct Activity {
 struct ScanList {
     std::vector<double> skip;  // left out
     double priority{0};        // 0 for none
+    CallFilter::Stops stops{CallFilter::Stops::All};  // which DMR and TETRA calls it stops for
 };
 
 struct Settings {
@@ -80,6 +82,7 @@ struct Settings {
     void set_log(double f, bool on);  // turning one off also ends "every frequency"
     bool waterfall{false};  // show the spectrum instead of the listening screen
     bool skip_dmr{true};   // watching: leave out digital voice, which is only a buzz here
+    bool chime{true};      // alerts make a sound
     bool auto_ppm{true};   // measure the receiver's error on phone masts by itself
     double home_lat{0}, home_lon{0};  // where the person listens from, typed in; both 0 when not
     std::string home_name;
@@ -96,6 +99,7 @@ public:
     bool save_scan() const;
     bool save_activity();
     bool save_scan_list() const;
+    bool save_wanted() const;
     // One look at a channel at the present hour of the day, and whether something was on it.
     void note_activity(double freq, bool busy);
     const Activity* activity_at(double freq) const;  // null when never looked at
@@ -113,6 +117,7 @@ public:
     SavedScan scan;
     std::vector<Activity> activity;
     ScanList scan_list;
+    std::vector<Wanted> wanted;  // groups, radios and callsigns to alert on and to scan for
 
 private:
     std::string dir_;

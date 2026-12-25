@@ -38,6 +38,7 @@
 #include "store.h"
 #include "tetra.h"
 #include "tetra_sim.h"
+#include "wanted.h"
 #include "radio_ids.h"
 
 extern "C" {
@@ -2168,11 +2169,142 @@ static void test_deaf() {
     CHECK(!d.see(view(good), 96.1e6), "one view with stations clears it");
 }
 
+static Wanted wanted(Wanted::Kind k, uint32_t number, bool skip = false, const char* sign = "") {
+    Wanted w;
+    w.kind = k, w.number = number, w.skip = skip, w.sign = sign;
+    return w;
+}
+static Party dmr_call(uint32_t from, uint32_t to, bool encrypted = false) {
+    Party p;
+    p.net = Net::Dmr, p.from = from, p.to = to, p.encrypted = encrypted;
+    return p;
+}
+
+static void test_wanted() {
+    using K = Wanted::Kind;
+    using V = CallFilter::Verdict;
+    using S = CallFilter::Stops;
+    const auto sign = [](const char* want, const char* heard) {
+        Party p;
+        p.sign = heard;
+        return wanted(K::Sign, 0, false, want).matches(p);
+    };
+    CHECK(sign("E71ABC", "e71abc Amir") && sign("E71ABC", "E71ABC-9") && sign("E71ABC-9", "E71ABC-9") && sign("E71*", "E71XY") && sign("9A-XXB", "9A-XXB OU123"), "a callsign is known in every form it is sent in");
+    CHECK(!sign("E71ABC", "E71ABCD") && !sign("E71ABC-9", "E71ABC-7") && !sign("9A", "9A-XXB") && !sign("*", "E71ABC") && !sign("E71ABC", ""), "and not mistaken for another");
+    Party priv = dmr_call(5, 7);
+    priv.group = false;
+    CHECK(wanted(K::Group, 218).matches(dmr_call(5, 218)) && !wanted(K::Group, 7).matches(priv) && wanted(K::Radio, 7).matches(priv) && !wanted(K::Radio, 218).matches(dmr_call(5, 218)), "talkgroups and radios with the same number are kept apart");
+    Wanted tetra = wanted(K::Group, 218);
+    tetra.net = Net::Tetra;
+    CHECK(!tetra.matches(dmr_call(5, 218)), "and so are DMR and TETRA");
+
+    CallFilter f;
+    CHECK(f.judge(dmr_call(0, 0)) == V::Yes, "without a list every call counts, also before it says who it is");
+    f.list = {wanted(K::Group, 9, true)};
+    CHECK(f.judge(dmr_call(1, 9)) == V::No && f.judge(dmr_call(1, 8)) == V::Yes && f.judge(dmr_call(0, 0)) == V::Unknown, "a group can be left out");
+    f.list.push_back(wanted(K::Radio, 1));
+    CHECK(f.judge(dmr_call(1, 9)) == V::Yes && f.judge(dmr_call(2, 9)) == V::No, "but a radio that is wanted is heard in it");
+    f.stops = S::List;
+    CHECK(f.judge(dmr_call(2, 8)) == V::No && f.judge(dmr_call(1, 8)) == V::Yes && f.judge(dmr_call(0, 8)) == V::Unknown, "or only what is on the list");
+
+    Wanted w = wanted(K::Sign, 0, true, "E71ABC"), back;
+    w.name = "Amir, the car", w.alert = false, w.net = Net::Dmr;
+    std::string line = w.line();
+    line.pop_back();
+    CHECK(Wanted::read(line, back) && back.same(w) && back.name == w.name && back.skip && !back.alert && !Wanted::read("group\tany\t0\talert\tstop\t", back), "an entry comes back from its file as it was");
+
+    // The scan: each step is a tenth of a second.
+    ScanStay s;
+    ScanStay::Look look;
+    const auto run = [&](long& now, long ms) {  // true when it moved on
+        for (const long end = now + ms; now < end; now += 100)
+            if (s.step(now, look, f)) return true;
+        return false;
+    };
+    f = {};
+    long now = 1000;
+    s.arrive(now);
+    look.fresh = true;
+    CHECK(run(now, 1000) && now < 1500, "an empty channel is left at once (%ld ms)", now - 1000);
+    s.arrive(now), look.signal = true;
+    CHECK(!run(now, 20000) && s.busy() && s.talking(), "a voice is stayed with");
+    look.signal = false;
+    CHECK(!run(now, 2000) && !s.talking() && run(now, 1500), "through a pause, but not for long");
+    s.arrive(now), look.signal = true;
+    CHECK(run(now, 200000), "something that never pauses doesn't hold the scan for ever");
+    s.arrive(now), look.data = true;
+    CHECK(run(now, 1000) && !s.busy(), "nor does data");
+    look = {}, look.fresh = look.signal = true;
+    s.arrive(now);
+    run(now, 400);  // a repeater not heard before sounds like a voice to begin with
+    look.net = Net::Dmr;
+    CHECK(run(now, 1500) && !s.busy(), "a DMR repeater between calls is left");
+    s.arrive(now), look.talking = {dmr_call(1, 9, true)};
+    CHECK(run(now, 1500) && !s.busy(), "an encrypted call too");
+    s.arrive(now), look.talking = {dmr_call(1, 9)};
+    CHECK(!run(now, 5000) && s.busy() && s.call().to == 9, "an open one is stayed with");
+    f.stops = S::List, f.list = {wanted(K::Group, 218)};
+    s.arrive(now);
+    CHECK(run(now, 1500) && !s.busy(), "unless only the list counts and it is not on it");
+    s.arrive(now), look.talking = {dmr_call(0, 0)};
+    CHECK(!run(now, 1000), "a call gets time to say who it is for");
+    look.talking = {dmr_call(3, 9), dmr_call(1, 218)};
+    CHECK(!run(now, 5000) && s.call().to == 218, "and the wanted one of two is picked");
+    f.stops = S::None;
+    CHECK(run(now, 200) && !s.busy(), "with digital left out it goes on");
+
+    AlertBook book;
+    std::vector<Wanted> list = {wanted(K::Group, 218), wanted(K::Radio, 1)};
+    CHECK(book.see(0, dmr_call(1, 218), "", list) && !book.see(100, dmr_call(1, 218), "", list) && book.hits().size() == 1, "one alert for one call, also when two entries fit");
+    CHECK(!book.see(50000, dmr_call(2, 218), "", list) && !book.see(100000, dmr_call(2, 218), "", list) && !book.see(100100, dmr_call(5, 5), "", list), "not again while the conversation goes on");
+    CHECK(book.see(170000, dmr_call(2, 218), "", list) && book.hits().front().who == "Talkgroup 218", "again after a quiet minute");
+    list[0].alert = false;
+    CHECK(!book.see(400000, dmr_call(2, 218), "", list), "and never with the alert off");
+
+    HeardList heard;
+    heard.see(1, dmr_call(1, 218)), heard.see(2, dmr_call(2, 218));
+    const auto all = heard.list();
+    CHECK(all.size() == 3 && all.back().what.number == 1 && all.front().at == 2, "everybody heard is listed once, the latest first");
+}
+
+// The filter reaches the loudspeaker: with both slots talking, the wanted call is the one played.
+static void test_wanted_air() {
+    Engine e([](std::string&) { return make_sim_source(true); }, false);
+    Tuning t;
+    t.freq = 438.8e6, t.mode = Mode::NFM;
+    CallFilter f;
+    f.stops = CallFilter::Stops::List, f.list = {wanted(Wanted::Kind::Group, 91)};
+    t.filter = std::make_shared<const CallFilter>(f);
+    e.set(t);
+    Snapshot s;
+    bool other = false, played = false;
+    float before = 0, during = 0;
+    for (int i = 0; i < 145; ++i) {
+        wait_ms(100);
+        e.snapshot(s);
+        const auto &a = s.live.lane[0], &b = s.live.lane[1];
+        if (a.talking && !b.talking && i < 75) before = std::max(before, s.loud);
+        other |= s.live.heard == 0 && a.to == 218;
+        played |= s.live.heard == 1 && b.to == 91;
+        if (s.live.heard == 1) during = std::max(during, s.loud);
+    }
+    CHECK(played && !other && before < 0.001f && during > 0.01f, "only the wanted talkgroup is played (%d %d, %.4f, %.3f)", played, other, static_cast<double>(before), static_cast<double>(during));
+
+    TetraHeard yes, no;
+    f.list = {wanted(Wanted::Kind::Group, 4001)};
+    yes.d.filter = std::make_shared<const CallFilter>(f);
+    f.list = {wanted(Wanted::Kind::Group, 4100)};
+    no.d.filter = std::make_shared<const CallFilter>(f);
+    const auto iq = tetra_air(tetra_cell(0, 700, false), {});
+    yes.listen(iq, tetra::SimCell::kMain), no.listen(iq, tetra::SimCell::kMain);
+    CHECK(yes.seconds > 5 && no.seconds < 0.1f, "on TETRA as well (%.1f s, %.1f s)", static_cast<double>(yes.seconds), static_cast<double>(no.seconds));
+}
+
 int main(int argc, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
     // Names after the program run only those checks, which is quicker while working on one thing.
-    static const std::pair<const char*, void (*)()> quick[] = {{"tetra", test_tetra}, {"tetra_places", test_tetra_places}, {"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"streets", test_streets}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}};
+    static const std::pair<const char*, void (*)()> quick[] = {{"tetra", test_tetra}, {"tetra_places", test_tetra_places}, {"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"streets", test_streets}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}, {"wanted", test_wanted}, {"wanted_air", test_wanted_air}};
     if (argc > 1) {
         for (int i = 1; i < argc; ++i)
             for (const auto& q : quick)
@@ -2221,6 +2353,8 @@ int main(int argc, char** argv) {
     test_streets();
     test_tuner_stop();
     test_deaf();
+    test_wanted();
+    test_wanted_air();
     check_identify(96.5e6, Mode::WFM, 100e3, Kind::BroadcastFm, "FM radio station");
     check_identify(118.1e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft or tower voice");
     check_identify(131.725e6, Mode::AM, 15e3, Kind::AmVoice, "Aircraft text (ACARS)");

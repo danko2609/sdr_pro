@@ -96,7 +96,11 @@ void Ui::apply() {
     t.raw = raw_ && !dual();
     t.watch = set_.watch;
     t.watch_mode = set_.watch_mode;
-    t.skip_dmr = set_.skip_dmr && (dual() || monitor_ || scanner_);
+    t.skip_dmr = set_.skip_dmr && (dual() || monitor_);
+    if (scanner_) {  // the scan has a choice of its own
+        t.skip_dmr = store_.scan_list.stops == CallFilter::Stops::None;
+        t.filter = std::make_shared<const CallFilter>(scan_filter());
+    }
     if (view_ == View::Sky) {
         t.meteor = true;
         t.squelch = 0;
@@ -372,6 +376,7 @@ bool Ui::update() {
             }
         }
     }
+    alert_tick(now, snap_.frame != before);
     take_messages();
     if (log_.version() != clips_version_) {
         clips_version_ = log_.version();
@@ -532,6 +537,7 @@ void Ui::key(const KeyPress& k) {
     if (k.repeat && k.key == Key::Esc && !(home && esc_home_)) return;
     if (entry_ != Entry::None) return key_entry(k);
     if (sheet_) return key_sheet(k);
+    if (key_banner(k)) return;
     if (k.key == Key::Tab) {
         if (k.repeat) return;
         busy_card_ = false;
@@ -571,6 +577,8 @@ void Ui::key(const KeyPress& k) {
         case View::Hunt: key_hunt(k); break;
         case View::Sky: key_sky(k); break;
         case View::Log: key_log(k); break;
+        case View::Scan: key_scan(k); break;
+        case View::Alerts: key_alerts(k); break;
         case View::Data:
             if (k.key == Key::Left || k.key == Key::Right || k.key == Key::Char) data_view_ = (data_view_ + 1) % 3;
             break;
@@ -595,7 +603,7 @@ void Ui::key(const KeyPress& k) {
             break;
         case View::Help:
             if (k.key == Key::Left || k.key == Key::Up) help_page_ = std::max(0, help_page_ - 1);
-            else if (k.key == Key::Right || k.key == Key::Down) help_page_ = std::min(5, help_page_ + 1);
+            else if (k.key == Key::Right || k.key == Key::Down) help_page_ = std::min(6, help_page_ + 1);
             else open_learn();
             break;
         case View::Learn:
@@ -880,20 +888,9 @@ void Ui::key_saved(const KeyPress& k) {
             scanner_stop();
             toast("Stopped scanning");
         } else {
-            int n = 0;
-            for (const Bookmark& b : store_.bookmarks) n += !store_.skipped(b.freq);
-            if (!n) return toast("Every bookmark is left out. S puts one back.", 2400);
-            if (dual()) dual_toggle();
-            monitor_ = false;
-            eng_.cancel_seek();
-            scanner_ = true;
-            scanner_until_ = 0;
-            scanner_at_ = (static_cast<size_t>(saved_row_) + store_.bookmarks.size() - 1) % store_.bookmarks.size();  // start on the one picked
-            scanner_hops_ = 0;
-            on_priority_ = false;
-            visit_freq_ = 0;
-            apply();
-            toast("Scanning " + std::to_string(n) + " bookmarks", 1800);
+            // Start on the one picked.
+            scanner_at_ = (static_cast<size_t>(saved_row_) + store_.bookmarks.size() - 1) % store_.bookmarks.size();
+            if (scanner_start()) go(View::Scan);
         }
     } else if (ch == 's' && !history_) {
         const double f = store_.bookmarks[saved_row_].freq;
@@ -1027,6 +1024,7 @@ void Ui::key_options(const KeyPress& k) {
 
 void Ui::key_entry(const KeyPress& k) {
     if (entry_ == Entry::Town) return key_town(k);
+    if (entry_ == Entry::Who || entry_ == Entry::WhoName) return key_who(k);
     if (entry_ == Entry::Pair) {
         if (k.key == Key::Esc) entry_ = Entry::None;
         else if (k.key == Key::Enter) {
@@ -1127,6 +1125,8 @@ void Ui::draw(Canvas& c) {
         case View::Options: draw_options(c); break;
         case View::Data: draw_data(c); break;
         case View::Log: draw_log(c); break;
+        case View::Scan: draw_scan(c); break;
+        case View::Alerts: draw_alerts(c); break;
         case View::About: draw_about(c); break;
         case View::Help: draw_help(c); break;
         case View::Learn: draw_learn(c); break;
@@ -1143,6 +1143,7 @@ void Ui::draw(Canvas& c) {
     if (!snap_.connected && (view_ == View::Explore || view_ == View::Discover || view_ == View::Hunt || view_ == View::Sky)) draw_missing(c);
     if (identifying_ && snap_.connected) draw_identify(c);
     if (busy_card_) draw_busy(c);
+    draw_banner(c);
     if (sheet_) draw_sheet(c);
     if (entry_ != Entry::None) draw_entry(c);
     if (toast_until_) {
@@ -1505,7 +1506,7 @@ void Ui::draw_options(Canvas& c) {
 }
 
 void Ui::draw_help(Canvas& c) {
-    static const char* pages[6][9][2] = {
+    static const char* pages[7][9][2] = {
         {{I_LEFT " " I_RIGHT, "Tune by one step"}, {I_UP " " I_DOWN, "Seek the next signal"}, {"0-9", "Type a frequency in MHz"}, {"Enter", "Identify this signal"},
          {"Tab", "All keys, and the four below"}, {"Tab Z", "Raw buzz of DMR and TETRA"}, {"Tab X", "Log on or off here"}, {"Tab C", "Voice cleaner: off to strong"}, {"Tab F", "Find where a signal comes from"}},
         {{"Y", "Listening screen or waterfall"}, {"M", "Mode: WFM NFM AM USB LSB CW"}, {"A", "Filter width"}, {"S", "Tuning step"}, {"V B", "Volume down, up"}, {"Space", "Mute"},
@@ -1514,13 +1515,15 @@ void Ui::draw_help(Canvas& c) {
          {"Tab W", "Wave, eye and symbols of data"}, {"O", "Options"}, {"Esc", "Hold it to close the app"}},
         {{"Tab 4", "Open the log"}, {"J", "Its messages"}, {"Enter", "Play, or read"}, {"A", "This frequency, or all of them"}, {"P", "Play everything new"},
          {"T", "Tune to where it was"}, {"D", "Delete"}, {"LOG", "The log is on here"}, {"LOG 0:06", "Writing to the card right now"}},
+        {{"Tab S", "Scan your bookmarks"}, {"T", "Which DMR and TETRA calls"}, {"Enter", "Stay here, or go on"}, {"G", "Leave this group out"}, {"Tab A", "Alerts and groups"},
+         {"N", "Add a number or callsign"}, {"Enter", "Alert on or off"}, {"S", "Scan: stop for it, or not"}, {I_LEFT " " I_RIGHT, "List, heard lately, alerts"}},
         {{"433.92", "Weather sensors and remotes"}, {"144.800", "Amateur positions (APRS)"}, {"162.025", "Ships (AIS)"}, {"403", "Weather balloons"}, {"466", "Pagers with text"},
          {"118-137", "Aircraft, in AM"}, {"156.800", "Marine channel 16"}, {"145.800", "Space station pictures"}, {"131.725", "Aircraft text (ACARS)"}},
         {{"Blue", "Mark above a signal found"}, {"Green", "Mark below: your bookmark"}, {"Amber", "The slice you hear"}, {"NEW", "Never heard before here"}, {"75%", "How often sweeps found it"},
          {"VOICE", "Someone is talking"}, {"MUSIC", "Music is playing"}, {"CODED", "Digital, readable with a decoder"}, {"ENCRYPTED", "Needs a key: nobody can listen"}},
     };
-    static const char* heads[6] = {"Tune, and the Tab key", "Listen", "Find and save", "The log", "Places to try", "What things mean"};
-    title(c, heads[help_page_], "page " + std::to_string(help_page_ + 1) + " of 6");
+    static const char* heads[7] = {"Tune, and the Tab key", "Listen", "Find and save", "The log", "Scanner and alerts", "Places to try", "What things mean"};
+    title(c, heads[help_page_], "page " + std::to_string(help_page_ + 1) + " of 7");
     int keys = 0;
     for (int i = 0; i < 9; ++i) keys = std::max(keys, Canvas::width(font_body, pages[help_page_][i][0]));
     const int col = std::min(132, 10 + keys + 10);
@@ -1714,6 +1717,7 @@ void Ui::draw_identify(Canvas& c) {
 
 void Ui::draw_entry(Canvas& c) {
     if (entry_ == Entry::Town) return draw_town(c);
+    if (entry_ == Entry::Who || entry_ == Entry::WhoName) return draw_who(c);
     c.rect(0, 0, Canvas::W, Canvas::H, kInk, 150);
     c.round_rect(19, 44, 282, 80, 7, kLine);
     c.round_rect(20, 45, 280, 78, 6, kPanel);
@@ -1870,14 +1874,7 @@ void Ui::draw_hunt(Canvas& c) {
     hints(c, I_LEFT I_RIGHT " Tune|" I_ENTER " New best|T " + std::string(hunt_sound_ == 1 ? "Sound" : "Beeps") + "|S On the map|Esc Back");
 }
 
-// ---------------------------------------------------------------- bookmark scan and busy hours
-
-void Ui::scanner_stop() {
-    if (visit_freq_ > 0) note_visit(0);
-    scanner_ = false;
-    on_priority_ = false;
-    apply();
-}
+// ---------------------------------------------------------------- busy hours
 
 // The watch or the scan is moving on: what the channel it sat on did counts towards its busy hours.
 void Ui::note_visit(double next) {
@@ -1886,55 +1883,6 @@ void Ui::note_visit(double next) {
     visit_busy_ = false;
 }
 
-// Round the bookmarks, stopping wherever someone talks. The priority channel gets a look every
-// few hops and first thing after each transmission ends, but never while something is heard:
-// leaving a voice mid-sentence would be a cutout.
-void Ui::scanner_step(long now) {
-    if (view_ == View::Discover || view_ == View::Hunt || view_ == View::Sky || dual()) return scanner_stop();
-    std::vector<size_t> list;
-    for (size_t i = 0; i < store_.bookmarks.size(); ++i)
-        if (!store_.skipped(store_.bookmarks[i].freq)) list.push_back(i);
-    if (list.empty()) {
-        scanner_stop();
-        return toast("No bookmarks left to scan", 2000);
-    }
-    const bool dmr = set_.skip_dmr && snap_.dmr > 0 && std::fabs(snap_.dmr - set_.freq) < 1;
-    const bool talking = snap_.open && snap_.snr > 8 && !dmr && std::fabs(visit_freq_ - set_.freq) < 1;
-    if (talking) {
-        visit_busy_ = true;
-        scanner_until_ = now + 2600;  // stay through the pauses between replies
-    }
-    if (clip_playing_) scanner_until_ = now + 320;  // each change of frequency would cut into the clip
-    if (now < scanner_until_) return;
-
-    const double prio = store_.scan_list.priority;
-    const int prio_at = prio > 0 ? store_.find_bookmark(prio, 1) : -1;
-    size_t pick;
-    const bool check = prio_at >= 0 && !on_priority_ && list.size() > 1 && (visit_busy_ || ++scanner_hops_ % 4 == 0);
-    if (check) {
-        pick = static_cast<size_t>(prio_at);
-        on_priority_ = true;
-    } else {
-        on_priority_ = false;
-        size_t at = 0;
-        for (size_t i = 0; i < list.size(); ++i)
-            if (list[i] > scanner_at_) {
-                at = i;
-                break;
-            }
-        // The next one after where the scan was, skipping the priority channel, which has its own turn.
-        if (list[at] == static_cast<size_t>(prio_at) && list.size() > 1) at = (at + 1) % list.size();
-        pick = list[at];
-        scanner_at_ = pick;
-    }
-    const Bookmark& b = store_.bookmarks[pick];
-    note_visit(b.freq);
-    set_.freq = b.freq;
-    set_.mode = b.mode;
-    apply();
-    scanner_until_ = now + 320;  // long enough for the tuner to settle and the squelch to open
-    dirty_ = true;
-}
 
 // Fills in the busy hours as the app goes: each finished sweep, and each minute spent listening
 // to a bookmark or a channel already being followed.

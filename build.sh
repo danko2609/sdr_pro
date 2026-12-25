@@ -6,7 +6,7 @@
 set -eu
 cd "$(dirname "$0")"
 FLAGS="-std=c++17 -O3 -ffast-math -Wall -Wextra"
-APP="src/analysis.cpp src/calibrate.cpp src/decode.cpp src/sstv.cpp src/stations.cpp src/dmr.cpp src/dmr_voice.cpp src/radio_ids.cpp src/sound.cpp src/audio.cpp src/bandplan.cpp src/cleaner.cpp src/cliplog.cpp src/dsp.cpp src/engine.cpp src/geo.cpp src/gfx.cpp src/lessons.cpp src/listen.cpp src/meteor.cpp src/morse.cpp src/msglog.cpp src/pairs.cpp src/samples.cpp src/scenes.cpp src/source_sim.cpp src/source_v4l2.cpp src/store.cpp src/streets.cpp src/tetra.cpp src/tetra_phy.cpp src/tetra_sim.cpp src/tetra_voice.cpp"
+APP="src/analysis.cpp src/calibrate.cpp src/decode.cpp src/sstv.cpp src/stations.cpp src/dmr.cpp src/dmr_voice.cpp src/radio_ids.cpp src/sound.cpp src/audio.cpp src/bandplan.cpp src/cleaner.cpp src/cliplog.cpp src/dsp.cpp src/engine.cpp src/geo.cpp src/gfx.cpp src/lessons.cpp src/listen.cpp src/meteor.cpp src/morse.cpp src/msglog.cpp src/pairs.cpp src/samples.cpp src/scenes.cpp src/source_sim.cpp src/source_v4l2.cpp src/store.cpp src/streets.cpp src/tetra.cpp src/tetra_phy.cpp src/tetra_sim.cpp src/tetra_voice.cpp src/wanted.cpp"
 # mbelib, the AMBE+2 speech decoder, is C (ISC licence; see src/mbelib/COPYRIGHT).
 MBE="src/mbelib/mbelib.c src/mbelib/ambe3600x2450.c src/mbelib/ecc.c"
 # meteor_demod and meteor_decode, for weather satellite pictures, are C too (MIT; see src/meteor).
@@ -26,7 +26,7 @@ c_libs() {
         $cc -std=gnu99 $CFLAGS "$@" $inc -c -o "$dir/sat_$(echo $f | sed 's|src/meteor/||; s|/|_|g; s|\.c$||').o" $f
     done
 }
-UI="src/main.cpp src/ui.cpp src/faces.cpp src/logs.cpp src/learn.cpp src/morse_ui.cpp src/pair_ui.cpp src/map_ui.cpp src/platform.cpp src/keep_awake.cpp"
+UI="src/main.cpp src/ui.cpp src/faces.cpp src/logs.cpp src/learn.cpp src/morse_ui.cpp src/pair_ui.cpp src/map_ui.cpp src/scan_ui.cpp src/platform.cpp src/keep_awake.cpp"
 # RNNoise, for the voice cleaner. Plain C, so it is compiled on its own: noise COMPILER FLAGS...
 NOISE=""
 noise() {
