@@ -1382,8 +1382,11 @@ void Ui::draw_discover(Canvas& c) {
     const int passes = scan_pass_base_ + snap_.scan_pass;
     if (monitor_)
         title(c, b.name, snap_.open && snap_.snr > 8 ? "on air now" : "watching " + std::to_string(hits_.size()) + " channels");
-    else
-        title(c, b.name, passes ? "sweep " + std::to_string(passes + 1) + "  " + std::to_string(hits_.size()) + " found" + (snap_.deaf ? ", SDR is deaf" : snap_.comb ? ", noisy" : "") : "first sweep");
+    else {
+        const std::string found = std::to_string(hits_.size()) + " found" + (snap_.deaf ? ", SDR is deaf" : snap_.comb ? ", noisy" : ""), all = "sweep " + std::to_string(passes + 1) + "  " + found;
+        // Next to a long name only what was found fits.
+        title(c, b.name, !passes ? "first sweep" : Canvas::width(font_title, b.name) + Canvas::width(font_small, all) > Canvas::W - 36 ? found : all);
+    }
 
     constexpr int top = 23, h = 34, x0 = 6, w = Engine::kPano;
     c.rect(x0, top, w, h, kPanel);

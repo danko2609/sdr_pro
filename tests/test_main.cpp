@@ -2473,7 +2473,7 @@ int main(int argc, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
     // Names after the program run only those checks, which is quicker while working on one thing.
-    static const std::pair<const char*, void (*)()> quick[] = {{"tetra", test_tetra}, {"tetra_places", test_tetra_places}, {"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"streets", test_streets}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}, {"narrow", test_narrow}, {"ais", test_ais}, {"pager", test_pager}, {"scan", test_scan}, {"data", test_short_data}, {"sondes", test_sondes}, {"history", test_history}, {"stats", test_stats}, {"faces", test_faces}, {"wanted", test_wanted}, {"wanted_air", test_wanted_air}};
+    static const std::pair<const char*, void (*)()> quick[] = {{"tetra", test_tetra}, {"tetra_places", test_tetra_places}, {"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"streets", test_streets}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}, {"narrow", test_narrow}, {"ais", test_ais}, {"pager", test_pager}, {"scan", test_scan}, {"data", test_short_data}, {"sondes", test_sondes}, {"history", test_history}, {"stats", test_stats}, {"faces", test_faces}, {"full", test_full_list}, {"wanted", test_wanted}, {"wanted_air", test_wanted_air}};
     if (argc > 1) {
         for (int i = 1; i < argc; ++i)
             for (const auto& q : quick)
@@ -2519,6 +2519,7 @@ int main(int argc, char** argv) {
     test_welcome_setting();
     test_messages();
     test_faces();
+    test_full_list();
     test_clips();
     test_dmr_screen();
     test_lessons();

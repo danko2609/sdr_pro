@@ -1044,6 +1044,17 @@ void Engine::scan_step() {
     }
 }
 
+// A sweep goes from the low bands up, so a list that is simply full would leave out all the high ones.
+// The weakest that was seen only once goes first, and nothing goes for something weaker still.
+bool make_room(std::vector<ScanHit>& hits, float snr, size_t most) {
+    if (hits.size() < most) return true;
+    const auto worth = [](const ScanHit& h) { return h.wide ? 1e9f : h.best + (h.seen > 1 ? 15.f : 0.f); };
+    const auto least = std::min_element(hits.begin(), hits.end(), [&](const ScanHit& a, const ScanHit& b) { return worth(a) < worth(b); });
+    if (worth(*least) >= snr) return false;
+    hits.erase(least);
+    return true;
+}
+
 void Engine::merge_hits(const std::vector<Detection>& found) {
     for (const Detection& d : found) {
         ScanHit* match = nullptr;
@@ -1051,7 +1062,7 @@ void Engine::merge_hits(const std::vector<Detection>& found) {
         for (ScanHit& h : hits_)
             if (!h.wide && std::fabs(h.freq - d.freq) < reach && (!match || std::fabs(h.freq - d.freq) < std::fabs(match->freq - d.freq))) match = &h;
         if (!match) {
-            if (hits_.size() >= 400) continue;
+            if (!make_room(hits_, d.snr)) continue;
             hits_.push_back({next_id_++, d.freq, d.bandwidth, d.snr, d.snr, 1, Tag::None, pass_, pass_, false});
             continue;
         }

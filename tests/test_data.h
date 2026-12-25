@@ -226,6 +226,20 @@ static void test_sondes() {
           std::fabs(down.minutes - static_cast<double>(t - down_at) / 60));
 }
 
+static void test_full_list() {
+    // A whole sweep of a busy town: more weak signals below 240 MHz than the list holds, then the high bands.
+    std::vector<ScanHit> h;
+    for (int i = 0; i < 1500; ++i)
+        if (make_room(h, 8)) h.push_back({i, 60e6 + i * 1e5, 10e3f, 8, 8, 1});
+    const size_t full = h.size();
+    h[5].seen = 4;
+    for (int i = 0; i < 200; ++i)
+        if (make_room(h, 25)) h.push_back({2000 + i, 440e6 + i * 25e3, 10e3f, 25, 25, 1});
+    const long high = std::count_if(h.begin(), h.end(), [](const ScanHit& x) { return x.freq > 430e6; });
+    const bool kept = std::any_of(h.begin(), h.end(), [](const ScanHit& x) { return x.id == 5; });
+    CHECK(full == 1000 && h.size() == 1000 && high == 200 && kept && !make_room(h, 7), "a full list still takes in the high bands (%ld of 200)", high);
+}
+
 static void test_history() {
     History h;
     std::vector<float> db(2400, -90.f);

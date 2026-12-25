@@ -56,6 +56,8 @@ struct ScanHit {
     int last_pass{0};
     bool wide{false};
 };
+// Whether a new signal this strong gets a place in the list; a weaker one may have to go for it.
+bool make_room(std::vector<ScanHit>& hits, float snr, size_t most = 1000);
 
 struct Snapshot {
     uint64_t frame{0};

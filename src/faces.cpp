@@ -57,6 +57,7 @@ void Ui::listen_tick(long now) {
         listen_freq_ = set_.freq;
         pair_at_ = 0, pair_asked_ = 0;
         dmr_at_ = tetra_at_ = fdma_at_ = voice_at_ = pager_at_ = 0;
+        dmr_spoke_ = false;
         levels_.clear();
         level_top_ = 0.004f;
         flight_.clear();
@@ -82,6 +83,9 @@ void Ui::listen_tick(long now) {
     const bool air = on_air();
     if (snap_.live.here || snap_.dmr_known) dmr_at_ = now;
     else if (dmr_at_ && air && now - dmr_at_ > 3000 && snap_.tag == Tag::Voice) dmr_at_ = 0;  // somebody talks in FM here now
+    // Noise can pass for DMR for a moment. Without anybody talking it doesn't keep the screen for long.
+    for (const auto& l : snap_.live.lane) dmr_spoke_ |= snap_.live.here && l.talking;
+    if (dmr_at_ && !dmr_spoke_ && now - dmr_at_ > 30000) dmr_at_ = 0;
     if (snap_.tetra.here || snap_.tetra_known) {
         // Until the decoder had it, the signal passed for somebody talking.
         if (const auto o = overs_.find(std::lround(set_.freq / 1000)); !tetra_at_ && o != overs_.end()) o->second.forget(now - 6000);

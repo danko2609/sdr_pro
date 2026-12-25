@@ -140,6 +140,7 @@ private:
     bool esc_home_{false};  // the Esc being held went down on the listening screen
     bool raw_{false};
     double listen_freq_{0};
+    bool dmr_spoke_{false};  // somebody talked in DMR here since it was tuned
     long dmr_at_{0}, tetra_at_{0}, fdma_at_{0}, voice_at_{0};  // when each was last heard here
     long pager_at_{0};
     std::string name_of(uint32_t who) const;  // a radio on the digital channel here
