@@ -132,10 +132,15 @@ void Ui::listen_tick(long now) {
 
 // ---------------------------------------------------------------- shared pieces
 
+int Ui::marks_width() const {
+    const int log = set_.logging() ? pill_width(log_.writing() >= 0 ? "LOG " + clock_of(log_.writing()) : "LOG") : 0, share = fr_.share ? pill_width("SHARED") : 0;
+    return log + share + (log && share ? 5 : 0);
+}
+
 int Ui::title(Canvas& c, const std::string& left, const std::string& right) {
     const int x = c.text(font_title, 8, 2, left, kText);
     int edge = Canvas::W - 8;
-    if (set_.logging()) edge -= pill_width(log_.writing() >= 0 ? "LOG " + clock_of(log_.writing()) : "LOG") + 6;
+    if (const int marks = marks_width()) edge -= marks + 6;
     const std::string s = Canvas::fit(font_small, right, edge - x - 10);
     c.text_right(font_small, edge, 5, s, kDim);
     return edge - Canvas::width(font_small, s);
@@ -179,7 +184,7 @@ void Ui::hints(Canvas& c, const std::string& s, bool keys) {
 // The sign that the log is on. Outlined while it waits, grey when it is on for another frequency
 // only, and filled, with a line across the top of the screen, while it writes to the card.
 int Ui::log_mark(Canvas& c, int right) {
-    if (!set_.logging()) return right;
+    if (!set_.logging()) return share_mark(c, right);
     const float t = log_.writing();
     const std::string s = t >= 0 ? "LOG " + clock_of(t) : "LOG";
     const int x = right - pill_width(s);
@@ -187,12 +192,23 @@ int Ui::log_mark(Canvas& c, int right) {
         c.rect(0, 0, Canvas::W, 2, kRose);
         const float beat = 0.5f + 0.5f * std::sin(static_cast<float>(millis() % 1200) / 1200 * 6.2832f);
         pill(c, x, 5, s, kRose, kInk, 150 + static_cast<int>(105 * beat));
-        return x;
+    } else {
+        const Rgb ink = set_.logs(set_.freq) || (dual() && set_.logs(set_.watch)) ? kRose : kDim;
+        c.round_rect(x, 5, pill_width(s), 13, 7, ink);
+        c.round_rect(x + 1, 6, pill_width(s) - 2, 11, 6, kInk);
+        c.text(font_pill, x + 6, 6, s, ink);
     }
-    const Rgb ink = set_.logs(set_.freq) || (dual() && set_.logs(set_.watch)) ? kRose : kDim;
-    c.round_rect(x, 5, pill_width(s), 13, 7, ink);
-    c.round_rect(x + 1, 6, pill_width(s) - 2, 11, 6, kInk);
-    c.text(font_pill, x + 6, 6, s, ink);
+    return fr_.share ? share_mark(c, x - 5) : x;
+}
+
+// The sign that friends can see what is playing, outlined while there is nothing for them to see.
+int Ui::share_mark(Canvas& c, int right) {
+    if (!fr_.share) return right;
+    const int w = pill_width("SHARED"), x = right - w;
+    if (fr_.shown) return pill(c, x, 5, "SHARED", kMint, kInk), x;
+    c.round_rect(x, 5, w, 13, 7, kDim);
+    c.round_rect(x + 1, 6, w - 2, 11, 6, kInk);
+    c.text(font_pill, x + 6, 6, "SHARED", kDim);
     return x;
 }
 
@@ -855,6 +871,7 @@ int Ui::section() const {
         case View::Log: return 3;
         case View::Help:
         case View::Learn: return 4;
+        case View::Friends: return 5;
         default: return 0;
     }
 }
@@ -869,6 +886,7 @@ void Ui::open_section(int i) {
             key_explore({Key::Char, 'd'});
             break;
         case 3: open_log(0); break;
+        case 5: open_friends(); break;
         default: open_learn(); break;
     }
 }
@@ -878,14 +896,14 @@ void Ui::key_sheet(const KeyPress& k) {
     if (k.repeat) return;
     const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
     if (k.key == Key::Left || k.key == Key::Right) {
-        if (!ch) return void(sheet_at_ = (sheet_at_ + (k.key == Key::Right ? 1 : 4)) % 5);
+        if (!ch) return void(sheet_at_ = (sheet_at_ + (k.key == Key::Right ? 1 : 5)) % 6);
     } else if (k.key == Key::Up || k.key == Key::Down) {
         if (!ch) return;
     }
     sheet_ = false;
     if (k.key == Key::Esc || k.key == Key::Backspace || k.key == Key::Tab) return;
     if (k.key == Key::Enter) return open_section(sheet_at_);
-    if (ch >= '1' && ch <= '5') return open_section(ch - '1');
+    if (ch >= '1' && ch <= '6') return open_section(ch - '1');
     switch (ch) {
         case 0: return;
         case 'z': return raw_toggle();
@@ -944,14 +962,18 @@ void Ui::draw_sheet(Canvas& c) {
     c.clear(kInk);
     title(c, store_.sites().size() > 1 ? "Keys, at " + Canvas::fit(font_title, store_.here().name, 96) : "Keys", deep_on() ? "deep scan, " + std::to_string(static_cast<int>(100 * deep_.progress(millis()))) + "%" : mhz(set_.freq) + " MHz, " + (face() == Face::Dmr ? "DMR" : face() == Face::Tetra ? "TETRA" : face() == Face::Fdma ? snap_.fdma.nxdn ? "NXDN" : "dPMR" : mode_name(set_.mode)));
     log_mark(c, Canvas::W - 6);
-    static const char* sections[] = {"Listen", "Map", "Discover", "Log", "Learn"};
-    for (int i = 0; i < 5; ++i) {
-        const int x = 6 + i * 62;
+    static const char* sections[] = {"Listen", "Map", "Discover", "Log", "Learn", "Friends"};
+    int words = 0;
+    for (int i = 0; i < 6; ++i) words += Canvas::width(font_small, std::to_string(i + 1) + " " + sections[i]);
+    const int pad = (Canvas::W - 12 - 5 * 3 - words) / 6;
+    for (int i = 0, x = 6; i < 6; ++i) {
         const bool on = i == sheet_at_;
-        c.round_rect(x, 22, 59, 20, 6, on ? kAmber : kPanel);
         const std::string n = std::to_string(i + 1) + " ";
-        const int w = Canvas::width(font_small, n + sections[i]);
-        c.text(font_small, c.text(font_small, x + (59 - w) / 2, 25, n, on ? kInk : kAmber), 25, sections[i], on ? kInk : kText);
+        const int w = Canvas::width(font_small, n + sections[i]) + pad;
+        c.round_rect(x, 22, w, 20, 6, on ? kAmber : kPanel);
+        c.text(font_small, c.text(font_small, x + pad / 2, 25, n, on ? kInk : kAmber), 25, sections[i], on ? kInk : kText);
+        if (i == 5 && !fr_.gifts.empty()) c.disc(static_cast<float>(x + w) - 5, 26, 3, kMint);
+        x += w + 3;
     }
     auto key = [&](int x, int y, const char* k, const std::string& what, bool lit) {
         c.round_rect(x, y, 15, 14, 4, lit ? kAmber : kLine);

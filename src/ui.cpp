@@ -37,7 +37,7 @@ bool action_row(int row) { return row == 11 || row == 12 || row == 16 || row == 
 
 }  // namespace
 
-Ui::Ui(Engine& e, Store& s, ClipLog& l) : eng_(e), store_(s), log_(l), set_(s.settings), progress_(s.dir() + "/learned.txt"), course_(s.dir() + "/morse.txt"), bearings_(s.dir() + "/bearings.txt"), known_(s.site_file("pairs.txt")), messages_(s.messages_file()) {
+Ui::Ui(Engine& e, Store& s, ClipLog& l) : eng_(e), store_(s), log_(l), set_(s.settings), progress_(s.dir() + "/learned.txt"), course_(s.dir() + "/morse.txt"), bearings_(s.dir() + "/bearings.txt"), known_(s.site_file("pairs.txt")), messages_(s.messages_file()), friends_(s.dir(), std::getenv("SPKG_SERVICES_SOCKET")) {
     map_.open_beside_program();
     streets_.open_all(s.dir());
     if (!store_.scan.hits.empty()) take_scan();
@@ -89,11 +89,14 @@ void Ui::finish() {
     store_.save_settings();
     store_.save_log();
     store_.save_activity();
+    friends_.close();
 }
 
 void Ui::behind(bool on) {
     behind_ = on;
     apply();
+    friends_tick();  // nobody calls it any more while the receiver rests
+    if (!on) friends_.again();
 }
 
 void Ui::apply() {
@@ -485,6 +488,7 @@ bool Ui::update() {
     if (scanner_) scanner_step(now);
     deep_tick(now, snap_.frame != before);
     note_activity(now);
+    friends_tick();
     double f;
     if (eng_.seek_result(f)) {
         if (f > 0) {
@@ -621,6 +625,7 @@ void Ui::key(const KeyPress& k) {
     if (view_ == View::Places) return key_places(k);
     if (view_ == View::Lists) return key_lists(k);
     if (view_ == View::Deep) return key_deep(k);
+    if (view_ == View::Friends) return key_friends(k);
     if (view_ == View::Explore) {
         if (key_pair_card(k)) return;
         if (dual() && k.key == Key::Esc) return esc_home_ = false, dual_off();
@@ -646,6 +651,7 @@ void Ui::key(const KeyPress& k) {
         case View::Bands: key_bands(k); break;
         case View::Saved: key_saved(k); break;
         case View::Lists:
+        case View::Friends:
         case View::Deep: break;  // have had it already
         case View::Options: key_options(k); break;
         case View::Hunt: key_hunt(k); break;
@@ -679,7 +685,7 @@ void Ui::key(const KeyPress& k) {
             break;
         case View::Help:
             if (k.key == Key::Left || k.key == Key::Up) help_page_ = std::max(0, help_page_ - 1);
-            else if (k.key == Key::Right || k.key == Key::Down) help_page_ = std::min(7, help_page_ + 1);
+            else if (k.key == Key::Right || k.key == Key::Down) help_page_ = std::min(8, help_page_ + 1);
             else back_to_app();
             break;
         case View::Learn:
@@ -1146,6 +1152,7 @@ void Ui::draw(Canvas& c) {
         case View::Saved: draw_saved(c); break;
         case View::Lists: draw_lists(c); break;
         case View::Deep: draw_deep(c); break;
+        case View::Friends: draw_friends(c); break;
         case View::Options: draw_options(c); break;
         case View::Data: draw_data(c); break;
         case View::Log: draw_log(c); break;
@@ -1194,7 +1201,7 @@ void Ui::pane(Canvas& c, int y, int h, double freq, Mode m, const std::vector<fl
     x = c.text(font_small, x, y + 4, mode_name(m), kDim) + 8;
     const Band& b = band_at(freq);
     const KnownFreq* kn = known_near(freq, std::max(2e3, b.channel * 0.4));
-    const int right = y ? Canvas::W - 6 : log_mark(c, Canvas::W - 6) - (set_.logging() ? 6 : 0);
+    const int right = y ? Canvas::W - 6 : log_mark(c, Canvas::W - 6) - (marks_width() ? 6 : 0);
     const std::string state = open ? (live ? "talking" : "was talking") : live ? "" : "last look";
     c.text(font_small, x, y + 4, Canvas::fit(font_small, kn ? kn->name : b.name, right - 8 - x - Canvas::width(font_small, state)), kDim);
     c.text_right(font_small, right, y + 4, state, open ? kMint : kDim);
@@ -1512,7 +1519,7 @@ void Ui::draw_options(Canvas& c) {
 }
 
 void Ui::draw_help(Canvas& c) {
-    static const char* pages[8][9][2] = {
+    static const char* pages[9][9][2] = {
         {{I_LEFT " " I_RIGHT, "Tune by one step"}, {I_UP " " I_DOWN, "Seek the next signal"}, {"0-9", "Type a frequency in MHz"}, {"Enter", "Identify this signal"},
          {"Tab", "All keys, and the four below"}, {"Tab Z", "Raw buzz of digital voice"}, {"Tab X", "Log on or off here"}, {"Tab C", "Voice cleaner: off to strong"}, {"Tab F", "Find where a signal comes from"}},
         {{"Y", "Listening screen or waterfall"}, {"M", "Mode: WFM NFM AM USB LSB CW"}, {"A", "Filter width"}, {"S", "Tuning step"}, {"V B", "Volume down, up"}, {"Space", "Mute"},
@@ -1525,13 +1532,15 @@ void Ui::draw_help(Canvas& c) {
          {"D", "Delete it with its lists"}, {"Its own", "Bookmarks, scan list, history,"}, {"", "busy hours, Discover list, log"}, {"Shared", "Options, Learn, the Morse school"}},
         {{"L", "Bookmarks, a list for each label"}, {"T", "Give one a label"}, {"A", "Tell me when it is on the air"}, {"M", "Scan the list that is open"}, {"Tab S", "Scanner"},
          {"W", "What to scan: label or own list"}, {"Tab D", "Deep scan: find and label"}, {"Tab E", "Follow TETRA calls, or not"}, {"Tab A", "Alerts: groups and callsigns"}},
+        {{"Tab 6", "Friends, with an SPKG account"}, {"N", "Your code, or type a friend's"}, {"Enter", "One friend: listen, send, remove"}, {"L", "Listen to what a friend hears"}, {"S", "Send bookmarks"},
+         {"I", "What friends sent you"}, {"H", "Let friends see what you hear"}, {"SHARED", "They see it now"}, {"", "Off until you turn it on"}},
         {{"433.92", "Weather sensors and remotes"}, {"144.800", "Amateur positions (APRS)"}, {"162.025", "Ships (AIS)"}, {"403", "Weather balloons"}, {"466", "Pagers with text"},
          {"118-137", "Aircraft, in AM"}, {"156.800", "Marine channel 16"}, {"145.800", "Space station pictures"}, {"131.725", "Aircraft text (ACARS)"}},
         {{"Blue", "Mark above a signal found"}, {"Green", "Mark below: your bookmark"}, {"Amber", "The slice you hear"}, {"NEW", "Never heard before here"}, {"75%", "How often sweeps found it"},
          {"VOICE", "Someone is talking"}, {"MUSIC", "Music is playing"}, {"CODED", "Digital, readable with a decoder"}, {"ENCRYPTED", "Needs a key: nobody can listen"}},
     };
-    static const char* heads[8] = {"Tune, and the Tab key", "Listen", "Find and save", "The log", "Places", "Bookmarks and scanning", "Places to try", "What things mean"};
-    title(c, heads[help_page_], "page " + std::to_string(help_page_ + 1) + " of 8");
+    static const char* heads[9] = {"Tune, and the Tab key", "Listen", "Find and save", "The log", "Places", "Bookmarks and scanning", "Friends", "Places to try", "What things mean"};
+    title(c, heads[help_page_], "page " + std::to_string(help_page_ + 1) + " of 9");
     int keys = 0;
     for (int i = 0; i < 9; ++i) keys = std::max(keys, Canvas::width(font_body, pages[help_page_][i][0]));
     const int col = std::min(132, 10 + keys + 10);

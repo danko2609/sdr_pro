@@ -21,6 +21,7 @@ finds signals by itself, says what they probably are, and lets you listen.
 | ![The scanner](docs/screenshots/scanner.png) | ![An alert](docs/screenshots/alert.png) |
 | ![Groups, radios and callsigns](docs/screenshots/alerts.png) | ![Bookmarks with labels](docs/screenshots/bookmarks.png) |
 | ![Choosing what to scan](docs/screenshots/what_to_scan.png) | ![A deep scan](docs/screenshots/deep.png) |
+| ![Friends](docs/screenshots/friends.png) | ![Bookmarks from a friend](docs/screenshots/friends_gift.png) |
 | ![Following a TETRA call](docs/screenshots/follow.png) | ![Bands for the deep scan](docs/screenshots/deep_where.png) |
 
 Screenshots are from the built-in simulator; the callsigns and stations in them are made up.
@@ -64,6 +65,10 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
   another; what belongs to it comes back as you left it, also what you were tuned to. Options, Learn and Morse are shared.
 - **Screen and sound**: in Options, choose whether the screen stays on, goes dim or turns off while no key is pressed, and
   whether the radio plays on when the screen is off or another app is open.
+- **Friends**: Tab, then 6. With an SPKG account you can send bookmarks, a label, a scan list or a whole place to a friend, who
+  looks through them before adding any. You can also let friends see what you are tuned to, and tune to what they hear.
+  That is off until you turn it on, and a SHARED mark shows while it is on. It needs internet and an SPKG Store that has
+  friends; everything else works without either.
 - **Last hours**: Tab, then T, shows the waterfall of the last four hours, so you can see what was on the air while you
   weren't looking, and tune to it. It is kept in memory and gone when the app closes.
 - **Statistics**: Tab, then B (busy), shows the busiest channels, the busiest hours and who talks most.
@@ -130,13 +135,13 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 | J | Log of this frequency | U U | Dual watch on and off |
 | Y | Waterfall, or the listening screen | U | Move between the two |
 | I | Find where a signal comes from | M | Watch for traffic (Discover) |
-| Tab | All keys, and the sections 1 to 5 | Tab Z | Raw buzz of digital calls |
+| Tab | All keys, and the sections 1 to 6 | Tab Z | Raw buzz of digital calls |
 | Tab C | Voice cleaner | Tab X | Log on or off here |
 | Tab S | Scanner | Tab A | Alerts, and your list of groups |
 | Tab F | Find where a signal comes from | G | Live map |
 | Tab T | The last hours as a waterfall | Tab B | Busy times (statistics) |
 | Tab P | Places, each with its own lists | Tab D | Deep scan |
-| Tab E | Follow TETRA calls, on or off | | |
+| Tab E | Follow TETRA calls, on or off | Tab 6 | Friends |
 
 In Bookmarks: Left and Right go from label to label, T sets the labels, A the alert, M scans the list that is open, W chooses what to scan, P sets the priority channel, S leaves one out of the scan, B shows its busy hours, and G opens the places.
 B shows busy hours in Discover and History too.

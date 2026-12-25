@@ -47,6 +47,13 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
   changes; `msglog` keeps the messages.
 - `lessons` holds the words of Learn, `scenes` its moving pictures, `samples` its sounds and `morse` the school. A lesson
   step is three lines at most, and a test checks that each fits and moves.
+- `friends` talks with the account service of SPKG over a socket, on a thread of its own, since an answer can take 20
+  seconds; `friends_ui` draws what it last knew. SPKG is asked nothing until the person has opened Friends once, and then only
+  while Friends is on the screen, apart from one look for things sent at the start. What is being listened to is told only while
+  sharing is on, after ten seconds on one frequency, never while anything searches, and it is taken back when the app rests
+  or closes. The choice is kept in `friends.ini`, which is left out of the backup, and it ends when the account changes.
+- Whatever a friend's app sends is checked like any stranger's file: frequencies, modes, lengths and letters. It is taken off
+  SPKG only once it is saved here, and it never changes a bookmark that is there already.
 - `pairs` looks for the other half of a conversation: it listens to likely partners only while the first is silent, and
   calls it a pair once they have answered each other three times.
 - `geo` reads positions out of messages and draws the offline map from one file that is mapped into memory, so only the
