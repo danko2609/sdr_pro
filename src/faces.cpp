@@ -56,7 +56,10 @@ void Ui::listen_tick(long now) {
     if (listen_freq_ != set_.freq) {
         listen_freq_ = set_.freq;
         pair_at_ = 0, pair_asked_ = 0;
+        const bool hop = follow_from_ > 0 && tetra_at_;  // to a call or back from it: the same network
         dmr_at_ = tetra_at_ = fdma_at_ = voice_at_ = pager_at_ = 0;
+        if (hop) tetra_at_ = now;
+        follow_from_ = 0;
         dmr_spoke_ = false;
         levels_.clear();
         level_top_ = 0.004f;
@@ -217,6 +220,7 @@ void Ui::head(Canvas& c) {
     if (snap_.rec_seconds >= 0) badge("REC " + clock_of(snap_.rec_seconds), kRose, kInk);
     if (mute_) badge("MUTE", kRose, kInk);
     if (scanner_) badge(on_priority_ ? "PRIORITY" : "SCAN", kLine, on_air() ? kMint : kSky);
+    if (follow_main_ > 0) badge("FOLLOWING", kMint, kInk);
     if (unread_) badge("J " + std::to_string(unread_), kLine, kMint);
     if (f == Face::Fm && snap_.stereo) badge("Stereo", kLine, kMint);
     if (snap_.deaf) badge("REPLUG SDR", kRose, kInk);
@@ -231,7 +235,7 @@ void Ui::head(Canvas& c) {
             sub = set_.waterfall && a ? talker_name(a->who) + " is talking" : raw_ ? "DMR" : !snap_.live.here ? "DMR channel" : snap_.live.repeater ? "Repeater" : "Straight from a radio";
             break;
         }
-        case Face::Tetra: sub = raw_ ? "TETRA" : !snap_.tetra.here ? "Looking for the station" : snap_.tetra.main <= 0 ? "Base station" : snap_.tetra.is_main ? "Main channel" : "Talking channel"; break;
+        case Face::Tetra: sub = raw_ ? "TETRA" : !snap_.tetra.here ? follow_main_ > 0 ? "Talking channel" : "Looking for the station" : snap_.tetra.main <= 0 ? "Base station" : snap_.tetra.is_main ? "Main channel" : "Talking channel"; break;
         case Face::Fdma: sub = raw_ ? snap_.fdma.nxdn ? "NXDN" : "dPMR" : snap_.fdma.control ? "Trunked network" : "Digital voice"; break;
         case Face::Air: sub = set_.waterfall ? station_label() : mode_name(set_.mode); break;
         default: sub = set_.waterfall && !snap_.decoded.empty() ? snap_.decoded : station_label();
@@ -570,6 +574,10 @@ void Ui::face_tetra(Canvas& c) {
         if (w) c.round_rect(304 - w, y, w + 8, 13, 4, kPanel);  // readable over the end of a call
         c.text_right(font_tiny, 308, y + 1, use, l.lane[i].use == Use::Control ? kSky : kDim);
     }
+    if (!l.here && follow_main_ > 0) {
+        c.text(font_small, 8, 141, "Going along with " + (follow_who_.empty() ? std::string("a call") : follow_who_) + " from " + mhz(follow_main_), kMint);
+        return hints(c, "Esc Back to main|Tab~E Follow off", true);
+    }
     if (!l.here) return hints(c, "Y View|H Learn|" I_UP I_DOWN " Seek" + log_hint, true);
 
     // Two lines about the network. The lower one changes every five seconds.
@@ -579,6 +587,7 @@ void Ui::face_tetra(Canvas& c) {
     if (const Message* m = digital_data("TETRA data", 20)) {
         say.push_back({m->from + ": " + m->text, kViolet});
     } else {
+        if (l.is_main && !snap_.raw) say.push_back({set_.follow ? "Auto-follow is on: calls elsewhere are followed. Tab, E: off" : "Auto-follow is off. Tab, then E turns it on", set_.follow ? kMint : kDim});
         for (const auto& x : l.calls) {
             if (x.over || x.freq <= 0 || std::fabs(x.freq - set_.freq) < 9e3 || std::time(nullptr) - x.at > 20) continue;
             say.push_back({"Now on " + mhz(x.freq) + ": " + (x.to ? TetraDecoder::who(x.to, x.group) : "a call") + (x.encrypted ? ", encrypted" : ""), kAmber});
@@ -595,9 +604,11 @@ void Ui::face_tetra(Canvas& c) {
         if (const Message* m = digital_data("TETRA data", 1800)) say.push_back({ago(std::time(nullptr) - m->time) + ", " + m->from + ": " + m->text, kViolet});
         if (say.empty()) say.push_back({"Colour code " + std::to_string(l.colour), kDim});
     }
+    if (follow_main_ > 0) say = {{"Followed here from the main channel, " + mhz(follow_main_), kMint}};
     const auto& [text, ink] = say[static_cast<size_t>(millis() / 5000) % say.size()];
     c.text(font_small, 8, 141, Canvas::fit(font_small, text, 304), ink);
-    hints(c, I_ENTER " About|J Messages|H Learn|" I_UP I_DOWN " Seek" + log_hint, true);
+    if (follow_main_ > 0) hints(c, "Esc Back to main|Tab~E Follow off|" I_ENTER " About|K Save", true);
+    else hints(c, I_ENTER " About|J Messages|H Learn|" I_UP I_DOWN " Seek" + log_hint, true);
 }
 
 // The four points of a TETRA signal: how far the wave turned from one symbol to the next.
@@ -838,6 +849,7 @@ int Ui::section() const {
         case View::Bands:
         case View::About:
         case View::Sky:
+        case View::Deep:
         case View::Discover: return 2;
         case View::Stats:
         case View::Log: return 3;
@@ -886,6 +898,9 @@ void Ui::key_sheet(const KeyPress& k) {
         case 'a': return open_alerts(0);
         case 't': return open_past();
         case 'b': return open_stats();
+        case 'd': return open_deep();
+        case 'e': return follow_toggle();
+        case 'l': return open_saved();
         case 'h': return open_learn();
         default: break;
     }
@@ -932,30 +947,23 @@ void Ui::draw_sheet(Canvas& c) {
     for (int i = 0; i < 5; ++i) {
         const int x = 6 + i * 62;
         const bool on = i == sheet_at_;
-        c.round_rect(x, 25, 59, 22, 6, on ? kAmber : kPanel);
+        c.round_rect(x, 22, 59, 20, 6, on ? kAmber : kPanel);
         const std::string n = std::to_string(i + 1) + " ";
         const int w = Canvas::width(font_small, n + sections[i]);
-        c.text(font_small, c.text(font_small, x + (59 - w) / 2, 29, n, on ? kInk : kAmber), 29, sections[i], on ? kInk : kText);
+        c.text(font_small, c.text(font_small, x + (59 - w) / 2, 25, n, on ? kInk : kAmber), 25, sections[i], on ? kInk : kText);
     }
     auto key = [&](int x, int y, const char* k, const std::string& what, bool lit) {
-        c.round_rect(x, y, 15, 15, 4, lit ? kAmber : kLine);
-        c.text_centre(font_small, x + 8, y + 1, k, lit ? kInk : kText);
-        c.text(font_small, x + 19, y + 1, what, kText);
+        c.round_rect(x, y, 15, 14, 4, lit ? kAmber : kLine);
+        c.text_centre(font_small, x + 8, y, k, lit ? kInk : kText);
+        c.text(font_small, x + 19, y, what, kText);
     };
-    c.text(font_tiny, 8, 49, "After Tab, these letters do more than tune", kDim);
-    const bool logs = set_.logs(focused());
-    key(8, 62, "S", "Scan", true);
-    key(70, 62, "A", "Alerts", true);
-    key(132, 62, "F", "Find", true);
-    key(194, 62, "W", "Wave", true);
-    key(256, 62, "P", "Places", true);
-    key(8, 79, "Z", raw_ ? "Speech" : "Raw", true);
-    key(70, 79, "X", logs ? "Log off" : "Log on", true);
-    key(132, 79, "C", "Clean", true);
-    key(194, 79, "T", "Past", true);
-    key(256, 79, "B", "Busy", true);
-    c.rect(8, 97, 304, 1, kLine);
+    c.text(font_tiny, 8, 43, "After Tab, these letters do more than tune", kDim);
+    const std::string more[][2] = {{"S", "Scanner"}, {"D", "Deep scan"}, {"A", "Alerts"}, {"P", "Places"},
+                                   {"T", "Past hours"}, {"B", "Busy"}, {"F", "Find it"}, {"W", "Waveform"},
+                                   {"E", set_.follow ? "Follow: on" : "Follow: off"}, {"X", set_.logs(focused()) ? "Log: on" : "Log: off"}, {"C", "Cleaner"}, {"Z", raw_ ? "Speech" : "Raw"}};
+    for (int i = 0; i < 12; ++i) key(8 + i % 4 * 78, 55 + i / 4 * 16, more[i][0].c_str(), more[i][1], true);
+    c.rect(8, 104, 304, 1, kLine);
     static const char* keys[][2] = {{"Y", "View"}, {"U", "Dual"}, {"G", "Map"}, {"N", "Bands"}, {"J", "Messages"}, {"R", "Record"}, {"K", "Save"}, {"M", "Mode"}, {"L", "Saved"}, {"Q", "Squelch"}, {"O", "Options"}, {"H", "Learn"}};
-    for (int i = 0; i < 12; ++i) key(8 + i % 4 * 78, 102 + i / 4 * 17, keys[i][0], keys[i][1], false);
+    for (int i = 0; i < 12; ++i) key(8 + i % 4 * 78, 107 + i / 4 * 16, keys[i][0], keys[i][1], false);
     hints(c, I_LEFT I_RIGHT " Pick|" I_ENTER " Open|Tab Close");
 }

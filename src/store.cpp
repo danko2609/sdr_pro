@@ -1,6 +1,7 @@
 #include "store.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -24,13 +25,39 @@ bool replace_file(const std::string& path, const std::string& text) {
 }
 
 // All that a place has in its folder.
-const char* const kSiteFiles[] = {"bookmarks.tsv", "scanlist.txt", "log.csv", "activity.csv", "scan.csv", "pairs.txt", "dmr.tsv", "tetra.tsv", "tuned.ini"};
+const char* const kSiteFiles[] = {"bookmarks.tsv", "scanlist.txt", "log.csv", "activity.csv", "scan.csv", "pairs.txt", "dmr.tsv", "tetra.tsv", "tuned.ini", "deepscan.tsv"};
 
 std::string plain(std::string s) {
     std::replace_if(s.begin(), s.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
     return s;
 }
+
+bool same_word(const std::string& a, const std::string& b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](unsigned char x, unsigned char y) { return std::tolower(x) == std::tolower(y); });
+}
+
+std::string label_text(std::string s) {  // as it may be written in a file and shown on a pill
+    s = plain(std::move(s));
+    std::replace(s.begin(), s.end(), ',', ' ');
+    s = s.substr(0, 14);
+    while (!s.empty() && s.back() == ' ') s.pop_back();
+    while (!s.empty() && s.front() == ' ') s.erase(0, 1);
+    return s;
+}
+
+bool before(const std::string& a, const std::string& b) {
+    return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](unsigned char x, unsigned char y) { return std::tolower(x) < std::tolower(y); });
+}
+
+std::vector<std::string> split(const std::string& s, char by) {
+    std::vector<std::string> v;
+    std::istringstream in(s);
+    for (std::string x; std::getline(in, x, by);) v.push_back(x);
+    return v;
+}
 }  // namespace
+
+bool Bookmark::labelled(const std::string& l) const { return std::find(labels.begin(), labels.end(), l) != labels.end(); }
 
 bool Settings::logs(double f) const {
     return log_all || std::any_of(log_on.begin(), log_on.end(), [&](double x) { return std::fabs(x - f) < 1500; });
@@ -69,6 +96,7 @@ void Store::read_setting(const std::string& k, const std::string& v) {
     else if (k == "watch_mode") mode_from_name(v, settings.watch_mode);
     else if (k == "chime") settings.chime = i != 0;
     else if (k == "auto_ppm") settings.auto_ppm = i != 0;
+    else if (k == "follow") settings.follow = i != 0;
     else if (k == "guided") settings.guided = i != 0;
     else if (k == "gsm") settings.gsm = d >= 935e6 && d <= 948e6 ? d : 0;
 }
@@ -128,23 +156,20 @@ void Store::load_site() {
     log_dirty_ = activity_dirty_ = false;
     std::ifstream b(at + "/bookmarks.tsv");
     while (std::getline(b, line)) {
-        std::istringstream in(line);
-        std::string f, m, n;
+        // Frequency, mode and name; then, as versions went on, the second frequency of a dual watch
+        // with its mode, the labels, and whether it has an alert. Whatever is missing is not set.
+        const std::vector<std::string> cell = split(line, '\t');
         Bookmark x{};
-        if (std::getline(in, f, '\t') && std::getline(in, m, '\t') && std::getline(in, n) && mode_from_name(m, x.mode)) {
-            x.freq = std::atof(f.c_str());
-            // A bookmark written before pairs existed has the name last; a newer one adds
-            // the second frequency of a dual watch after it.
-            const size_t tab = n.find('\t');
-            if (tab != std::string::npos) {
-                const size_t tab2 = n.find('\t', tab + 1);
-                x.pair = std::atof(n.substr(tab + 1, tab2 - tab - 1).c_str());
-                if (tab2 != std::string::npos) mode_from_name(n.substr(tab2 + 1), x.pair_mode);
-                n = n.substr(0, tab);
-            }
-            x.name = n;
-            if (x.freq >= 50e6 && x.freq <= 948e6) bookmarks.push_back(x);
-        }
+        if (cell.size() < 3 || !mode_from_name(cell[1], x.mode)) continue;
+        x.freq = std::atof(cell[0].c_str());
+        x.name = cell[2];
+        if (cell.size() > 3) x.pair = std::atof(cell[3].c_str());
+        if (cell.size() > 4) mode_from_name(cell[4], x.pair_mode);
+        if (cell.size() > 6) x.bell = cell[6] == "alert";
+        if (x.freq < 50e6 || x.freq > 948e6) continue;
+        bookmarks.push_back(x);
+        if (cell.size() > 5)
+            for (const std::string& l : split(cell[5], ',')) set_label(bookmarks.size() - 1, l, true);
     }
     std::ifstream sc(at + "/scan.csv");
     if (std::getline(sc, line) && std::sscanf(line.c_str(), "%lf,%lf,%ld,%d", &scan.lo, &scan.hi, &scan.when, &scan.passes) == 4) {
@@ -182,11 +207,18 @@ void Store::load_site() {
         if (line == "digital none") scan_list.stops = CallFilter::Stops::None;
         const size_t sp = line.find(' ');
         if (sp == std::string::npos) continue;
+        const std::string word = line.substr(0, sp), rest = line.substr(sp + 1);
+        if (word == "scan-label") scan_list.what = {ScanChoice::Kind::Label, rest};
+        else if (word == "scan-list") scan_list.what = {ScanChoice::Kind::List, rest};
+        else if (word == "list" && !rest.empty()) scan_list.lists.push_back({rest});
+        else if (word == "with-label" && !scan_list.lists.empty()) scan_list.lists.back().labels.push_back(rest);
         const double f = std::atof(line.c_str() + sp + 1);
         if (f < 50e6 || f > 948e6) continue;
         if (line.compare(0, sp, "skip") == 0) scan_list.skip.push_back(f);
         else if (line.compare(0, sp, "priority") == 0) scan_list.priority = f;
+        else if (word == "with" && !scan_list.lists.empty()) scan_list.lists.back().freqs.push_back(f);
     }
+    if (!exists(scan_list.what)) scan_list.what = {};
 
     std::ifstream l(at + "/log.csv");
     std::getline(l, line);  // heading
@@ -231,8 +263,8 @@ std::string Store::tuning() const {
 bool Store::save_settings() {
     if (!save_place()) return false;  // once options.ini exists, the place in an old settings.ini is not read
     char b[400];
-    std::snprintf(b, sizeof b, "volume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nlevel=%d\nskip_dmr=%d\nclean=%d\nchime=%d\nauto_ppm=%d\nwaterfall=%d\nguided=%d\n", settings.volume, settings.squelch,
-                  settings.palette, settings.zoom, settings.ppm, settings.peaks, settings.level, settings.skip_dmr, settings.clean, settings.chime, settings.auto_ppm, settings.waterfall, settings.guided);
+    std::snprintf(b, sizeof b, "volume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nlevel=%d\nskip_dmr=%d\nclean=%d\nchime=%d\nauto_ppm=%d\nwaterfall=%d\nguided=%d\nfollow=%d\n", settings.volume, settings.squelch,
+                  settings.palette, settings.zoom, settings.ppm, settings.peaks, settings.level, settings.skip_dmr, settings.clean, settings.chime, settings.auto_ppm, settings.waterfall, settings.guided, settings.follow);
     return replace_file(dir_ + "/options.ini", tuning() + b);
 }
 
@@ -352,10 +384,16 @@ bool Store::save_bookmarks() const {
         char h[64];
         std::snprintf(h, sizeof h, "%.0f\t%s\t", b.freq, mode_name(b.mode));
         out += h + n;
-        if (b.pair > 0) {
+        const bool more = !b.labels.empty() || b.bell;
+        if (b.pair > 0 || more) {
             char t[48];
             std::snprintf(t, sizeof t, "\t%.0f\t%s", b.pair, mode_name(b.pair_mode));
             out += t;
+        }
+        if (more) {
+            out += "\t";
+            for (size_t i = 0; i < b.labels.size(); ++i) out += (i ? "," : "") + b.labels[i];
+            out += b.bell ? "\talert" : "";
         }
         out += "\n";
     }
@@ -454,6 +492,12 @@ bool Store::save_scan_list() const {
     for (double f : scan_list.skip) std::snprintf(b, sizeof b, "skip %.0f\n", f), out += b;
     if (scan_list.priority > 0) std::snprintf(b, sizeof b, "priority %.0f\n", scan_list.priority), out += b;
     if (scan_list.stops != CallFilter::Stops::All) out += scan_list.stops == CallFilter::Stops::List ? "digital list\n" : "digital none\n";
+    if (scan_list.what.kind != ScanChoice::Kind::All) out += (scan_list.what.kind == ScanChoice::Kind::Label ? "scan-label " : "scan-list ") + scan_list.what.name + "\n";
+    for (const NamedList& l : scan_list.lists) {
+        out += "list " + plain(l.name) + "\n";
+        for (const std::string& x : l.labels) out += "with-label " + x + "\n";
+        for (double f : l.freqs) std::snprintf(b, sizeof b, "with %.0f\n", f), out += b;
+    }
     return replace_file(site_file("scanlist.txt"), out);
 }
 
@@ -461,6 +505,77 @@ bool Store::save_wanted() const {
     std::string out;
     for (const Wanted& w : wanted) out += w.line();
     return replace_file(dir_ + "/wanted.tsv", out);
+}
+
+std::vector<std::string> Store::labels() const {
+    std::vector<std::string> v;
+    for (const Bookmark& b : bookmarks)
+        for (const std::string& l : b.labels)
+            if (std::find(v.begin(), v.end(), l) == v.end()) v.push_back(l);
+    std::sort(v.begin(), v.end(), before);
+    return v;
+}
+
+void Store::set_label(size_t i, const std::string& typed, bool on) {
+    std::string label = label_text(typed);
+    if (label.empty() || i >= bookmarks.size()) return;
+    for (const std::string& l : labels())
+        if (same_word(l, label)) label = l;
+    std::vector<std::string>& v = bookmarks[i].labels;
+    v.erase(std::remove(v.begin(), v.end(), label), v.end());
+    if (on) v.insert(std::upper_bound(v.begin(), v.end(), label, before), label);
+}
+
+void Store::rename_label(const std::string& from, const std::string& typed) {
+    std::string to = label_text(typed);
+    for (const std::string& l : labels())
+        if (l != from && same_word(l, to)) to = l;  // the two become one
+    if (to == from) return;
+    std::vector<size_t> rows;
+    for (size_t i = 0; i < bookmarks.size(); ++i)
+        if (bookmarks[i].labelled(from)) rows.push_back(i), set_label(i, from, false);
+    for (size_t i : rows) set_label(i, to, true);
+    for (NamedList& l : scan_list.lists) {
+        const bool had = std::find(l.labels.begin(), l.labels.end(), from) != l.labels.end();
+        l.labels.erase(std::remove_if(l.labels.begin(), l.labels.end(), [&](const std::string& x) { return x == from || x == to; }), l.labels.end());
+        if (had && !to.empty()) l.labels.push_back(to);
+    }
+    ScanChoice& what = scan_list.what;
+    if (what.kind == ScanChoice::Kind::Label && what.name == from) what = to.empty() ? ScanChoice{} : ScanChoice{ScanChoice::Kind::Label, to};
+}
+
+void Store::remove_bookmark(size_t i) {
+    if (i >= bookmarks.size()) return;
+    const double f = bookmarks[i].freq;
+    const auto drop = [&](std::vector<double>& v) { v.erase(std::remove_if(v.begin(), v.end(), [&](double x) { return std::fabs(x - f) < 1; }), v.end()); };
+    drop(scan_list.skip);
+    for (NamedList& l : scan_list.lists) drop(l.freqs);
+    if (std::fabs(scan_list.priority - f) < 1) scan_list.priority = 0;
+    bookmarks.erase(bookmarks.begin() + static_cast<long>(i));
+    if (!exists(scan_list.what)) scan_list.what = {};
+}
+
+bool Store::exists(const ScanChoice& c) const {
+    if (c.kind == ScanChoice::Kind::Label) return std::any_of(bookmarks.begin(), bookmarks.end(), [&](const Bookmark& b) { return b.labelled(c.name); });
+    if (c.kind == ScanChoice::Kind::List) return std::any_of(scan_list.lists.begin(), scan_list.lists.end(), [&](const NamedList& l) { return l.name == c.name; });
+    return true;
+}
+
+std::vector<size_t> Store::channels(const ScanChoice& c, bool all) const {
+    const NamedList* list = nullptr;
+    for (const NamedList& l : scan_list.lists)
+        if (c.kind == ScanChoice::Kind::List && l.name == c.name) list = &l;
+    std::vector<size_t> v;
+    for (size_t i = 0; i < bookmarks.size(); ++i) {
+        const Bookmark& b = bookmarks[i];
+        bool in = c.kind == ScanChoice::Kind::All || (c.kind == ScanChoice::Kind::Label && b.labelled(c.name));
+        if (list) {
+            for (const std::string& l : list->labels) in |= b.labelled(l);
+            for (double f : list->freqs) in |= std::fabs(f - b.freq) < 1;
+        }
+        if (in && (all || !skipped(b.freq))) v.push_back(i);
+    }
+    return v;
 }
 
 int Store::find_bookmark(double f, double tol) const {

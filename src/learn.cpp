@@ -7,8 +7,8 @@
 #include "ui_kit.h"
 
 namespace {
-const char* const kAbout[] = {"What waves do, and how to read them", "Stations, stereo and their names", "Walkie-talkies, repeaters and pairs", "Slots, groups and who is talking", "Networks for work: calls and messages", "Pilots, towers and their messages", "Positions, sensors and pictures", "Learn it by ear, and send it", "What each key does"};
-const Rgb kTileInk[] = {kAmber, kAmber, kMint, kViolet, kCoral, kSky, kRose, kMint, kDim};
+const char* const kAbout[] = {"What waves do, and how to read them", "Stations, stereo and their names", "Walkie-talkies, repeaters and pairs", "Slots, groups and who is talking", "Networks for work: calls and messages", "Pilots, towers and their messages", "Positions, sensors and pictures", "Learn it by ear, and send it", "Tour, keys, and setting it up"};
+const Rgb kTileInk[] = {kAmber, kAmber, kMint, kViolet, kCoral, kSky, kRose, kMint, kAmber};
 
 void tile_icon(Canvas& c, int i, float x, float y) {
     const Rgb ink = kTileInk[i];
@@ -69,11 +69,19 @@ void Ui::open_learn() {
     turn(Page::Home);
 }
 
+void Ui::back_to_app() {
+    const int row = learn_chapter_ == kApp ? learn_row_ : 0;
+    open_learn();
+    learn_tile_ = learn_chapter_ = kApp;
+    learn_row_ = row;
+    turn(Page::Chapter);
+}
+
 void Ui::open_lesson(LessonAt at, bool from_listening) {
     if (at.chapter < 0) return open_learn();
     learn_tile_ = learn_chapter_ = at.chapter;
     learn_lesson_ = at.lesson;
-    learn_row_ = at.lesson + (at.chapter == kMorse ? kMorseRows : 0);
+    learn_row_ = at.lesson + extra_rows(at.chapter);
     learn_step_ = 0;
     learn_direct_ = from_listening;
     turn(Page::Lesson);
@@ -143,9 +151,8 @@ void Ui::key_learn(const KeyPress& k) {
 void Ui::key_home(const KeyPress& k) {
     auto open = [&](int i) {
         learn_tile_ = i;
-        if (i == kChapters) return help_page_ = 0, go(View::Help);
         learn_chapter_ = i;
-        learn_row_ = i == kMorse ? 0 : progress_.next_in(i);
+        learn_row_ = i == kMorse || (i == kApp && !progress_.done_in(i)) ? 0 : extra_rows(i) + progress_.next_in(i);
         learn_top_ = 0;
         turn(Page::Chapter);
     };
@@ -169,7 +176,7 @@ void Ui::key_home(const KeyPress& k) {
 }
 
 void Ui::key_chapter(const KeyPress& k) {
-    const int extra = learn_chapter_ == kMorse ? kMorseRows : 0;
+    const int extra = extra_rows(learn_chapter_);
     const int n = static_cast<int>(chapters()[static_cast<size_t>(learn_chapter_)].lessons.size()) + extra;
     if (k.key == Key::Esc || k.key == Key::Backspace) return turn(Page::Home);
     if (k.key == Key::Up || k.key == Key::Down) {
@@ -178,6 +185,13 @@ void Ui::key_chapter(const KeyPress& k) {
         return;
     }
     if (k.key == Key::Char && (k.ch == 'v' || k.ch == 'b')) return key_explore(k);
+    if (learn_row_ < extra && learn_chapter_ == kApp) {
+        if (k.key != Key::Enter && k.key != Key::Right) return;
+        if (learn_row_) return help_page_ = 0, go(View::Help);
+        open_welcome();
+        guide_from_learn_ = true;
+        return;
+    }
     if (learn_row_ < extra) return key_morse_row(k);
     if (k.key == Key::Enter || k.key == Key::Right) return open_lesson({learn_chapter_, learn_row_ - extra});
 }
@@ -366,22 +380,20 @@ void Ui::draw_home(Canvas& c) {
     int all = 0, done = 0;
     for (int i = 0; i < kChapters; ++i) all += static_cast<int>(chapters()[static_cast<size_t>(i)].lessons.size()), done += progress_.done_in(i);
     title(c, "Learn", std::to_string(done) + " of " + std::to_string(all) + " lessons done");
-    for (int i = 0; i <= kChapters; ++i) {
+    for (int i = 0; i < kChapters; ++i) {
         const int x = 6 + i % 3 * 104, y = 23 + i / 3 * 44;
         const bool on = i == learn_tile_;
         if (on) c.round_rect(x - 1, y - 1, 102, 43, 7, kAmber);
         c.round_rect(x, y, 100, 41, 6, on ? 0x1D2748 : kPanel);
         tile_icon(c, i, static_cast<float>(x + 19), static_cast<float>(y + 13));
-        c.text(font_small, x + 7, y + 25, i < kChapters ? chapters()[static_cast<size_t>(i)].name : "Keys", kText);
-        if (i < kChapters) {
+        c.text(font_small, x + 7, y + 25, chapters()[static_cast<size_t>(i)].name, kText);
+        {
             const int n = static_cast<int>(chapters()[static_cast<size_t>(i)].lessons.size()), d = progress_.done_in(i);
             const std::string s = i == kMorse ? std::to_string(course_.known()) + " of " + std::to_string(morse::kLetters) : d == n ? "all done" : std::to_string(d) + " of " + std::to_string(n);
             c.text_right(font_tiny, x + 94, y + 4, s, d == n ? kMint : kDim);
             const float share = i == kMorse ? static_cast<float>(course_.known()) / static_cast<float>(morse::kLetters) : static_cast<float>(d) / static_cast<float>(n);
             c.round_rect(x + 54, y + 18, 40, 3, 1, kLine);
             if (share > 0) c.round_rect(x + 54, y + 18, std::max(3, static_cast<int>(40 * share)), 3, 1, kMint);
-        } else {
-            c.text_right(font_tiny, x + 94, y + 4, "what each", kDim), c.text_right(font_tiny, x + 94, y + 14, "one does", kDim);
         }
     }
     hints(c, I_UP I_DOWN I_LEFT I_RIGHT " Pick|" I_ENTER " Open|S Look up a word|Esc Listen");
@@ -389,7 +401,7 @@ void Ui::draw_home(Canvas& c) {
 
 void Ui::draw_chapter(Canvas& c) {
     const Chapter& ch = chapters()[static_cast<size_t>(learn_chapter_)];
-    const int extra = learn_chapter_ == kMorse ? kMorseRows : 0, n = static_cast<int>(ch.lessons.size()) + extra, rows = 8;
+    const int extra = extra_rows(learn_chapter_), n = static_cast<int>(ch.lessons.size()) + extra, rows = 8;
     title(c, ch.name, kAbout[learn_chapter_]);
     learn_top_ = scroll_to(learn_row_, std::min(learn_top_, std::max(0, n - rows)), rows);
     for (int r = 0; r < rows && learn_top_ + r < n; ++r) {
@@ -403,6 +415,8 @@ void Ui::draw_chapter(Canvas& c) {
             if (progress_.done(l.id)) c.line(x - 3, m, x - 1, m + 3, 1.8f, kMint), c.line(x - 1, m + 3, x + 4, m - 3, 1.8f, kMint);
             else c.ring(x, m, 2.6f, 1.2f, kDim);
             c.text(font_small, 23, y + 2, Canvas::fit(font_small, l.title, 128), ink);
+        } else if (learn_chapter_ == kApp) {
+            c.text(font_small, 10, y + 2, i ? "All the keys" : "Take the tour", ink);
         } else {
             c.text(font_small, 10, y + 2, Canvas::fit(font_small, morse_row(i, false), 100), ink);
             c.text_right(font_small, 150, y + 2, morse_row(i, true), on ? kText : kDim);
@@ -415,6 +429,20 @@ void Ui::draw_chapter(Canvas& c) {
     // Beside the list, the lesson's first picture at half its size, moving.
     c.round_rect(162, 24, 152, 127, 8, kPanel);
     const float t = static_cast<float>(millis() - learn_at_) / 1000;
+    if (learn_row_ < extra && learn_chapter_ == kApp) {
+        if (learn_row_) {
+            for (int i = 0; i < 12; ++i) c.round_rect(188 + i % 6 * 17, 38 + i / 6 * 14, 14, 11, 3, static_cast<int>(t * 3) % 12 == i ? kAmber : kLine);
+        } else {
+            float py = 50;
+            for (int x = 170; x <= 306; x += 2) {
+                const float d = (static_cast<float>(x) - 238) / 30, y = 50 - (15 * std::exp(-d * d) + 1) * std::sin(static_cast<float>(x) * 0.2f - t * 5);
+                if (x > 170) c.line(static_cast<float>(x - 2), py, static_cast<float>(x), y, 2, kAmber);
+                py = y;
+            }
+        }
+        c.paragraph(font_small, 172, 80, 134, 13, 5, learn_row_ ? "Every key, page by page: tuning, listening, the log, places, the scanner and what the colours mean." : "The short tour from the first start: the main keys, the screens, and your place. Esc comes back here.", kText);
+        return hints(c, I_UP I_DOWN " Pick|" I_ENTER " Open|Esc Learn");
+    }
     if (learn_row_ < extra) {
         static const char* what[] = {"Letters come one by one. Type what you hear. New ones join when you are ready.", "Hold Space or Enter: short for dit, long for dah. The app reads your hand.", "Words, short forms and callsigns made of the letters you know.",
                                      "Press any letter to hear it and to see its way through the tree.", "How fast each letter is sent. 20 is best, also for beginners. Left and Right change it.", "How many letters are in play. Move ahead if you already know some."};

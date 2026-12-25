@@ -20,7 +20,7 @@ int keycap(Canvas& c, int x, int y, const std::string& s, bool lit = false) {
 
 void Ui::open_welcome() {
     guide_page_ = guide_row_ = 0;
-    guide_tab_ = false;
+    guide_tab_ = guide_from_learn_ = false;
     guide_at_ = millis();
     go(View::Welcome);
 }
@@ -52,9 +52,13 @@ void Ui::guide_back() {
 void Ui::key_welcome(const KeyPress& k) {
     if (k.repeat) return;
     auto turn_to = [&](int p) { guide_page_ = std::clamp(p, 0, kPages - 1), guide_at_ = millis(); };
+    if (k.key == Key::Esc && guide_from_learn_) {
+        guide_from_learn_ = false;
+        return back_to_app();
+    }
     if (k.key == Key::Esc) {
         go(View::Explore);
-        return toast("The guide is in Options, on O", 2400);
+        return toast("The tour is in Learn, under Learn SDR Pro", 2600);
     }
     if (k.key == Key::Left || k.key == Key::Backspace) return turn_to(guide_page_ - 1);
     if (guide_page_ == kPlace && (k.ch == 't' || k.ch == 'T' || (k.key == Key::Enter && !has_home())) && map_.ready()) return guide_place();
@@ -68,6 +72,7 @@ void Ui::key_welcome(const KeyPress& k) {
     if (k.key == Key::Enter) chosen = guide_row_;
     else if (k.ch >= '1' && k.ch <= '3') chosen = k.ch - '1';
     if (chosen < 0) return;
+    guide_from_learn_ = false;
     if (chosen == 2) return open_learn();
     go(View::Explore);
     if (chosen == 1) return start_discover(nullptr, scanned_ && !scan_band_);  // the whole range
@@ -193,7 +198,7 @@ void Ui::draw_welcome(Canvas& c) {
                 c.text_right(font_small, 302, y + 3, rows[i][1], kDim);
             }
             c.text(font_small, 8, 119, "What you may listen to and pass on differs by country.", kDim);
-            c.text(font_small, 8, 133, "To see this guide again: O for Options, last row.", kDim);
+            c.text(font_small, 8, 133, "To see this again: Learn, then Learn SDR Pro.", kDim);
             return hints(c, I_UP I_DOWN " Pick|" I_ENTER " Go|" I_LEFT " Back|Esc Just listen");
         }
     }

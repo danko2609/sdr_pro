@@ -13,13 +13,15 @@ finds signals by itself, says what they probably are, and lets you listen.
 | ![The live map](docs/screenshots/map.png) | ![Finding a source](docs/screenshots/find.png) |
 | ![TETRA](docs/screenshots/tetra.png) | ![TETRA in Learn](docs/screenshots/tetra_learn.png) |
 | ![Your place, by street](docs/screenshots/streets.png) | ![Discover](docs/screenshots/discover.png) |
-| ![A lesson](docs/screenshots/learn.png) | ![The Morse school](docs/screenshots/morse.png) |
+| ![Learn](docs/screenshots/learn.png) | ![The Morse school](docs/screenshots/morse.png) |
 | ![NXDN](docs/screenshots/nxdn.png) | ![Ships](docs/screenshots/ships.png) |
 | ![The last hours](docs/screenshots/past.png) | ![Statistics](docs/screenshots/stats.png) |
 | ![Places](docs/screenshots/places.png) | ![Places in the welcome guide](docs/screenshots/places_guide.png) |
 | ![Two frequencies](docs/screenshots/dual.png) | ![The welcome guide](docs/screenshots/welcome.png) |
 | ![The scanner](docs/screenshots/scanner.png) | ![An alert](docs/screenshots/alert.png) |
-| ![Groups, radios and callsigns](docs/screenshots/alerts.png) | |
+| ![Groups, radios and callsigns](docs/screenshots/alerts.png) | ![Bookmarks with labels](docs/screenshots/bookmarks.png) |
+| ![Choosing what to scan](docs/screenshots/what_to_scan.png) | ![A deep scan](docs/screenshots/deep.png) |
+| ![Following a TETRA call](docs/screenshots/follow.png) | |
 
 Screenshots are from the built-in simulator; the callsigns and stations in them are made up.
 
@@ -63,9 +65,10 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 - **Last hours**: Tab, then T, shows the waterfall of the last four hours, so you can see what was on the air while you
   weren't looking, and tune to it. It is kept in memory and gone when the app closes.
 - **Statistics**: Tab, then B (busy), shows the busiest channels, the busiest hours and who talks most.
-- **Learn**: 73 short animated lessons with questions, and a Morse school for listening and sending.
+- **Learn**: 79 short animated lessons with questions, and a Morse school for listening and sending. The tile Learn SDR Pro
+  explains the app itself, and has the tour and all the keys.
 - **Welcome guide**: a short tour the first time the app opens: the main keys, the screens, Learn, and your street or town.
-  Esc skips it, and the last row of Options opens it again.
+  Esc skips it. Learn SDR Pro and the last row of Options open it again.
 - **Two frequencies**: notices when only half of a conversation is heard, finds the frequency that answers and
   remembers it. On repeaters it says that both sides are heard already.
 - **Transmission log**: keeps what is said while you are away, sorted by frequency. It is off until you turn it on with
@@ -77,13 +80,21 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 - **Remembers** what a sweep found between sessions. It sweeps only while Discover is open, never while you listen.
 - **Bands**: what lives where in Europe, in plain words.
 - **Listen**: FM stereo with station names (RDS), narrow FM with CTCSS tones, AM, USB, LSB and CW. Record to WAV.
-- **Bookmarks and history** of everything it found.
+- **Bookmarks with labels**: T gives a bookmark labels of your own, such as Air or Work, and each label is a list of its own at
+  the top of Bookmarks. Next to them is the history of everything the app found.
+- **Deep scan**: Tab, then D. Say how long it may run (5 minutes to 12 hours) and where. It sweeps, goes to each signal, works
+  out what it is, and comes back to what it could not tell. K saves a find as a bookmark, A saves all it recognised, with a
+  label for each kind.
 - **Alerts**: put a talkgroup, a radio number or a callsign on a list (Tab, then A), and the app plays two notes and shows
   who it is when it comes on the air on a channel being received. Callsigns work for APRS, ships, aircraft and DMR.
-- **Scanner**: Tab, then S goes round your bookmarks and stops wherever someone talks. It passes over DMR and
+  A on a bookmark does the same for a frequency.
+- **Scanner**: Tab, then S goes round your bookmarks and stops wherever someone talks. W chooses what it goes round:
+  all bookmarks, one label, or a scan list put together from labels and single bookmarks. It passes over DMR and
   TETRA stations that send only filler, data or encrypted calls, can stop for the groups and radios on your list alone,
   and follows a TETRA call from the main channel to its own frequency. In Bookmarks, P makes
   one the priority channel, checked every second or so between the others; S leaves one out.
+- **Follows TETRA calls**: on a main channel the app goes along when an open call is announced on another channel, says so, and
+  comes back when it is over. Esc goes back sooner, and Tab, then E, switches it off.
 - **Weather pictures** from the Meteor-M satellites on 137 MHz: W in Bands opens a screen that waits for a pass and
   builds the picture line by line, then saves it as a PNG in `pictures`. It needs a 137 MHz antenna outdoors.
 - **Busy hours**: B on a bookmark, a found signal or a history entry shows a 24-hour picture of when that channel is
@@ -118,9 +129,10 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 | Tab S | Scanner | Tab A | Alerts, and your list of groups |
 | Tab F | Find where a signal comes from | G | Live map |
 | Tab T | The last hours as a waterfall | Tab B | Busy times (statistics) |
-| Tab P | Places, each with its own lists | | |
+| Tab P | Places, each with its own lists | Tab D | Deep scan |
+| Tab E | Follow TETRA calls, on or off | | |
 
-In Bookmarks: M scans them, P sets the priority channel, S leaves one out of the scan, B shows its busy hours, and G opens the places.
+In Bookmarks: Left and Right go from label to label, T sets the labels, A the alert, M scans the list that is open, W chooses what to scan, P sets the priority channel, S leaves one out of the scan, B shows its busy hours, and G opens the places.
 B shows busy hours in Discover and History too.
 
 Dual watch: tap U twice to turn it on, once to move between the two frequencies. On a repeater or

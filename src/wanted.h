@@ -60,9 +60,13 @@ public:
         std::string who;     // the entry's name, or its label
         Wanted::Kind kind;   // which kind of entry it was
         std::string text;    // what is happening
+        bool channel{false};  // a bookmark with an alert, rather than somebody on the list
     };
     // True for a new alert, which is then hits().front(). now is in ms.
     bool see(long now, const Party& p, const std::string& text, const std::vector<Wanted>& list);
+    // The same for a bookmark that has an alert: something is on the air there. quietly: it is no
+    // news, because the person has just tuned there.
+    bool see_channel(long now, double freq, const std::string& name, const std::string& text, bool quietly = false);
     const std::deque<Hit>& hits() const { return hits_; }
     void clear() { hits_.clear(); }
 
@@ -72,6 +76,7 @@ private:
         long at;
     };
     std::vector<Last> last_;
+    std::vector<std::pair<double, long>> channels_;  // when each was last on the air
     std::deque<Hit> hits_;
 };
 

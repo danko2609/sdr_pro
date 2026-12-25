@@ -296,6 +296,7 @@ public:
         sstv_ = sstv_tones();
         st_.push_back({446.00625e6 + 2 * 12.5e3, Sig::Nfm, 0.04f, ""});
         st_.push_back({446.00625e6 + 7 * 12.5e3, Sig::Nfm, 0.015f, ""});
+        tetra::SimCell::away = std::getenv("SDR_SIM_AWAY") != nullptr;
         st_.push_back({390.8e6, Sig::Tetra, 0.05f, ""});
         st_.push_back({391.15e6, Sig::Tetra, 0.03f, ""});
         st_.push_back({434.42e6, Sig::Fob, 0.08f, ""});

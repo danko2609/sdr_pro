@@ -107,6 +107,14 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
   a channel, and `AlertBook` tells once per conversation. An entry for a radio counts for more than one for its group.
   The decoders get the same filter while the scan runs, so of two calls at once the wanted one is played.
 - A TETRA main channel announces calls on other frequencies. The scan goes to a wanted one, and alerts tell of it.
+  Without a scan, auto-follow in `scan_ui` does the same: it leaves the main channel only for an open call, and only while the
+  main channel is quiet, and goes back when the call has ended. Channels belong together when they send the same network
+  number and colour code and name the same main channel, never because they are close.
+- Labels are plain words on a bookmark, not folders, so one bookmark can be in several lists. A scan list keeps the names of
+  labels rather than their bookmarks, so whatever gets a label later is in the list too.
+- `deep` plans a deep scan and says what an answer is worth, without touching the receiver; `deep_ui` moves it and gathers what
+  the decoders say. What a decoder has read outweighs any guess from the shape. Only kinds and names are kept in
+  `deepscan.tsv`, never what was said or who sent it, because the file is backed up.
 - `scan_ui` draws the scanner, the list and the alert that comes up over other screens.
 - `meteor` feeds the 240 kS/s channel to dbdexter's meteor_demod and meteor_decode (src/meteor, MIT) on a thread
   of their own: offset QPSK at 72k (or 80k interleaved), differential decoding, Viterbi, Reed-Solomon and the

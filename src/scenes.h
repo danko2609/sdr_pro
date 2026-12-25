@@ -10,7 +10,8 @@ enum class Scene {
     TetraWork, TetraSlots, TetraCell, TetraCalls, TetraTurns, TetraVoice, TetraEcho, TetraLock, TetraScreen, TetraRoam,
     Sky, Handoff, BothHeard, Spacing, Acars,
     Bits, Check, Aprs, Balloon, Sensor, Pager, Ship, Weather, Tyre, Landing, Picture, Satellite, Closed,
-    MorseShape, MorseTime, MorseLearn, MorseCall
+    MorseShape, MorseTime, MorseLearn, MorseCall,
+    AppPlan, AppLabels, AppScan, AppAlerts, AppFollow, AppDeep
 };
 
 // t: seconds since the step was opened.
