@@ -268,13 +268,18 @@ void Ui::scanner_step(long now) {
     const bool was = stay_.talking(), leave = stay_.step(now, look, filter);
     visit_busy_ = stay_.busy();
     if (stay_.talking()) {
-        const Party& p = stay_.call();
-        const std::string who = look.net == Net::Any ? "" : name_of(p), to = look.net == Net::Any ? "" : group_of(p);
+        const Party p = look.net == Net::Any ? Party{} : stay_.call();
+        const bool named = p.from || !p.sign.empty();
+        const std::string who = look.net == Net::Any ? "" : name_of(p), to = group_of(p);
         scan_heard_[std::lround(set_.freq / 1000)] = now;
-        const bool same = !stops_.empty() && std::fabs(stops_.front().freq - set_.freq) < 1 && now - stops_.front().until < 4000 && (stops_.front().who == who || stops_.front().who.empty() || stops_.front().who == "Someone");
-        if (!same) stops_.push_front({static_cast<long>(std::time(nullptr)), set_.freq, set_.mode, who, to, now, now});
-        else if (!who.empty()) stops_.front().who = who;
-        if (!to.empty()) stops_.front().to = to;
+        const bool same = !stops_.empty() && std::fabs(stops_.front().freq - set_.freq) < 1 && now - stops_.front().until < 4000 && same_talk(stops_.front().party, p);
+        if (!same) stops_.push_front({static_cast<long>(std::time(nullptr)), set_.freq, set_.mode, who, to, now, now, p});
+        else {  // what is said later adds to it, and what is left out takes nothing away
+            Stop& s = stops_.front();
+            if (named || s.who.empty()) s.who = who, s.party.from = p.from, s.party.sign = p.sign;
+            if (p.to) s.to = to, s.party.to = p.to, s.party.group = p.group;
+            if (p.net != Net::Any) s.party.net = p.net;
+        }
         stops_.front().until = now;
         if (stops_.size() > 60) stops_.pop_back();
     }
@@ -403,7 +408,11 @@ void Ui::draw_scan(Canvas& c) {
         c.text(font_small, sx, 29, state, live ? kMint : kDim);
         c.text(font_small, x, 29, Canvas::fit(font_small, name, sx - x - 8), kDim);
         std::string who, to;
-        if (stopped && !stops_.empty() && std::fabs(stops_.front().freq - set_.freq) < 1 && stay_.busy()) who = stops_.front().who, to = stops_.front().to;
+        if (stopped && !stops_.empty() && std::fabs(stops_.front().freq - set_.freq) < 1 && stay_.busy()) {
+            who = stops_.front().who, to = stops_.front().to;
+            const Party& p = stay_.call();
+            if (live && p.net != Net::Any && !p.from && p.sign.empty()) who = "Someone";  // it may be another one now
+        }
         if (who.empty()) who = live ? "Someone is talking" : stay_.busy() ? "Quiet for a moment" : scanner_ && snap_.open && snap_.tuned == set_.freq ? "Checking a signal" : "Nobody talking";
         const std::string tail = to.empty() ? "" : "to " + to;
         const int room = 286 - (tail.empty() ? 0 : Canvas::width(font_small, tail) + 10);

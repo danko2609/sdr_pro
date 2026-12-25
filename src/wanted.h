@@ -91,6 +91,10 @@ private:
     std::vector<Item> items_;
 };
 
+// Whether two looks at a channel show the same conversation. Networks often leave out who is
+// talking for a while, and the two sides of a private call take turns.
+bool same_talk(const Party& a, const Party& b);
+
 // How long the scan sits on one channel. It leaves an empty one at once, waits for a digital call
 // to say who it is for, and stays through the pauses of one that is wanted.
 class ScanStay {

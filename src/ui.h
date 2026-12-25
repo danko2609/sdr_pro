@@ -414,6 +414,7 @@ private:
         Mode mode;
         std::string who, to;
         long from, until;  // ms
+        Party party;
     };
     std::deque<Stop> stops_;          // newest first
     CallFilter scan_filter() const;

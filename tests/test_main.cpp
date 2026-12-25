@@ -2329,6 +2329,12 @@ static void test_wanted() {
     f.stops = S::None;
     CHECK(run(now, 200) && !s.busy(), "with digital left out it goes on");
 
+    CHECK(same_talk(dmr_call(5, 9), dmr_call(0, 9)) && same_talk(dmr_call(0, 0), dmr_call(5, 9)), "a call is still the same one while it doesn't say who talks");
+    CHECK(!same_talk(dmr_call(5, 9), dmr_call(6, 9)) && !same_talk(dmr_call(0, 9), dmr_call(0, 8)), "another radio or group is another one");
+    Party one = dmr_call(5, 6), two = dmr_call(6, 5);
+    one.group = two.group = false;
+    CHECK(same_talk(one, two), "two radios talking to each other are one conversation");
+
     AlertBook book;
     std::vector<Wanted> list = {wanted(K::Group, 218), wanted(K::Radio, 1)};
     CHECK(book.see(0, dmr_call(1, 218), "", list) && !book.see(100, dmr_call(1, 218), "", list) && book.hits().size() == 1, "one alert for one call, also when two entries fit");

@@ -149,6 +149,13 @@ std::vector<HeardList::Item> HeardList::list() const {
     return v;
 }
 
+bool same_talk(const Party& a, const Party& b) {
+    if (a.net != b.net) return a.net == Net::Any || b.net == Net::Any;  // it took a moment to be recognised
+    if (a.from && a.to && a.from == b.to && a.to == b.from && !a.group && !b.group) return true;
+    if (a.to && b.to && (a.to != b.to || a.group != b.group)) return false;
+    return !a.from || !b.from || a.from == b.from;
+}
+
 void ScanStay::arrive(long now, bool followed) {
     since_ = now;
     until_ = now + (followed ? kFollowed : kSettle);
