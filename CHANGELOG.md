@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Your settings, bookmarks and your progress in Learn and the Morse school can be backed up to your
+  SPKG account. They come back when you reinstall the app, flash the card or get another Cardputer.
+  Turn it on in SPKG Store: Settings, App backups. Your place on the map is not backed up. It stays
+  on the device, so set it again after a restore.
+
 ## 0.9.0
 
 - TETRA. The app recognises TETRA base stations by itself and opens a screen for them: which network it
