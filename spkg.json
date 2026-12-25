@@ -17,6 +17,14 @@
         "storage.app",
         "peripherals"
     ],
+    "backup": {
+        "include": [
+            "settings.ini",
+            "bookmarks.tsv",
+            "scanlist.txt"
+        ],
+        "data_version": 1
+    },
     "build": {
         "type": "command",
         "command": "sh build.sh",

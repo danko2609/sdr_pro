@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Your settings and bookmarks can be backed up to your SPKG account and come back when you reinstall
+  the app, flash the card or get another Cardputer. Turn it on in SPKG Store: Settings, App backups.
+  Your place on the map is not backed up. It stays on the device, so set it again after a restore.
+
 ## 0.8.0
 
 - A street map. Zoom in on the map (E) and it shows every street with its name, houses, parks,

@@ -49,6 +49,8 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 - **Transmission log**: keeps what is said while you are away, sorted by frequency. It is off until you turn it on with
   Tab, then X, and a red LOG mark shows whenever it is on.
 - **Tells speech from music**: a VOICE or MUSIC tag on what you are listening to, and on signals in the list.
+- **Backup**: with App backups on in SPKG Store, settings, bookmarks and the scan list are kept in your SPKG account and
+  come back after a reinstall. Your own place, the log and recordings are not part of it.
 - **Remembers** what a sweep found between sessions. It sweeps only while Discover is open, never while you listen.
 - **Bands**: what lives where in Europe, in plain words.
 - **Listen**: FM stereo with station names (RDS), narrow FM with CTCSS tones, AM, USB, LSB and CW. Record to WAV.

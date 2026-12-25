@@ -90,4 +90,6 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
   that passes error correction in noise is not taken for a satellite.
 - The sound goes through PipeWire (`pw-cat`), falling back to `aplay`.
 
-Settings, bookmarks, history and recordings live in `$SPKG_DATA_DIR`.
+Settings, bookmarks, history and recordings live in `$SPKG_DATA_DIR`. SPKG backs up the files listed under `backup` in
+`spkg.json`: settings, bookmarks and the scan list. The person's own place is in `place.ini`, which is left out on
+purpose.

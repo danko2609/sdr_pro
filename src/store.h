@@ -115,6 +115,8 @@ public:
     ScanList scan_list;
 
 private:
+    bool save_place() const;
+
     std::string dir_;
     bool log_dirty_{false}, activity_dirty_{false};
 };
