@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0
+
+- A welcome guide the first time the app opens. It shows the main keys, the Tab key that lists all the
+  others, the screens for each kind of signal with DMR and TETRA among them, and Learn, and helps you
+  set your place by street or town. Esc skips it. To see it again, open Options and pick the last row.
+
 ## 0.9.0
 
 - TETRA. The app recognises TETRA base stations by itself and opens a screen for them: which network it
