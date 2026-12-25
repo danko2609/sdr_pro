@@ -9,7 +9,7 @@
 #include "gfx.h"
 
 // Night-time receiver: deep ink, warm amber for whatever is tuned.
-constexpr Rgb kInk = 0x0B1020, kPanel = 0x141B32, kLine = 0x283252, kText = 0xFFF1D6, kDim = 0x9AA3C2, kAmber = 0xFFB02E, kRose = 0xFF5D73, kMint = 0x5FE0B0, kSky = 0x6FB7FF, kViolet = 0xB9A2FF;
+constexpr Rgb kInk = 0x0B1020, kPanel = 0x141B32, kLine = 0x283252, kText = 0xFFF1D6, kDim = 0x9AA3C2, kAmber = 0xFFB02E, kRose = 0xFF5D73, kMint = 0x5FE0B0, kSky = 0x6FB7FF, kViolet = 0xB9A2FF, kCoral = 0xFF9A7A;
 
 constexpr int kHintY = 156;  // the line of key hints at the bottom starts here
 

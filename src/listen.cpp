@@ -6,8 +6,9 @@
 #include <cstdio>
 #include <cstdlib>
 
-Face face_for(double f, Mode m, bool dmr, bool talking) {
+Face face_for(double f, Mode m, bool dmr, bool talking, bool tetra) {
     if (m == Mode::WFM) return Face::Fm;
+    if (tetra) return Face::Tetra;
     if (dmr) return Face::Dmr;
     auto near = [&](double x) { return std::fabs(f - x) < 3e3; };
     if (m == Mode::AM && f >= 117.975e6 && f <= 137e6) {
@@ -49,6 +50,10 @@ void Overs::feed(long now, int lane, bool talking, uint32_t who, float level, bo
         o->who = who;
         if (std::find(seen_.begin(), seen_.end(), who) == seen_.end()) seen_.push_back(who);
     }
+}
+
+void Overs::forget(long since) {
+    list_.erase(std::remove_if(list_.begin(), list_.end(), [&](const Over& x) { return x.from >= since; }), list_.end());
 }
 
 const Overs::Over* Overs::live(int lane) const {

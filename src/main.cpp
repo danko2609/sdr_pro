@@ -52,6 +52,7 @@ int main(int argc, char** argv) {
     store.load();
     radio_ids::load_async(store.dir());
     dmr_memory::load(store.dir() + "/dmr.tsv");
+    tetra_memory::load(store.dir() + "/tetra.tsv");
 
     // What happened last time, for when something goes wrong on the device.
     std::FILE* log = std::fopen((store.dir() + "/app.log").c_str(), "w");
@@ -74,9 +75,9 @@ int main(int argc, char** argv) {
         if (!ok) return 1;
     }
 
-    struct KeepDmr {
-        ~KeepDmr() { dmr_memory::save(); }
-    } keep_dmr;  // outlives the engine, which adds to it until the end
+    struct KeepDigital {
+        ~KeepDigital() { dmr_memory::save(), tetra_memory::save(); }
+    } keep_digital;  // outlives the engine, which adds to it until the end
     ClipLog clips(store.dir() + "/clips");  // outlives the engine, which feeds it
     std::string last_error;
     Engine engine(
@@ -143,7 +144,7 @@ int main(int argc, char** argv) {
                 screen.show(canvas);
             }
             awake = ui.keep_awake();
-            if (millis() - kept_at > 30000) kept_at = millis(), dmr_memory::save();
+            if (millis() - kept_at > 30000) kept_at = millis(), dmr_memory::save(), tetra_memory::save();
         }
         ui.finish();
         done = true;

@@ -11,9 +11,10 @@ finds signals by itself, says what they probably are, and lets you listen.
 | ![The log of one frequency](docs/screenshots/log.png) | ![Sensors](docs/screenshots/sensors.png) |
 | ![Waterfall](docs/screenshots/explore.png) | ![Identify](docs/screenshots/identify.png) |
 | ![The live map](docs/screenshots/map.png) | ![Finding a source](docs/screenshots/find.png) |
+| ![TETRA](docs/screenshots/tetra.png) | ![TETRA in Learn](docs/screenshots/tetra_learn.png) |
 | ![Your place, by street](docs/screenshots/streets.png) | ![Discover](docs/screenshots/discover.png) |
 | ![A lesson](docs/screenshots/learn.png) | ![The Morse school](docs/screenshots/morse.png) |
-| ![Two frequencies](docs/screenshots/dual.png) | |
+| ![Two frequencies](docs/screenshots/dual.png) | ![The welcome guide](docs/screenshots/welcome.png) |
 
 Screenshots are from the built-in simulator; the callsigns and stations in them are made up.
 
@@ -37,13 +38,19 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
   explains what the channel says about itself. Calls are played with the caller's callsign, name and town from the
   public RadioID.net list. Encrypted calls stay silent. The DMR screen comes up by itself and shows who is
   talking in each time slot. Tab, then Z, plays the raw buzz instead.
+- **TETRA**: base stations between 380 and 470 MHz are recognised by themselves. The screen shows the network, its four
+  time slots, who talks to which group, and where on its other frequencies calls are going on. Unencrypted calls are
+  played as speech. Texts, status numbers, positions and sign-ins sent openly go to the messages and the map.
+  Encrypted calls stay silent and are marked.
 - **Voice cleaner**: takes hiss, clicks and steady whistles out of narrow FM, AM and SSB voices. C changes how much.
-- **A screen for each kind of signal**: radio stations, two-way voice, airband, DMR, sensors, balloons and position
+- **A screen for each kind of signal**: radio stations, two-way voice, airband, DMR, TETRA, sensors, balloons and position
   reports each show what matters there. Y switches to the waterfall.
 - **Live map**: everybody who sends a position, with their track, and DMR callers at the town they are registered in.
   Whoever is on the air pulses. The map comes with the app, down to
   streets and houses in Bosnia and Herzegovina. Your own place can be typed in as a street, and it stays on the device.
-- **Learn**: 50 short animated lessons with questions, and a Morse school for listening and sending.
+- **Learn**: 62 short animated lessons with questions, and a Morse school for listening and sending.
+- **Welcome guide**: a short tour the first time the app opens: the main keys, the screens, Learn, and your street or town.
+  Esc skips it, and the last row of Options opens it again.
 - **Two frequencies**: notices when only half of a conversation is heard, finds the frequency that answers and
   remembers it. On repeaters it says that both sides are heard already.
 - **Transmission log**: keeps what is said while you are away, sorted by frequency. It is off until you turn it on with
@@ -84,7 +91,7 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 | J | Log of this frequency | U U | Dual watch on and off |
 | Y | Waterfall, or the listening screen | U | Move between the two |
 | I | Find where a signal comes from | M | Watch for traffic (Discover) |
-| Tab | All keys, and the sections 1 to 5 | Tab Z | Raw buzz of a DMR signal |
+| Tab | All keys, and the sections 1 to 5 | Tab Z | Raw buzz of DMR and TETRA |
 | Tab C | Voice cleaner | Tab X | Log on or off here |
 | Tab F | Find where a signal comes from | G | Live map |
 
@@ -95,8 +102,8 @@ Dual watch: tap U twice to turn it on, once to move between the two frequencies.
 duplex channel the other half is filled in for you; elsewhere the app tries the likely ones in the pauses until one
 answers. G picks the next guess, Y shows both spectra, and K offers to save both under one bookmark.
 
-Dual watch and Discover's watch stay silent on DMR, because its repeaters send idle filler and data most of the time.
-Options has a switch, *DMR while watching*, to include it.
+Dual watch and Discover's watch stay silent on DMR and TETRA, because their stations send idle filler and data most of the time.
+Options has a switch, *Digital while watching*, to include it.
 
 Esc goes back. Holding it closes the app.
 
@@ -112,7 +119,7 @@ through the Linux driver (`/dev/swradio0`), so nothing has to be installed on th
   and corrects for it. Where there are none, Options can take the correction from a strong FM station.
 - The stick makes some false lines of its own. The app hides the known ones and shows **NOISY** when nearby
   electronics fill the view. Moving the antenna away from the Cardputer helps.
-- Only openly coded signals are decoded. Anything encrypted, such as TETRA, phone networks or encrypted DMR,
+- Only openly coded signals are decoded. Anything encrypted, such as phone networks, encrypted DMR or encrypted TETRA,
   is labelled as such and left alone: without the key it cannot be read, by this app or any other.
 - Callsigns come from a copy of the RadioID.net list made when the app is built. To use a newer one, put
   RadioID.net's `user.csv` or a Pi-Star `DMRIds.dat` in the app's data folder.
@@ -145,3 +152,6 @@ The voice cleaner uses [RNNoise](https://github.com/xiph/rnnoise) (BSD licence, 
 DMR speech is decoded with [mbelib](https://github.com/szechyjs/mbelib) (ISC licence, in [src/mbelib](src/mbelib)).
 AMBE+2, the codec DMR uses, was patented by DVSI. The European patents have lapsed; in the United States one runs
 until 2028. Check the rules where you are.
+
+The TETRA decoder and its speech codec were written for this app from ETSI's public standards EN 300 392-2, EN 300 395-2
+and TS 100 392-18-1. The codec's tables of numbers come from the standard.

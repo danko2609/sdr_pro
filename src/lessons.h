@@ -9,7 +9,7 @@
 #include "scenes.h"
 
 // What a lesson can say about the channel being received right now.
-enum class Now { None, Strength, Station, Text, Tone, Pair, Slots, Colour, Group, Id, Idle, Speech };
+enum class Now { None, Strength, Station, Text, Tone, Pair, Slots, Colour, Group, Id, Idle, Speech, Network, Main };
 // A sound a lesson can play.
 enum class Sample { None, Hiss, Crackle, Buzz, Afsk, Pager, Acars, Sstv, Clash, Morse };
 
@@ -40,7 +40,7 @@ struct Chapter {
 };
 
 const std::vector<Chapter>& chapters();
-enum { kBasics, kBroadcast, kTwoWay, kDmr, kAircraft, kData, kMorse, kChapters };
+enum { kBasics, kBroadcast, kTwoWay, kDmr, kTetra, kAircraft, kData, kMorse, kChapters };
 
 struct LessonAt {
     int chapter{-1}, lesson{-1};

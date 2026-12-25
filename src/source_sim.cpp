@@ -1,6 +1,7 @@
 // A simulated receiver for development and tests on a computer: a few stations with real
-// modulation (stereo FM with RDS, AM, FM with tone, TETRA-like PSK, key-fob bursts).
+// modulation (stereo FM with RDS, AM, FM with tone, TETRA, DMR, key-fob bursts).
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -14,6 +15,7 @@
 #include "dsp.h"
 #include "decode.h"
 #include "source.h"
+#include "tetra_sim.h"
 
 namespace {
 
@@ -88,7 +90,7 @@ struct Station {
     std::vector<uint8_t> bits{};
     double phase{0}, mod{0};
     std::vector<double> starts{};  // ACARS: the tone's phase at the start of each bit, in cycles
-    long burst{-1};                // DMR: the one being sent, its levels, and the end of the one before
+    long burst{-1};                // DMR, TETRA: the one being sent, its levels, and the end of the one before
     std::vector<float> levels{};
     float before{0};
 };
@@ -423,7 +425,7 @@ private:
                     for (long k = k0 - 3; k <= k0 + 4; ++k) {
                         const int at = static_cast<int>((pos - static_cast<double>(k)) * kPulse) + kPulse * 4;
                         if (at < 0 || at >= kPulse * 8 || k < 0) continue;
-                        v += pulse_[at] * std::polar(1.f, symbol_phase(k));
+                        v += pulse_[at] * tetra_symbol(s, k);
                     }
                     s.phase = std::fmod(s.phase + off * dt, 1.0);
                     x[i] += s.amp * v * std::polar(1.f, static_cast<float>(w * s.phase));
@@ -434,15 +436,31 @@ private:
             x[i] += std::polar(amp, static_cast<float>(w * s.phase));
         }
     }
-    // pi/4-DQPSK: each symbol turns by an odd multiple of 45 degrees.
-    float symbol_phase(long k) {
-        static std::vector<float> ph;
-        if (ph.empty()) {
-            ph.resize(4096);
-            float a = 0;
-            for (int i = 0; i < 4096; ++i) ph[i] = a, a = std::fmod(a + kPi / 4 * static_cast<float>(2 * sym_[i] + 1), 2 * kPi);
+    // pi/4-DQPSK: each symbol turns by an odd multiple of 45 degrees. The slot being sent and the
+    // one after it are kept, as a symbol's pulse reaches into its neighbours.
+    static cf tetra_symbol(Station& s, long k) {
+        constexpr long n = tetra::kSlotSymbols;
+        const long slot = k / n;
+        if (s.levels.empty() || slot < s.burst || slot > s.burst + 1) {
+            const bool next = slot == s.burst + 2 && !s.levels.empty();
+            if (next) s.levels.erase(s.levels.begin(), s.levels.begin() + n);
+            else s.levels.clear();
+            s.burst = next ? slot - 1 : slot;
+            while (s.levels.size() < 2 * n) {
+                uint8_t bits[tetra::kSlotBits];
+                tetra::SimCell::slot(s.burst + static_cast<long>(s.levels.size()) / n, s.freq != tetra::SimCell::kMain, bits);
+                for (int i = 0; i < n; ++i) {
+                    s.before = std::fmod(s.before + 8 + static_cast<float>(tetra::SimCell::turn(bits + 2 * i)), 8.f);
+                    s.levels.push_back(s.before);
+                }
+            }
         }
-        return ph[static_cast<size_t>(k) & 4095];
+        static const auto points = [] {
+            std::array<cf, 8> p;
+            for (int i = 0; i < 8; ++i) p[static_cast<size_t>(i)] = std::polar(1.f, kPi / 4 * static_cast<float>(i));
+            return p;
+        }();
+        return points[static_cast<size_t>(s.levels[static_cast<size_t>(k - s.burst * n)])];
     }
 
     bool realtime_;

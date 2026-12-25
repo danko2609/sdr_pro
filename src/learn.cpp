@@ -7,8 +7,8 @@
 #include "ui_kit.h"
 
 namespace {
-const char* const kAbout[] = {"What waves do, and how to read them", "Stations, stereo and their names", "Walkie-talkies, repeaters and pairs", "Slots, groups and who is talking", "Pilots, towers and their messages", "Positions, sensors and pictures", "Learn it by ear, and send it", "What each key does"};
-const Rgb kTileInk[] = {kAmber, kAmber, kMint, kViolet, kSky, kRose, kMint, kDim};
+const char* const kAbout[] = {"What waves do, and how to read them", "Stations, stereo and their names", "Walkie-talkies, repeaters and pairs", "Slots, groups and who is talking", "Networks for work: calls and messages", "Pilots, towers and their messages", "Positions, sensors and pictures", "Learn it by ear, and send it", "What each key does"};
+const Rgb kTileInk[] = {kAmber, kAmber, kMint, kViolet, kCoral, kSky, kRose, kMint, kDim};
 
 void tile_icon(Canvas& c, int i, float x, float y) {
     const Rgb ink = kTileInk[i];
@@ -28,16 +28,19 @@ void tile_icon(Canvas& c, int i, float x, float y) {
             for (int k = 0; k < 4; ++k) c.round_rect(static_cast<int>(x) - 11 + k % 2 * 12, static_cast<int>(y) - 8 + k / 2 * 9, 10, 7, 2, ink, k == 0 || k == 3 ? 255 : 100);
             break;
         case 4:
-            c.fill({{x + 10, y}, {x + 3, y - 2}, {x - 3, y - 10}, {x - 6, y - 10}, {x - 2, y - 2}, {x - 7, y - 1.5f}, {x - 10, y - 5}, {x - 11, y - 5}, {x - 10, y}, {x - 11, y + 5}, {x - 10, y + 5}, {x - 7, y + 1.5f}, {x - 2, y + 2}, {x - 6, y + 10}, {x - 3, y + 10}, {x + 3, y + 2}}, ink);
+            for (int k = 0; k < 4; ++k) c.round_rect(static_cast<int>(x) - 12 + k * 6, static_cast<int>(y) + 7 - 5 * (k + 1) + 1, 5, 5 * (k + 1), 1, ink, k == 0 || k == 3 ? 255 : 110);
             break;
         case 5:
+            c.fill({{x + 10, y}, {x + 3, y - 2}, {x - 3, y - 10}, {x - 6, y - 10}, {x - 2, y - 2}, {x - 7, y - 1.5f}, {x - 10, y - 5}, {x - 11, y - 5}, {x - 10, y}, {x - 11, y + 5}, {x - 10, y + 5}, {x - 7, y + 1.5f}, {x - 2, y + 2}, {x - 6, y + 10}, {x - 3, y + 10}, {x + 3, y + 2}}, ink);
+            break;
+        case 6:
             for (int k = 0; k < 5; ++k) {
                 const float a = x - 12 + static_cast<float>(k) * 5, h = k % 2 ? y - 6 : y + 6;
                 c.line(a, h, a + 5, h, 2, ink);
                 if (k < 4) c.line(a + 5, h, a + 5, k % 2 ? y + 6 : y - 6, 2, ink);
             }
             break;
-        case 6: c.round_rect(static_cast<int>(x) - 12, static_cast<int>(y) - 3, 10, 6, 3, ink), c.disc(x + 2, y, 3, ink), c.disc(x + 10, y, 3, ink); break;
+        case 7: c.round_rect(static_cast<int>(x) - 12, static_cast<int>(y) - 3, 10, 6, 3, ink), c.disc(x + 2, y, 3, ink), c.disc(x + 10, y, 3, ink); break;
         default:
             for (int k = 0; k < 6; ++k) c.round_rect(static_cast<int>(x) - 11 + k % 3 * 8, static_cast<int>(y) - 7 + k / 3 * 8, 6, 6, 1, ink);
     }
@@ -96,6 +99,20 @@ void Ui::learn_here() {
             }
             break;
         }
+        case Face::Tetra: {
+            const auto& l = snap_.tetra;
+            bool open = false, coded = false;
+            for (const auto& a : l.lane)
+                if (a.use == TetraDecoder::Use::Voice) (a.encrypted == 1 || a.end_to_end ? coded : open) = true;
+            if (raw_) id = "tetraturns";
+            else if (coded && !open && !progress_.done("tetralock")) id = "tetralock";
+            else if (!open && l.main > 0 && !l.is_main && !progress_.done("tetramain")) id = "tetramain";
+            else {
+                learn_chapter_ = kTetra;
+                return open_lesson({kTetra, progress_.next_in(kTetra)}, true);
+            }
+            break;
+        }
         case Face::Balloon: id = "balloons"; break;
         case Face::Sensors: id = "sensors"; break;
         case Face::Reports: id = set_.freq > 150e6 ? "pagers" : "aprs"; break;
@@ -123,22 +140,22 @@ void Ui::key_learn(const KeyPress& k) {
 void Ui::key_home(const KeyPress& k) {
     auto open = [&](int i) {
         learn_tile_ = i;
-        if (i == 7) return help_page_ = 0, go(View::Help);
+        if (i == kChapters) return help_page_ = 0, go(View::Help);
         learn_chapter_ = i;
         learn_row_ = i == kMorse ? 0 : progress_.next_in(i);
         learn_top_ = 0;
         turn(Page::Chapter);
     };
     switch (k.key) {
-        case Key::Left: learn_tile_ = (learn_tile_ + 7) % 8; break;
-        case Key::Right: learn_tile_ = (learn_tile_ + 1) % 8; break;
-        case Key::Up: learn_tile_ = (learn_tile_ + 6) % 8; break;
-        case Key::Down: learn_tile_ = (learn_tile_ + 2) % 8; break;
+        case Key::Left: learn_tile_ = (learn_tile_ + 8) % 9; break;
+        case Key::Right: learn_tile_ = (learn_tile_ + 1) % 9; break;
+        case Key::Up: learn_tile_ = (learn_tile_ + 6) % 9; break;
+        case Key::Down: learn_tile_ = (learn_tile_ + 3) % 9; break;
         case Key::Enter: return open(learn_tile_);
         case Key::Esc:
         case Key::Backspace: return go(View::Explore);
         case Key::Char:
-            if (k.ch >= '1' && k.ch <= '8') return open(k.ch - '1');
+            if (k.ch >= '1' && k.ch <= '9') return open(k.ch - '1');
             if (k.ch == 's' || k.ch == 'S' || k.ch == ' ') {
                 find_.clear(), found_.clear(), find_row_ = 0;
                 turn(Page::Find);
@@ -284,6 +301,24 @@ std::string Ui::now_here(Now n) const {
             return band_at(set_.freq).duplex != 0 ? at + "this band works in pairs" : "";
         default: break;
     }
+    if (face() == Face::Tetra && snap_.tetra.here) {
+        const TetraDecoder::Live& l = snap_.tetra;
+        const TetraDecoder::Lane* call = nullptr;
+        int calls = 0;
+        for (const auto& a : l.lane)
+            if (a.use == TetraDecoder::Use::Voice) ++calls, call = call && call->encrypted != 1 ? call : &a;
+        switch (n) {
+            case Now::Network: return at + TetraDecoder::network(l.mcc, l.mnc);
+            case Now::Main: return l.main <= 0 ? "" : l.is_main ? at + "this is the main channel" : at + "the main channel is " + mhz(l.main);
+            case Now::Slots: return at + (calls == 0 ? "no calls in the four slots" : calls == 1 ? "a call in one of the four slots" : "calls in " + std::to_string(calls) + " of the four slots");
+            case Now::Colour: return at + "colour code " + std::to_string(l.colour);
+            case Now::Group: return call && call->to ? at + "a call to " + TetraDecoder::who(call->to, call->group) : "";
+            case Now::Id: return call && call->from ? at + "radio " + std::to_string(call->from) + " is talking" : "";
+            case Now::Idle: return at + (call ? "somebody is talking" : "nobody, only the network itself");
+            case Now::Speech: return !call ? "" : at + (call->encrypted == 1 || call->end_to_end ? "encrypted, so it stays silent" : call->encrypted < 0 ? "checking if the call is open" : "open speech, being decoded");
+            default: return "";
+        }
+    }
     if (!dmr) return "";
     switch (n) {
         case Now::Slots: {
@@ -317,22 +352,22 @@ void Ui::draw_home(Canvas& c) {
     int all = 0, done = 0;
     for (int i = 0; i < kChapters; ++i) all += static_cast<int>(chapters()[static_cast<size_t>(i)].lessons.size()), done += progress_.done_in(i);
     title(c, "Learn", std::to_string(done) + " of " + std::to_string(all) + " lessons done");
-    for (int i = 0; i < 8; ++i) {
-        const int x = 6 + i % 2 * 156, y = 24 + i / 2 * 32;
+    for (int i = 0; i <= kChapters; ++i) {
+        const int x = 6 + i % 3 * 104, y = 23 + i / 3 * 44;
         const bool on = i == learn_tile_;
-        if (on) c.round_rect(x - 1, y - 1, 154, 31, 7, kAmber);
-        c.round_rect(x, y, 152, 29, 6, on ? 0x1D2748 : kPanel);
-        tile_icon(c, i, static_cast<float>(x + 21), static_cast<float>(y + 14));
-        c.text(font_body, x + 42, y + 1, i < kChapters ? chapters()[static_cast<size_t>(i)].name : "Keys", kText);
+        if (on) c.round_rect(x - 1, y - 1, 102, 43, 7, kAmber);
+        c.round_rect(x, y, 100, 41, 6, on ? 0x1D2748 : kPanel);
+        tile_icon(c, i, static_cast<float>(x + 19), static_cast<float>(y + 13));
+        c.text(font_small, x + 7, y + 25, i < kChapters ? chapters()[static_cast<size_t>(i)].name : "Keys", kText);
         if (i < kChapters) {
             const int n = static_cast<int>(chapters()[static_cast<size_t>(i)].lessons.size()), d = progress_.done_in(i);
-            std::string s = i == kMorse ? std::to_string(course_.known()) + " of " + std::to_string(morse::kLetters) + " letters" : d == n ? "all " + std::to_string(n) + " done" : d ? std::to_string(d) + " of " + std::to_string(n) + " done" : std::to_string(n) + " lessons";
-            c.text(font_tiny, x + 42, y + 15, s, d == n ? kMint : kDim);
+            const std::string s = i == kMorse ? std::to_string(course_.known()) + " of " + std::to_string(morse::kLetters) : d == n ? "all done" : std::to_string(d) + " of " + std::to_string(n);
+            c.text_right(font_tiny, x + 94, y + 4, s, d == n ? kMint : kDim);
             const float share = i == kMorse ? static_cast<float>(course_.known()) / static_cast<float>(morse::kLetters) : static_cast<float>(d) / static_cast<float>(n);
-            c.round_rect(x + 116, y + 19, 28, 3, 1, kLine);
-            if (share > 0) c.round_rect(x + 116, y + 19, std::max(3, static_cast<int>(28 * share)), 3, 1, kMint);
+            c.round_rect(x + 54, y + 18, 40, 3, 1, kLine);
+            if (share > 0) c.round_rect(x + 54, y + 18, std::max(3, static_cast<int>(40 * share)), 3, 1, kMint);
         } else {
-            c.text(font_tiny, x + 42, y + 15, "What each one does", kDim);
+            c.text_right(font_tiny, x + 94, y + 4, "what each", kDim), c.text_right(font_tiny, x + 94, y + 14, "one does", kDim);
         }
     }
     hints(c, I_UP I_DOWN I_LEFT I_RIGHT " Pick|" I_ENTER " Open|S Look up a word|Esc Listen");
