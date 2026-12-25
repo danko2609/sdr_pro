@@ -113,7 +113,7 @@ std::string PagerDecoder::read(const std::vector<uint32_t>& words, int function)
             if (lost) text += '_';
             else if (c >= 32 && c < 127) text += static_cast<char>(c), ++letters;
             else if (c == 10 || c == 13) text += ' ', ++letters;
-            else if (c == 0 || c == 3 || c == 4 || c == 23) text += '\0';
+            else if (c == 0 || c == 3 || c == 4 || c == 23 || c == 127) text += '\0';
             else text += '.', ++odd;
             c = 0, n = 0;
         }

@@ -14,11 +14,9 @@ Stats make_stats(const std::vector<Activity>& activity, const std::vector<Messag
             const float share = a.looks[h] >= 2 ? static_cast<float>(a.busy[h]) / a.looks[h] : 0;
             if (share > best) best = share, c.best_hour = h;
         }
-        // One look or two say nothing.
-        if (c.looks < 3 || !c.busy) continue;
-        s.channels.push_back(c);
-        if (c.always()) continue;
-        for (int h = 0; h < 24; ++h) s.looks[h] += a.looks[h], busy[h] += a.busy[h];
+        if (!c.always())
+            for (int h = 0; h < 24; ++h) s.looks[h] += a.looks[h], busy[h] += a.busy[h];
+        if (c.looks >= 3 && c.busy) s.channels.push_back(c);  // one look or two say nothing
     }
     for (int h = 0; h < 24; ++h) s.hours[h] = s.looks[h] ? static_cast<float>(busy[h]) / static_cast<float>(s.looks[h]) : 0;
     std::stable_sort(s.channels.begin(), s.channels.end(), [](const Stats::Channel& a, const Stats::Channel& b) {

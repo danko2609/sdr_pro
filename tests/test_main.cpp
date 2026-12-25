@@ -54,6 +54,8 @@ static int failures = 0;
         std::printf("\n");                             \
     } while (0)
 
+#include "test_data.h"
+
 static void wait_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
 static bool capture(Engine& e, Capture& c) {
@@ -178,7 +180,7 @@ static void test_scan() {
     h = sweep(380e6, 400e6, 1);
     CHECK(h.size() == 2, "TETRA sweep finds both carriers (%zu)", h.size());
     h = sweep(446e6, 446.2e6, 2);
-    CHECK(h.size() == 2, "PMR sweep finds both radios (%zu)", h.size());
+    CHECK(h.size() == 3, "PMR sweep finds all three radios (%zu)", h.size());
     h = sweep(791e6, 821e6, 1);
     CHECK(h.size() == 1 && h[0].wide, "LTE shows up as one wide signal (%zu)", h.size());
 }
@@ -445,12 +447,9 @@ static void test_ais() {
     bits_of(bits, 900, 12);  // course 90
     bits_of(bits, 90, 9);
     bits_of(bits, 0, 31);
-    std::vector<uint8_t> bytes((bits.size() + 7) / 8, 0);
-    for (size_t i = 0; i < bits.size(); ++i)
-        if (bits[i]) bytes[i / 8] = static_cast<uint8_t>(bytes[i / 8] | 1 << (7 - i % 8));
     ShipDecoder d;
     std::vector<Report> out;
-    auto wave = fsk(hdlc(bytes), 9600, 2400);
+    auto wave = fsk(data_sim::ais_burst(bits), 9600, 2400);
     wave.resize(wave.size() + 8000);
     d.push_hz(0, wave, out);
     CHECK(out.size() >= 1 && out[0].from == "Ship 227006760" && out[0].text.find("43.500 N") != std::string::npos,
@@ -2211,7 +2210,7 @@ int main(int argc, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
     // Names after the program run only those checks, which is quicker while working on one thing.
-    static const std::pair<const char*, void (*)()> quick[] = {{"tetra", test_tetra}, {"tetra_places", test_tetra_places}, {"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"streets", test_streets}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}};
+    static const std::pair<const char*, void (*)()> quick[] = {{"tetra", test_tetra}, {"tetra_places", test_tetra_places}, {"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"streets", test_streets}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}, {"narrow", test_narrow}, {"ais", test_ais}, {"pager", test_pager}, {"scan", test_scan}, {"data", test_short_data}, {"sondes", test_sondes}, {"history", test_history}, {"stats", test_stats}, {"faces", test_faces}};
     if (argc > 1) {
         for (int i = 1; i < argc; ++i)
             for (const auto& q : quick)
@@ -2241,6 +2240,11 @@ int main(int argc, char** argv) {
     test_sstv();
     test_meter();
     test_sensor();
+    test_narrow();
+    test_short_data();
+    test_sondes();
+    test_history();
+    test_stats();
     test_sound();
     test_pairs();
     test_leveller();

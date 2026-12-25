@@ -664,6 +664,7 @@ void FdmaDecoder::nxdn_message(const uint8_t* d, size_t n) {
         told();
     } else if (type == 0x08) {  // the button was let go
         finish();
+        next_ = -1;  // whatever follows has to show its own beginning
     } else if (type == 0x09 || type == 0x38) {  // a data message, or a short one, begins
         call_.from = from, call_.to = to;
         call_.group = !single;
