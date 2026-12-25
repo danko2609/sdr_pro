@@ -287,6 +287,9 @@ void Engine::keep_clips(const Tuning& t, double hear, bool together, bool speech
                 const DmrDecoder::Lane& a = l.lane[l.heard];
                 c.who = DmrDecoder::who(a.from, false);
                 c.to = (a.group ? "group " : "radio ") + std::to_string(a.to);
+            } else if (const FdmaDecoder::Live f = decoders_.fdma(); f.here && f.from) {
+                c.who = (f.nxdn ? "NXDN " : "dPMR ") + FdmaDecoder::address(f.nxdn, f.from);
+                c.to = (f.group ? "group " : "radio ") + FdmaDecoder::address(f.nxdn, f.to);
             }
         }
         log->feed(0, c, plain_);
@@ -927,6 +930,8 @@ void Engine::publish_spectrum() {
     const bool known = decoders_.digital_before() && dmr_other_ < 1.0;
     snap_.tetra_known = known && decoders_.tetra_before() && !decoders_.dmr_active();
     snap_.dmr_known = known && decoders_.dmr_before() && !decoders_.tetra_active() && !snap_.tetra_known;
+    snap_.fdma = decoders_.fdma();
+    snap_.fdma_known = known && decoders_.fdma_before() && !decoders_.dmr_active() && !decoders_.tetra_active() && !snap_.tetra_known;
     snap_.raw = raw_now_;
     snap_.loud_left = loud_left_;
     snap_.loud_right = loud_right_;

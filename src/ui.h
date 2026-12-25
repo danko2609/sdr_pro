@@ -86,6 +86,9 @@ private:
     void face_dmr(Canvas& c);
     void face_tetra(Canvas& c);
     void face_symbols(Canvas& c);
+    void face_fdma(Canvas& c);
+    void face_ships(Canvas& c);
+    void face_pagers(Canvas& c);
     const Message* digital_data(const char* kind, long within) const;
     void face_raw(Canvas& c);
     void face_balloon(Canvas& c);
@@ -118,11 +121,16 @@ private:
     bool esc_home_{false};  // the Esc being held went down on the listening screen
     bool raw_{false};
     double listen_freq_{0};
-    long dmr_at_{0}, tetra_at_{0}, voice_at_{0};  // when each was last heard here
+    long dmr_at_{0}, tetra_at_{0}, fdma_at_{0}, voice_at_{0};  // when each was last heard here
+    long pager_at_{0};
+    std::string name_of(uint32_t who) const;  // a radio on the digital channel here
     std::deque<float> levels_;      // loudness, newest first
     float level_top_{0.02f}, vu_left_{0}, vu_right_{0};
     std::map<long, Overs> overs_;   // by kHz
     std::vector<std::pair<long, BalloonFix>> flight_;  // seconds, and where the balloon was
+    void fly(const std::string& name, long when, const Place& at, const BalloonFix& fix);
+    Landing landing_;
+    std::string lander_;  // the balloon it is about
 
     // Learn, in learn.cpp and morse_ui.cpp
     enum class Page { Home, Chapter, Lesson, Question, Find, Hear, Words, Send, Chart };

@@ -405,8 +405,8 @@ std::vector<DmrDecoder::Fact> Decoders::detail() const {
     std::vector<DmrDecoder::Fact> out;
     if (tetra_active())
         for (TetraDecoder::Fact& f : tetra_.lesson()) out.push_back({std::move(f.title), std::move(f.text)});
-    else if (fdma_active())
-        for (FdmaDecoder::Fact& f : (narrow_.active() ? narrow_ : wide_).lesson()) out.push_back({std::move(f.title), std::move(f.text)});
+    else if (fdma().here)
+        for (FdmaDecoder::Fact& f : (narrow_.live().here ? narrow_ : wide_).lesson()) out.push_back({std::move(f.title), std::move(f.text)});
     else if (dmr_on_)
         out = dmr_.lesson(dmr_known_);
     return out;

@@ -21,6 +21,7 @@ double km_between(const Place& a, const Place& b);
 double bearing(const Place& from, const Place& to);  // degrees from north, 0 to 360
 Place go_from(const Place& from, double degrees, double km);
 std::string compass_word(double degrees);  // "north", "south-west"
+std::string compass_short(double degrees);  // "N", "SW"
 std::string place_text(const Place& p);    // "44.120 N 18.030 E"
 std::string plain(const std::string& utf8);  // accents taken off, lower case
 

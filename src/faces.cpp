@@ -10,39 +10,12 @@
 
 namespace {
 
-// One colour per talker, in the order they are first heard.
-constexpr Rgb kTalkers[] = {kAmber, kSky, kMint, kViolet, 0xFF9A7A};
-
-Rgb talker(int i) { return kTalkers[i % 5]; }
-
-// The largest of the big fonts a name fits in.
-const Font& big(const std::string& s, int w, bool huge) {
-    if (huge && Canvas::width(font_huge, s) <= w) return font_huge;
-    if (Canvas::width(font_hero, s) <= w) return font_hero;
-    if (Canvas::width(font_head, s) <= w) return font_head;
-    return font_title;
-}
-
 void plane(Canvas& c, float x, float y, float size, float turn, Rgb col) {
     static const float shape[][2] = {{0, -9}, {1.6f, -3}, {9, 2}, {9, 4}, {1.6f, 2}, {1.2f, 6}, {3.4f, 8}, {3.4f, 9}, {0, 8}, {-3.4f, 9}, {-3.4f, 8}, {-1.2f, 6}, {-1.6f, 2}, {-9, 4}, {-9, 2}, {-1.6f, -3}};
     std::vector<Canvas::Point> p;
     const float co = std::cos(turn), si = std::sin(turn);
     for (const auto& q : shape) p.push_back({x + size * (q[0] * co - q[1] * si), y + size * (q[0] * si + q[1] * co)});
     c.fill(p, col);
-}
-
-void padlock(Canvas& c, int x, int y, Rgb col) {
-    c.ring(static_cast<float>(x) + 13, static_cast<float>(y) + 10, 8, 3.4f, col);
-    c.rect(x + 3, y + 11, 21, 5, kInk);
-    c.line(static_cast<float>(x) + 5, static_cast<float>(y) + 9, static_cast<float>(x) + 5, static_cast<float>(y) + 15, 3.4f, col);
-    c.line(static_cast<float>(x) + 21, static_cast<float>(y) + 9, static_cast<float>(x) + 21, static_cast<float>(y) + 15, 3.4f, col);
-    c.round_rect(x, y + 14, 26, 20, 4, col);
-    c.disc(static_cast<float>(x) + 13, static_cast<float>(y) + 24, 3, kInk);
-}
-
-void fact(Canvas& c, int x, int y, const std::string& name, const std::string& value, Rgb ink = kText) {
-    c.text(font_tiny, x, y, name, kDim);
-    c.text(font_body, x, y + 10, value, ink);
 }
 
 int bars_of(float snr) { return snr > 32 ? 5 : snr > 24 ? 4 : snr > 16 ? 3 : snr > 10 ? 2 : snr > 4 ? 1 : 0; }
@@ -67,8 +40,10 @@ bool Ui::on_air() const { return snap_.connected && snap_.tuned == set_.freq && 
 
 Face Ui::face() const {
     const bool talking = voice_at_ && millis() - voice_at_ < 8000;
-    return face_for(set_.freq, set_.mode, dmr_at_ != 0, talking, tetra_at_ != 0);
+    return face_for(set_.freq, set_.mode, dmr_at_ != 0, talking, tetra_at_ != 0, fdma_at_ != 0, pager_at_ != 0);
 }
+
+std::string Ui::name_of(uint32_t who) const { return fdma_at_ ? FdmaDecoder::address(snap_.fdma.nxdn, who) : talker_name(who, !tetra_at_); }
 
 const Overs& Ui::overs() const {
     static const Overs none;
@@ -81,7 +56,7 @@ void Ui::listen_tick(long now) {
     if (listen_freq_ != set_.freq) {
         listen_freq_ = set_.freq;
         pair_at_ = 0, pair_asked_ = 0;
-        dmr_at_ = tetra_at_ = voice_at_ = 0;
+        dmr_at_ = tetra_at_ = fdma_at_ = voice_at_ = pager_at_ = 0;
         levels_.clear();
         level_top_ = 0.004f;
         flight_.clear();
@@ -92,10 +67,14 @@ void Ui::listen_tick(long now) {
         BalloonFix fix;
         for (size_t i = 0; i < all.size() && all[i].m.time > since; ++i) {
             const Message& m = all[i].m;
+            if (m.kind == "Pager" && MessageLog::same(m.freq, set_.freq)) pager_at_ = now;
             if (m.kind != "Balloon" || !MessageLog::same(m.freq, set_.freq) || (!from.empty() && m.from != from) || !read_balloon(m.text, fix)) continue;
             from = m.from;
             flight_.insert(flight_.begin(), {m.time, fix});
         }
+        lander_.clear();
+        for (const auto& [when, b] : flight_)
+            if (Place p; find_place(b.place, p)) fly(from, when, p, b);
         if (raw_) raw_ = false, apply();
     }
     if (dual()) return pair_tick(now);
@@ -106,10 +85,15 @@ void Ui::listen_tick(long now) {
     if (snap_.tetra.here || snap_.tetra_known) {
         // Until the decoder had it, the signal passed for somebody talking.
         if (const auto o = overs_.find(std::lround(set_.freq / 1000)); !tetra_at_ && o != overs_.end()) o->second.forget(now - 6000);
-        tetra_at_ = now, dmr_at_ = 0;
+        tetra_at_ = now, dmr_at_ = fdma_at_ = 0;
     }
     else if (tetra_at_ && now - tetra_at_ > 5000 && (snap_.live.here || !air || snap_.tag == Tag::Voice)) tetra_at_ = 0;  // gone, or something else is here now
-    if (air && snap_.tag == Tag::Voice && !snap_.live.here && !snap_.tetra.here) voice_at_ = now;
+    if (snap_.fdma.here || snap_.fdma_known) {
+        if (const auto o = overs_.find(std::lround(set_.freq / 1000)); !fdma_at_ && o != overs_.end()) o->second.forget(now - 6000);
+        fdma_at_ = now, dmr_at_ = tetra_at_ = 0;
+    }
+    else if (fdma_at_ && now - fdma_at_ > 5000 && (snap_.live.here || !air || snap_.tag == Tag::Voice)) fdma_at_ = 0;
+    if (air && snap_.tag == Tag::Voice && !snap_.live.here && !snap_.tetra.here && !snap_.fdma.here) voice_at_ = now;
 
     vu_left_ += (snap_.loud_left - vu_left_) * (snap_.loud_left > vu_left_ ? 0.6f : 0.15f);
     vu_right_ += (snap_.loud_right - vu_right_) * (snap_.loud_right > vu_right_ ? 0.6f : 0.15f);
@@ -125,6 +109,9 @@ void Ui::listen_tick(long now) {
             const TetraDecoder::Lane& l = snap_.tetra.lane[i];
             o.feed(now, i, l.use == TetraDecoder::Use::Voice, l.from, snap_.snr, l.encrypted == 1 || l.end_to_end);
         }
+    } else if (fdma_at_) {
+        const FdmaDecoder::Live& l = snap_.fdma;
+        o.feed(now, 0, l.here && l.talking, l.from, snap_.snr, l.encrypted);
     } else if (dmr_at_) {
         for (int i = 0; i < 2; ++i) {
             const DmrDecoder::Lane& l = snap_.live.lane[i];
@@ -202,10 +189,11 @@ int Ui::log_mark(Canvas& c, int right) {
 
 // Mode, frequency, one line about it, whatever needs attention, and the signal strength.
 void Ui::head(Canvas& c) {
-    static const ModeLook looks[] = {{"FM", kAmber}, {"VOICE", kMint}, {"AIR", kSky}, {"AIR DATA", kSky}, {"DMR", kViolet}, {"BALLOON", kMint}, {"SENSORS", kAmber}, {"DATA", kMint}, {"TETRA", kCoral}};
+    static const ModeLook looks[] = {{"FM", kAmber}, {"VOICE", kMint}, {"AIR", kSky}, {"AIR DATA", kSky}, {"DMR", kViolet}, {"BALLOON", kMint}, {"SENSORS", kAmber}, {"DATA", kMint}, {"TETRA", kCoral}, {"dPMR", kTeal}, {"SHIPS", kSky}, {"PAGERS", kRose}};
     const Face f = face();
     ModeLook look = looks[static_cast<int>(f)];
-    if ((f == Face::Dmr || f == Face::Tetra) && raw_) look = {"RAW", kRose};
+    if (f == Face::Fdma && snap_.fdma.nxdn) look.name = "NXDN";
+    if ((f == Face::Dmr || f == Face::Tetra || f == Face::Fdma) && raw_) look = {"RAW", kRose};
     if (f == Face::Voice && set_.mode == Mode::CW) look.name = "MORSE";
     int x = pill(c, 6, 5, look.name, look.col, kInk) + 8;
     x = c.text(font_dial, x, 3, mhz(set_.freq), kAmber) + 8;
@@ -238,6 +226,7 @@ void Ui::head(Canvas& c) {
             break;
         }
         case Face::Tetra: sub = raw_ ? "TETRA" : !snap_.tetra.here ? "Looking for the station" : snap_.tetra.main <= 0 ? "Base station" : snap_.tetra.is_main ? "Main channel" : "Talking channel"; break;
+        case Face::Fdma: sub = raw_ ? snap_.fdma.nxdn ? "NXDN" : "dPMR" : snap_.fdma.control ? "Trunked network" : "Digital voice"; break;
         case Face::Air: sub = set_.waterfall ? station_label() : mode_name(set_.mode); break;
         default: sub = set_.waterfall && !snap_.decoded.empty() ? snap_.decoded : station_label();
     }
@@ -285,6 +274,9 @@ void Ui::draw_face(Canvas& c) {
         case Face::Sensors: face_sensors(c); break;
         case Face::Reports: face_reports(c, false); break;
         case Face::Tetra: raw_ ? face_symbols(c) : face_tetra(c); break;
+        case Face::Fdma: raw_ ? face_raw(c) : face_fdma(c); break;
+        case Face::Ships: face_ships(c); break;
+        case Face::Pagers: face_pagers(c); break;
     }
 }
 
@@ -409,7 +401,7 @@ void Ui::lane(Canvas& c, int y, int which, int tall) {
     const long now = millis();
     const Overs::Over* live = overs().live(which);
     const int line = y + (tall - 11) / 2;
-    c.text(font_tiny, 8, line, "Slot " + std::to_string(which + 1), live ? kText : kDim);
+    c.text(font_tiny, 8, line, fdma_at_ ? "Calls" : "Slot " + std::to_string(which + 1), live ? kText : kDim);
     c.round_rect(x, y, w, tall, 4, kPanel);
     for (const Overs::Over& o : overs().list()) {
         if (o.lane != which || now - o.to > kSpan) continue;
@@ -418,7 +410,7 @@ void Ui::lane(Canvas& c, int y, int which, int tall) {
         const Rgb col = o.coded ? o.live ? kRose : 0x5A3A55 : talker(overs().colour(o.who));
         if (o.live) c.round_rect(left, y, wide, tall, 4, col);
         else c.round_rect(left, y + 2, wide, tall - 4, 3, col, 200);
-        const std::string name = o.who ? talker_name(o.who, !tetra_at_) : "";
+        const std::string name = o.who ? name_of(o.who) : "";
         if (!name.empty() && Canvas::width(font_pill, name) + 8 <= wide) c.text(font_pill, left + 4, line, name, kInk);
     }
 }
@@ -622,11 +614,16 @@ void Ui::face_symbols(Canvas& c) {
 
 void Ui::face_raw(Canvas& c) {
     c.text(font_head, 8, 21, "Raw signal", kText);
-    c.text_right(font_small, 312, 28, "4800 symbols a second", kDim);
+    const bool slow = fdma_at_ && !snap_.fdma.wide;
+    c.text_right(font_small, 312, 28, slow ? "2400 symbols a second" : "4800 symbols a second", kDim);
     constexpr int top = 61, gap = 17;
     for (int l = 0; l < 4; ++l)
         for (int x = 8; x < 312; x += 6) c.rect(x, top + l * gap, 2, 1, kLine);
-    const std::vector<float>& w = snap_.wave;
+    std::vector<float> w = snap_.wave;
+    if (slow) {  // at half the speed, so every symbol fills as much of the screen
+        for (size_t i = 0; 2 * i + 1 < w.size(); ++i) w[i] = (w[2 * i] + w[2 * i + 1]) / 2;
+        w.resize(w.size() / 2);
+    }
     int phase = 0;
     float middle = 0, step = 1;
     const bool clean = symbol_clock(w, phase, middle, step);
@@ -646,10 +643,22 @@ void Ui::face_raw(Canvas& c) {
         for (size_t i = 0; clean && i < 260; i += 10) c.disc(8 + static_cast<float>(i) * per, y_of(from + i), 2.2f, kText);
     }
     const Overs::Over* now = overs().live(std::max(0, snap_.live.heard));
-    std::string say = snap_.live.here ? "The buzz itself: four tones, two bits each." : "Nothing on the air. The buzz comes with the next call.";
-    if (now) say += now->coded ? " The call is encrypted." : " The call is from " + talker_name(now->who) + ".";
+    std::string say = snap_.live.here || snap_.fdma.here ? "The buzz itself: four tones, two bits each." : "Nothing on the air. The buzz comes with the next call.";
+    if (now) say += now->coded ? " The call is encrypted." : " The call is from " + name_of(now->who) + ".";
     c.paragraph(font_small, 8, 126, 304, 13, 2, say, kDim);
     hints(c, "Tab~Z Back to speech|V~B Volume|Y View", true);
+}
+
+// One more place where the balloon was, and with it where it should come down.
+void Ui::fly(const std::string& name, long when, const Place& at, const BalloonFix& fix) {
+    if (name != lander_) lander_ = name, landing_ = {}, stations_.forget(set_.freq, "Landing");
+    landing_.add(when, at.lat, at.lon, fix.height, fix.climb);
+    const Landing::Guess g = landing_.guess();
+    if (!g.ok) return;
+    Station& s = stations_.put("Landing " + name);
+    s.name = "Landing " + name, s.title = "Landing", s.kind = "Landing", s.freq = set_.freq;
+    s.at = {g.lat, g.lon}, s.placed = true, s.heard = when;
+    s.text = fmt("in about %.0f min", std::max(1.0, g.minutes));
 }
 
 void Ui::face_balloon(Canvas& c) {
@@ -668,7 +677,13 @@ void Ui::face_balloon(Canvas& c) {
     c.text(font_body, 8, 53, (b.climb >= 0 ? "and rising " : "and falling ") + fmt("%.1f m/s", std::fabs(b.climb)), b.climb >= 0 ? kMint : kAmber);
     fact(c, 8, 74, "Drifts", b.drift.empty() ? "not known" : b.drift);
     fact(c, 8, 101, "Position", b.place);
-    c.text(font_tiny, 8, 130, old < 5 ? "A report each second" : "Last report " + ago(old), old < 5 ? kDim : kAmber);
+    if (const size_t end = b.air.find(','); !b.air.empty()) fact(c, 100, 74, "Air there", b.air.substr(0, end));
+    if (const Landing::Guess g = landing_.guess(); g.ok) {
+        const Place at{g.lat, g.lon}, me{set_.home_lat, set_.home_lon};
+        const std::string where = has_home() ? fmt("%.0f km ", km_between(me, at)) + compass_word(bearing(me, at)) + " of you" : "near " + place_text(at);
+        c.text(font_small, 8, 141, Canvas::fit(font_small, "May land in " + fmt("%.0f min, ", std::max(1.0, g.minutes)) + where, 304), kAmber);
+    }
+    c.text(font_tiny, 8, 128, old < 5 ? "A report each second" : "Last report " + ago(old), old < 5 ? kDim : kAmber);
 
     constexpr int x = 192, w = 120, y = 44, h = 80;
     double most = 1000;
@@ -729,7 +744,10 @@ void Ui::face_sensors(Canvas& c) {
         c.round_rect(x, 25, 150, 78, 7, kPanel);
         const std::string damp = s.now.humidity >= 0 ? std::to_string(s.now.humidity) + "% damp" : ago(now - s.m->time);
         c.text_right(font_small, x + 142, 28, damp, kDim);
-        c.text(font_small, x + 8, 28, Canvas::fit(font_small, s.m->from, 128 - Canvas::width(font_small, damp)), kDim);
+        // "Weather" goes without saying beside a temperature.
+        std::string from = s.m->from.rfind("Weather ", 0) == 0 ? s.m->from.substr(8) : s.m->from;
+        from[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(from[0])));
+        c.text(font_small, x + 8, 28, Canvas::fit(font_small, from, 128 - Canvas::width(font_small, damp)), kDim);
         c.text(font_hero, x + 8, 39, fmt("%.1f \x7F" "C", s.now.celsius), kText);
         double lo = s.past[0], hi = lo;
         for (double v : s.past) lo = std::min(lo, v), hi = std::max(hi, v);
@@ -745,10 +763,26 @@ void Ui::face_sensors(Canvas& c) {
         c.disc(px, py, 2.6f, kText);
         y = 107;
     }
-    for (; i < all.size() && y <= 136; ++i, y += 14) {
-        const std::string when = ago(now - all[i].m->time);
-        const int x = c.text(font_body, 8, y, Canvas::fit(font_body, all[i].m->from, 130), kText);
-        c.text(font_small, std::max(x + 10, 130), y + 1, Canvas::fit(font_small, all[i].m->text, 300 - std::max(x + 10, 130) - Canvas::width(font_tiny, when)), kDim);
+    // Below: the thermometers' wind, rain and light, then those without a temperature.
+    struct Row {
+        const Message* m;
+        std::string text;
+    };
+    std::vector<Row> rows;
+    for (size_t k = 0; k < all.size(); ++k) {
+        std::string text = all[k].m->text;
+        if (k < i) {
+            const size_t more = text.find(all[k].now.humidity >= 0 ? "% " : " \x7F" "C, "), damp = text.find("humidity "), cut = damp != std::string::npos ? text.find(", ", damp) : more != std::string::npos ? text.find(", ", more) : more;
+            if (cut == std::string::npos) continue;
+            text = text.substr(cut + 2);
+        }
+        rows.push_back({all[k].m, text});
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.m->time > b.m->time; });
+    for (size_t k = 0; k < rows.size() && y <= 137; ++k, y += 15) {
+        const std::string when = ago(now - rows[k].m->time);
+        const int x = c.text(font_body, 8, y, Canvas::fit(font_body, rows[k].m->from, 130), kText);
+        c.text(font_small, std::max(x + 10, 130), y + 1, Canvas::fit(font_small, rows[k].text, 300 - std::max(x + 10, 130) - Canvas::width(font_tiny, when)), kDim);
         c.text_right(font_tiny, 312, y + 2, when, kDim);
     }
     hints(c, "J All messages|" I_LEFT I_RIGHT " Tune|Y View", true);
@@ -849,11 +883,11 @@ void Ui::key_sheet(const KeyPress& k) {
 }
 
 void Ui::raw_toggle() {
-    if (!raw_ && (dual() || (face() != Face::Dmr && face() != Face::Tetra))) return toast("The raw buzz is for DMR and TETRA channels", 2000);
+    if (!raw_ && (dual() || (face() != Face::Dmr && face() != Face::Tetra && face() != Face::Fdma))) return toast("The raw buzz is for digital voice channels", 2000);
     raw_ = !raw_;
     if (view_ != View::Explore) go(View::Explore);
     apply();
-    toast(raw_ ? face() == Face::Tetra ? "This is how TETRA sounds without decoding" : "This is how DMR sounds without decoding" : "Back to speech", 1800);
+    toast(raw_ ? face() == Face::Tetra ? "This is how TETRA sounds without decoding" : face() == Face::Fdma ? "This is how it sounds without decoding" : "This is how DMR sounds without decoding" : "Back to speech", 1800);
 }
 
 void Ui::log_toggle() {
@@ -880,7 +914,7 @@ void Ui::hunt_here() {
 void Ui::draw_sheet(Canvas& c) {
     c.unclip();
     c.clear(kInk);
-    title(c, "Keys", mhz(set_.freq) + " MHz, " + (face() == Face::Dmr ? "DMR" : face() == Face::Tetra ? "TETRA" : mode_name(set_.mode)));
+    title(c, "Keys", mhz(set_.freq) + " MHz, " + (face() == Face::Dmr ? "DMR" : face() == Face::Tetra ? "TETRA" : face() == Face::Fdma ? snap_.fdma.nxdn ? "NXDN" : "dPMR" : mode_name(set_.mode)));
     log_mark(c, Canvas::W - 6);
     static const char* sections[] = {"Listen", "Map", "Discover", "Log", "Learn"};
     for (int i = 0; i < 5; ++i) {

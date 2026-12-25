@@ -18,6 +18,9 @@ Rgb ink_of(const Station& s) {
     if (s.kind == "Source") return kRose;
     if (s.kind.rfind("DMR", 0) == 0) return kViolet;
     if (s.kind.rfind("TETRA", 0) == 0) return kCoral;
+    if (s.kind == "Landing") return kAmber;
+    if (s.kind == "Pager") return kRose;
+    if (s.kind.rfind("NXDN", 0) == 0 || s.kind.rfind("dPMR", 0) == 0) return kTeal;
     return s.kind == "Aircraft" || s.kind == "Ship" ? kSky : kMint;
 }
 void plane(Canvas& c, float x, float y, double degrees, Rgb ink) {
@@ -37,12 +40,16 @@ void panel(Canvas& c, int x, int y, int w, int h) {
     c.round_rect(x - 1, y - 1, w + 2, h + 2, 8, 0x34406A);
     c.round_rect(x, y, w, h, 7, 0x0F1528);
 }
-// An aircraft's flight number is enough on the map; its registration is in the message.
-std::string shown(const Station& s) { return s.kind == "Aircraft" ? s.name.substr(0, s.name.find(' ')) : s.name; }
-std::string compass_short(double d) {
-    static const char* n[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
-    return n[static_cast<int>(std::floor(std::fmod(d + 382.5, 360) / 45)) % 8];
+// Seen from above, the bow towards where it is going.
+void hull(Canvas& c, float x, float y, double degrees, Rgb ink) {
+    static const float p[][2] = {{0, -8}, {3.4f, -2.5f}, {3.4f, 6}, {-3.4f, 6}, {-3.4f, -2.5f}};
+    const float a = static_cast<float>(degrees * M_PI / 180), s = std::sin(a), k = std::cos(a);
+    std::vector<Canvas::Point> v;
+    for (const auto& q : p) v.push_back({x + q[0] * k - q[1] * s, y + q[0] * s + q[1] * k});
+    c.fill(v, ink);
 }
+// An aircraft's flight number is enough on the map; its registration is in the message.
+std::string shown(const Station& s) { return !s.title.empty() ? s.title : s.kind == "Aircraft" ? s.name.substr(0, s.name.find(' ')) : s.name; }
 }  // namespace
 
 // ---------------------------------------------------------------- what is on it
@@ -292,11 +299,18 @@ void Ui::draw_marks(Canvas& c, const MapView& v, const std::vector<const Station
         }
         if (x < -20 || y < 0 || x > Canvas::W + 20 || y > Canvas::H) continue;
         if (s.name == map_pick_) c.disc(x, y, 12, kText, 40);
-        const bool fresh = s.live || (s.kind != "Source" && unix_now() - s.heard < 6);
+        const bool fresh = s.live || (s.kind != "Source" && s.kind != "Landing" && unix_now() - s.heard < 6);
         if (fresh) pulse(x, y, s.home ? 7.f : 4.f, ink);
         if (s.kind == "Aircraft") {
             const size_t n = s.track.size();
             plane(c, x, y, n > 1 ? bearing(s.track[n - 2].at, s.track[n - 1].at) : 45, ink);
+        } else if (s.kind == "Ship" && s.course >= 0) {
+            hull(c, x, y, s.course, ink);
+        } else if (s.kind == "Balloon") {
+            c.disc(x, y - 4, 5, ink);
+            c.line(x, y, x, y + 5, 1.2f, ink), c.disc(x, y + 6, 1.6f, ink);
+        } else if (s.kind == "Landing") {
+            c.ring(x, y, 9, 1.4f, ink), c.ring(x, y, 4, 1.4f, ink), c.disc(x, y, 1.4f, ink);
         } else if (s.home) {
             c.disc(x, y, 7, ink, 60);
             for (int k = 0; k < 8; ++k) {
@@ -387,18 +401,23 @@ void Ui::draw_map(Canvas& c) {
     panel(c, 224, 25, 91, 125);
     if (map_page_ == MapPage::Station && pick) {
         const Station& s = *pick;
-        c.text(font_body, 231, 27, Canvas::fit(font_body, s.name, 82), ink_of(s));
-        c.text(font_tiny, 231, 42, s.kind == "Source" ? "Found by direction" : s.kind == "DMR data" ? "DMR" : s.kind == "TETRA data" ? "TETRA" : s.kind, kDim);
+        const ShipFix ship = s.kind == "Ship" ? read_ship(s.text) : ShipFix{};
+        c.text(font_body, 231, 27, Canvas::fit(font_body, shown(s), 82), ink_of(s));
+        c.text(font_tiny, 231, 42, s.kind == "Source" ? "Found by direction" : s.kind == "Landing" ? "If it bursts at 30 km" : !ship.kind.empty() ? ship.kind : s.kind == "DMR data" ? "DMR" : s.kind == "TETRA data" ? "TETRA" : s.kind, kDim);
         int y = 57;
         auto fact = [&](const std::string& a, const std::string& b) {
             if (y > 128) return;
             c.text(font_tiny, 231, y, a, kDim), c.text(font_small, 231, y + 10, Canvas::fit(font_small, b, 82), kText);
             y += 24;
         };
-        fact("Last heard", when(s));
+        if (s.kind != "Ship") fact(s.kind == "Landing" ? "Worked out" : "Last heard", when(s));
         if (!s.placed) fact("Place", "Not known");
         else if (has_home()) fact("From you", far(km_between(me, s.at)) + " " + compass_short(bearing(me, s.at)));
         if (s.home) fact("Registered in", s.town);
+        if (!ship.state.empty()) fact("Now", ship.state);
+        else if (ship.kmh >= 0) fact("Speed", ship.kmh > 0 ? fmt("%.0f km/h ", ship.kmh) + (ship.course >= 0 ? compass_short(ship.course) : "") : "stopped");
+        if (!ship.bound.empty()) fact("Bound for", ship.bound);
+        if (s.kind == "Landing" && !s.text.empty()) fact("Lands", s.text);
         if (s.reports > 1) fact("Reports", std::to_string(s.reports));
         if (s.placed && !s.home) {
             if (const std::string on = street_text(s.at, 150); !on.empty()) fact("Street", on);
@@ -426,7 +445,7 @@ void Ui::draw_map(Canvas& c) {
     }
     // What the two marks mean, for as long as both are there.
     const bool homes = std::any_of(list.begin(), list.end(), [](const Station* s) { return s->placed && s->home; });
-    if (std::any_of(list.begin(), list.end(), [](const Station* s) { return s->placed && !s->home && s->kind != "Source"; })) c.disc(232, 134, 2.6f, kDim), c.text(font_tiny, 238, 128, "sent its place", kDim);
+    if (std::any_of(list.begin(), list.end(), [](const Station* s) { return s->placed && !s->home && s->kind != "Source" && s->kind != "Landing"; })) c.disc(232, 134, 2.6f, kDim), c.text(font_tiny, 238, 128, "sent its place", kDim);
     if (homes) c.ring(232, 144, 2.6f, 1.2f, kDim), c.text(font_tiny, 238, 138, "its home town", kDim);
     if (!homes && std::any_of(list.begin(), list.end(), [](const Station* s) { return !s->placed; })) c.text(font_tiny, 230, 138, "?", kDim), c.text(font_tiny, 238, 138, "no place sent", kDim);
     hints(c, std::string(I_UP I_DOWN " Pick|") + (pick ? I_ENTER " Open|" : "") + "W~E Zoom|" + (map_all_ ? "A Only here" : "A Everybody") + "|P Me|S Find");

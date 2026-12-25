@@ -113,9 +113,12 @@ void Ui::learn_here() {
             }
             break;
         }
-        case Face::Balloon: id = "balloons"; break;
-        case Face::Sensors: id = "sensors"; break;
-        case Face::Reports: id = set_.freq > 150e6 ? "pagers" : "aprs"; break;
+        case Face::Balloon: id = progress_.done("balloons") ? "landing" : "balloons"; break;
+        case Face::Sensors: id = progress_.done("sensors") ? "stations" : "sensors"; break;
+        case Face::Reports: id = "aprs"; break;
+        case Face::Ships: id = "ships"; break;
+        case Face::Pagers: id = "pagers"; break;
+        case Face::Fdma: id = snap_.fdma.nxdn ? snap_.fdma.control ? "nxdncontrol" : "nxdn" : "dpmr"; break;
     }
     open_lesson(lesson_by_id(id), true);
 }

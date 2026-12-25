@@ -7,8 +7,11 @@
 #include <fstream>
 #include <sstream>
 
+#include "geo.h"
+
 namespace {
-constexpr long kUpdate = 30;  // seconds in which a balloon's next report replaces its last
+constexpr long kUpdate = 30;       // seconds in which a balloon's next report replaces its last
+constexpr long kShipUpdate = 120;  // and a ship's
 
 std::string line_of(const Message& m) {
     auto clean = [](std::string s) {
@@ -45,10 +48,12 @@ MessageLog::MessageLog(std::string path) : path_(std::move(path)) {
 bool MessageLog::same(double a, double b) { return std::fabs(a - b) < 1500; }
 
 bool MessageLog::add(const Message& m, bool save) {
-    if (m.kind == "Balloon")
+    if (m.kind == "Balloon" || m.kind == "Ship")
         for (Entry& e : all_) {
-            if (m.time - e.m.time >= kUpdate) break;
+            if (m.time - e.m.time >= (m.kind == "Ship" ? kShipUpdate : kUpdate)) break;
             if (e.m.kind != m.kind || e.m.from != m.from || !same(e.m.freq, m.freq) || (save && !e.saved)) continue;
+            // A ship tells its name apart from its place; the next place comes with the name.
+            if (Place p; m.kind == "Ship" && find_place(e.m.text, p) && !find_place(m.text, p)) return false;
             e.m.text = m.text;  // the time stays, so a new line starts after half a minute
             return false;
         }

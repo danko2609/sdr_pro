@@ -89,6 +89,8 @@ struct Snapshot {
     bool dmr_known{false};                 // a DMR channel, quiet at the moment
     TetraDecoder::Live tetra;              // the TETRA station here, its slots and calls
     bool tetra_known{false};               // a TETRA channel, not received at the moment
+    FdmaDecoder::Live fdma;                // NXDN or dPMR here
+    bool fdma_known{false};                // was here before, quiet at the moment
     bool raw{false};                       // the buzz is what is being heard
     float loud{0};                         // how loud what is heard is, before the volume, 0..1
     float loud_left{0}, loud_right{0};

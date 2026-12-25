@@ -6,9 +6,10 @@
 #include <cstdio>
 #include <cstdlib>
 
-Face face_for(double f, Mode m, bool dmr, bool talking, bool tetra) {
+Face face_for(double f, Mode m, bool dmr, bool talking, bool tetra, bool fdma, bool pager) {
     if (m == Mode::WFM) return Face::Fm;
     if (tetra) return Face::Tetra;
+    if (fdma) return Face::Fdma;
     if (dmr) return Face::Dmr;
     auto near = [&](double x) { return std::fabs(f - x) < 3e3; };
     if (m == Mode::AM && f >= 117.975e6 && f <= 137e6) {
@@ -17,9 +18,11 @@ Face face_for(double f, Mode m, bool dmr, bool talking, bool tetra) {
         return Face::Air;
     }
     if (talking) return Face::Voice;
-    if (f >= 433.05e6 && f <= 434.79e6) return Face::Sensors;
+    if (pager) return Face::Pagers;
+    if ((f >= 433.05e6 && f <= 434.79e6) || (f >= 867.9e6 && f <= 868.7e6)) return Face::Sensors;
     if (m == Mode::NFM && f >= 400.1e6 && f <= 406.1e6) return Face::Balloon;
-    if (m == Mode::NFM && (near(144.8e6) || (f >= 161.9e6 && f <= 162.1e6))) return Face::Reports;
+    if (m == Mode::NFM && f >= 161.9e6 && f <= 162.1e6) return Face::Ships;
+    if (m == Mode::NFM && near(144.8e6)) return Face::Reports;
     if (f >= 868.85e6 && f <= 869.05e6) return Face::Reports;
     return Face::Voice;
 }
@@ -90,12 +93,35 @@ bool read_balloon(const std::string& t, BalloonFix& out) {
         const std::string part = t.substr(at, end - at);
         if (part.rfind("drifting ", 0) == 0) out.drift = part.substr(9);
         else if (part.size() > 8 && (part.find(" N ") != std::string::npos || part.find(" S ") != std::string::npos)) out.place = part;
+        else if (part.find(" \x7F" "C") != std::string::npos) out.air = part;
+        else if (part.rfind("humidity ", 0) == 0) out.air += (out.air.empty() ? "" : ", ") + part;
         at = end + 2;
     }
     return true;
 }
 
+ShipFix read_ship(const std::string& t) {
+    ShipFix out;
+    for (size_t at = 0; at < t.size();) {
+        const size_t end = std::min(t.find(", ", at), t.size());
+        const std::string part = t.substr(at, end - at);
+        at = end + 2;
+        const auto after = [&](const char* s) { return part.rfind(s, 0) == 0 ? part.substr(std::string(s).size()) : std::string(); };
+        if (const std::string v = after("named "); !v.empty()) out.name = v;
+        else if (const std::string w = after("bound for "); !w.empty()) out.bound = w;
+        else if (const std::string c = after("course "); !c.empty()) out.course = std::atof(c.c_str());
+        else if (part.size() > 5 && part.substr(part.size() - 5) == " km/h") out.kmh = std::atof(part.c_str());
+        else if (part == "stopped") out.kmh = 0;
+        else if (part == "at anchor" || part == "moored" || part == "aground" || part == "fishing" || part == "under sail" || part == "distress signal" || part == "not under command") out.state = part;
+        else
+            for (int k = 30; k < 90 && out.kind.empty(); ++k)
+                if (const char* n = ShipDecoder::kind(k); n && part == n) out.kind = part;
+    }
+    return out;
+}
+
 bool read_climate(const std::string& t, Climate& out) {
+    if (t.find("in the tyre") != std::string::npos) return false;
     const size_t c = t.find(" \x7F" "C");
     if (c == std::string::npos) return false;
     size_t a = c;

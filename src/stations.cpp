@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "listen.h"
 #include "msglog.h"
 
 namespace {
@@ -29,7 +30,12 @@ void Stations::message(const Message& m) {
         // A talker who sends a position keeps being shown as a talker.
         if (s.kind.empty() || m.kind != "DMR data") s.kind = m.kind;
         s.heard = std::max(s.heard, m.time), s.freq = m.freq;
-        s.text = m.text;
+        if (has || !s.placed || m.kind != "Ship") s.text = m.text;  // a ship's name comes again with its place
+        if (m.kind == "Ship") {
+            const ShipFix f = read_ship(m.text);
+            if (!f.name.empty()) s.title = f.name;
+            if (has) s.course = f.course;
+        }
         if (has) s.at = p, s.placed = true, s.home = false, s.town.clear();
     }
     if (!has) return;

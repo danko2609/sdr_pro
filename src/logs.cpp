@@ -42,18 +42,20 @@ void Ui::take_messages() {
     for (const Message& m : eng_.take_messages()) {
         dirty_ = true;
         const bool here = MessageLog::same(m.freq, set_.freq);
+        if (here && m.kind == "Pager") pager_at_ = millis();
         BalloonFix fix;
         if (here && m.kind == "Balloon" && read_balloon(m.text, fix)) {
             if (flight_.empty() || m.time - flight_.back().first >= 5) flight_.push_back({m.time, fix});
             else flight_.back().second = fix;
+            if (Place p; find_place(m.text, p)) fly(m.from, m.time, p, fix);
             if (flight_.size() > 600)  // a long flight: every other point will do
                 for (size_t i = flight_.size() - 2; i > 1; i -= std::min<size_t>(i, 2)) flight_.erase(flight_.begin() + static_cast<long>(i));
         }
         const bool fresh = messages_.add(m, set_.logs(m.freq));
         stations_.message(m);
-        if (!fresh || m.kind == "DMR" || m.kind == "TETRA") continue;  // who calls whom is on the listening screen already
+        if (!fresh || m.kind == "DMR" || m.kind == "TETRA" || m.kind == "NXDN" || m.kind == "dPMR") continue;  // who calls whom is on the listening screen already
         const Face f = face();
-        const bool shown = (view_ == View::Explore && here && !set_.waterfall && !dual() && (f == Face::AirData || f == Face::Balloon || f == Face::Sensors || f == Face::Reports || f == Face::Dmr || f == Face::Tetra)) || view_ == View::Log;
+        const bool shown = (view_ == View::Explore && here && !set_.waterfall && !dual() && (f == Face::AirData || f == Face::Balloon || f == Face::Sensors || f == Face::Reports || f == Face::Dmr || f == Face::Tetra || f == Face::Fdma || f == Face::Ships || f == Face::Pagers)) || view_ == View::Log;
         if (shown || view_ == View::Map) continue;
         ++unread_;  // the J mark at the top counts them; nothing pops up over what is on the screen
     }
@@ -107,6 +109,11 @@ const std::vector<Ui::Group>& Ui::groups() {
         ++g.messages;
         if (e.m.kind.rfind("DMR", 0) == 0) g.kind = "DMR", g.ink = kViolet;
         else if (e.m.kind.rfind("TETRA", 0) == 0) g.kind = "TETRA", g.ink = kCoral;
+        else if (e.m.kind.rfind("NXDN", 0) == 0 || e.m.kind.rfind("dPMR", 0) == 0) g.kind = e.m.kind.substr(0, 4), g.ink = kTeal;
+        else if (e.m.kind == "Ship") g.kind = "SHIPS", g.ink = kSky;
+        else if (e.m.kind == "Pager") g.kind = "PAGERS", g.ink = kRose;
+        else if (e.m.kind == "Balloon") g.kind = "BALLOON", g.ink = kMint;
+        else if (e.m.kind == "Sensor") g.kind = "SENSORS", g.ink = kAmber;
         else if (e.m.kind == "Aircraft") g.kind = "AIR", g.ink = kSky;
     }
     for (const Clip& x : clips_) {
@@ -114,6 +121,7 @@ const std::vector<Ui::Group>& Ui::groups() {
         ++g.clips;
         TetraKnown t;
         if (tetra_memory::find(x.freq, t)) g.kind = "TETRA", g.ink = kCoral;
+        else if (x.who.rfind("NXDN ", 0) == 0 || x.who.rfind("dPMR ", 0) == 0) g.kind = x.who.substr(0, 4), g.ink = kTeal;
         else if (!x.who.empty()) g.kind = "DMR", g.ink = kViolet;
         else if (g.kind == "DATA") g.kind = x.mode == Mode::AM ? "AIR" : "VOICE", g.ink = x.mode == Mode::AM ? kSky : kMint;
     }
@@ -393,6 +401,13 @@ void Ui::draw_clips(Canvas& c, const std::vector<int>& rows, bool with_freq) {
     hints(c, with_freq ? I_ENTER " Play|P Play new|T Tune|D Delete|A This one|Esc Back" : I_ENTER " Play|P Play new|A All|D Delete|" I_RIGHT " Messages|Esc Back");
 }
 
+// A ship goes by its name once that is known.
+static std::string sender(const Message& m) {
+    if (m.kind == "Ship")
+        if (const std::string n = read_ship(m.text).name; !n.empty()) return n;
+    return m.from.empty() ? m.kind : m.from;
+}
+
 void Ui::draw_notes(Canvas& c, const std::vector<int>& rows, bool with_freq) {
     if (rows.empty()) {
         c.text(font_body, 10, 56, "Nothing decoded yet", kText);
@@ -413,7 +428,7 @@ void Ui::draw_notes(Canvas& c, const std::vector<int>& rows, bool with_freq) {
         c.text(font_mono, 10, y + 6, time_of(m.time, true), kDim);
         const std::string right = with_freq ? mhz(m.freq) + "  " + m.kind : m.kind;
         c.text_right(font_tiny, 310, y + 2, right, kDim);
-        c.text(font_body, 56, y, Canvas::fit(font_body, m.from.empty() ? m.kind : m.from, 246 - Canvas::width(font_tiny, right)), sel ? kAmber : kSky);
+        c.text(font_body, 56, y, Canvas::fit(font_body, sender(m), 246 - Canvas::width(font_tiny, right)), sel ? kAmber : kSky);
         std::string text = m.text;
         if (m.picture) text = m.picture->done ? "A picture. Enter shows it" : "Coming in: " + std::to_string(100 * m.picture->rows / std::max(1, m.picture->height)) + "%";
         c.text(font_small, 56, y + 13, Canvas::fit(font_small, text, 254), sel ? kText : kDim);
@@ -456,7 +471,7 @@ void Ui::draw_reading(Canvas& c, const Message& m) {
     std::string kind = m.kind;
     if (m.picture) kind = !m.picture->done ? "coming in " + std::to_string(100 * m.picture->rows / std::max(1, m.picture->height)) + "%" : m.picture->saved ? "saved" : "not saved";
     const std::string right = mhz(m.freq) + ", " + time_of(m.time, true);
-    const int x = c.text(font_body, 8, 21, Canvas::fit(font_body, m.from.empty() ? m.kind : m.from, 170), kAmber) + 8;
+    const int x = c.text(font_body, 8, 21, Canvas::fit(font_body, sender(m), 170), kAmber) + 8;
     c.text(font_small, x, 22, kind, kDim);
     c.text_right(font_small, 312, 22, right, kDim);
     if (!m.picture) {

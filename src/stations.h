@@ -15,6 +15,8 @@ struct Station {
     bool placed{false};
     bool home{false};     // the place is its owner's town, not where it is now
     std::string town;     // that town
+    std::string title;    // what to call it where its name is only a number
+    double course{-1};    // which way it says it is going, in degrees from north
     Place at;
     double freq{0};
     long heard{0};        // Unix time

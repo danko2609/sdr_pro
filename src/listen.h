@@ -9,11 +9,12 @@
 #include "decode.h"
 #include "engine.h"
 
-enum class Face { Fm, Voice, Air, AirData, Dmr, Balloon, Sensors, Reports, Tetra };
+enum class Face { Fm, Voice, Air, AirData, Dmr, Balloon, Sensors, Reports, Tetra, Fdma, Ships, Pagers };
 
 // dmr, tetra: digital voice is here, or was a moment ago. talking: a voice has been heard lately, which
-// on a sensor or balloon frequency means somebody is using it to talk.
-Face face_for(double freq, Mode mode, bool dmr, bool talking, bool tetra = false);
+// on a sensor or balloon frequency means somebody is using it to talk. fdma: NXDN or dPMR is here.
+// pager: a pager message came in here.
+Face face_for(double freq, Mode mode, bool dmr, bool talking, bool tetra = false, bool fdma = false, bool pager = false);
 
 // Each time somebody talked on one frequency, for the strips that show who and when.
 class Overs {
@@ -42,6 +43,7 @@ private:
 struct BalloonFix {
     double height{0}, climb{0};  // metres, metres a second
     std::string place, drift;    // "44.120 N 18.030 E", "62 km/h E"
+    std::string air;             // "-29.5 C, humidity 41%", with the degree sign
 };
 bool read_balloon(const std::string& text, BalloonFix& out);
 
@@ -50,6 +52,13 @@ struct Climate {
     int humidity{-1};  // -1 when the sensor has none
 };
 bool read_climate(const std::string& text, Climate& out);
+
+// What a ship's report says beside its place. Empty, or below nought, where it doesn't say.
+struct ShipFix {
+    std::string name, kind, bound, state;  // "SV. DUJE", "Passenger ship", "SUPETAR", "at anchor"
+    double kmh{-1}, course{-1};
+};
+ShipFix read_ship(const std::string& text);
 
 // How long ago, in words: "now", "20 s ago", "4 min ago", "2 h ago".
 std::string ago(long seconds);

@@ -8,7 +8,7 @@
 #include "dsp.h"
 
 const char* tag_name(Tag t) {
-    static const char* n[] = {"", "VOICE", "MUSIC", "DATA", "DMR", "TETRA", "STEADY", "TONE", "PHONE", "TV", "SENSOR"};
+    static const char* n[] = {"", "VOICE", "MUSIC", "DATA", "DMR", "TETRA", "STEADY", "TONE", "PHONE", "TV", "SENSOR", "NXDN", "dPMR"};
     return n[static_cast<int>(t)];
 }
 
@@ -23,7 +23,9 @@ const char* tag_about(Tag t) {
                               "A steady tone.",
                               "Mobile phone network.",
                               "Digital television.",
-                              "A wireless sensor or remote."};
+                              "A wireless sensor or remote.",
+                              "Narrow digital voice radio (NXDN).",
+                              "Narrow digital voice radio (dPMR)."};
     return n[static_cast<int>(t)];
 }
 

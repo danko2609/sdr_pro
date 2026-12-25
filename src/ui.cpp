@@ -234,7 +234,7 @@ void Ui::dual_toggle() {
     if (dual()) return dual_off();
     pair_at_ = 0;
     // A repeater sends both sides on the frequency that is heard already.
-    const bool repeats = snap_.tetra.here || (snap_.live.here ? snap_.live.repeater : paired_freq(set_.freq) > 0 && band_at(set_.freq).down_hi > 0 && set_.freq >= band_at(set_.freq).down_lo && set_.freq <= band_at(set_.freq).down_hi && std::string(band_at(set_.freq).name).find("amateur") != std::string::npos);
+    const bool repeats = snap_.tetra.here || (snap_.fdma.here && snap_.fdma.nxdn) || (snap_.live.here ? snap_.live.repeater : paired_freq(set_.freq) > 0 && band_at(set_.freq).down_hi > 0 && set_.freq >= band_at(set_.freq).down_lo && set_.freq <= band_at(set_.freq).down_hi && std::string(band_at(set_.freq).name).find("amateur") != std::string::npos);
     if (repeats && !set_.waterfall) {
         toast_until_ = 0;
         pair_asked_ = set_.freq;
@@ -393,7 +393,7 @@ bool Ui::update() {
     }
     if (clip_playing_ && now > animate_at_ + 100) dirty_ = true;
     const double tagged = snap_.dmr > 0 ? snap_.dmr : set_.freq;
-    const Tag tag = snap_.tetra.here ? Tag::Tetra : snap_.dmr > 0 ? Tag::Dmr : snap_.tag;
+    const Tag tag = snap_.tetra.here ? Tag::Tetra : snap_.fdma.here ? snap_.fdma.nxdn ? Tag::Nxdn : Tag::Dpmr : snap_.dmr > 0 ? Tag::Dmr : snap_.tag;
     if (tag != Tag::None) {
         for (ScanHit& h : hits_)
             if (std::fabs(h.freq - tagged) < 3e3 && h.tag != tag) h.tag = tag, eng_.tag_hit(tagged, tag);
@@ -401,7 +401,7 @@ bool Ui::update() {
     // Watching the found channels: sit on each in turn, and stay wherever someone is talking.
     if (monitor_ && view_ == View::Discover && !hits_.empty()) {
         const long now = millis();
-        const auto left_out = [&](const ScanHit& h) { return set_.skip_dmr && (h.tag == Tag::Dmr || h.tag == Tag::Tetra); };
+        const auto left_out = [&](const ScanHit& h) { return set_.skip_dmr && (h.tag == Tag::Dmr || h.tag == Tag::Tetra || h.tag == Tag::Nxdn || h.tag == Tag::Dpmr); };
         const bool dmr = set_.skip_dmr && snap_.dmr > 0 && std::fabs(snap_.dmr - set_.freq) < 1;
         const bool talking = snap_.open && snap_.snr > 8 && !dmr;
         if (dmr) monitor_until_ = 0;  // nothing to hear: on to the next one
@@ -1683,10 +1683,13 @@ void Ui::draw_identify(Canvas& c) {
         if (g.open != Openness::Plain)
             chip(c, x + w - 12 - Canvas::width(font_small, openness_name(g.open)) - 8 - Canvas::width(font_small, sure) - 8, y + 7, openness_name(g.open), kLine,
                  g.open == Openness::Encrypted ? kRose : kSky);
-        c.text(font_title, x + 12, y + 4, Canvas::fit(font_title, g.name, w - 90), kAmber);
-        c.text(font_small, x + 12, y + 23, Canvas::fit(font_small, g.why, w - 24), kDim);
+        // What a decoder has read beats what the shape of the signal suggests.
+        const FdmaDecoder::Live& n = snap_.fdma;
+        c.text(font_title, x + 12, y + 4, Canvas::fit(font_title, n.here ? n.nxdn ? "NXDN digital radio" : "dPMR digital radio" : g.name, w - 90), kAmber);
+        c.text(font_small, x + 12, y + 23, Canvas::fit(font_small, n.here ? "Read by the decoder" : g.why, w - 24), kDim);
         const std::string about = g.open == Openness::Plain ? g.about : std::string(g.listen[0] ? g.listen : openness_note(g.open));
-        if ((snap_.brief.here || snap_.tetra.here) && !snap_.detail.empty()) c.paragraph(font_small, x + 12, y + 38, w - 24, 13, 2, snap_.detail[0].title, kText);
+        const bool digital = snap_.brief.here || snap_.tetra.here || snap_.fdma.here;
+        if (digital && !snap_.detail.empty()) c.paragraph(font_small, x + 12, y + 38, w - 24, 13, 2, snap_.detail[0].title, kText);
         else c.paragraph(font_small, x + 12, y + 38, w - 24, 13, 2, g.about + (snap_.tag != Tag::None ? std::string(" ") + tag_about(snap_.tag) : std::string()), kText);
         c.rect(x + 12, y + 67, w - 24, 1, kLine);
         auto fact = [&](int col, const char* name, const std::string& v) {
@@ -1702,6 +1705,11 @@ void Ui::draw_identify(Canvas& c) {
             fact(1, "Area", r.area >= 0 ? std::to_string(r.area) : "not yet");
             fact(2, "Calls now", std::to_string(open + coded));
             fact(3, "Encrypted", std::to_string(coded));
+        } else if (n.here) {
+            fact(0, n.nxdn ? "RAN" : "Colour code", n.code >= 0 ? std::to_string(n.code) : "not yet");
+            fact(1, n.group ? "Group" : "Called", n.to ? FdmaDecoder::address(n.nxdn, n.to) : "none");
+            fact(2, "Talking", n.from ? FdmaDecoder::address(n.nxdn, n.from) : "nobody");
+            fact(3, "Now", n.control ? "control" : n.encrypted ? "encrypted" : n.talking ? "speech" : n.data ? "data" : "quiet");
         } else if (d.here) {
             fact(0, "Colour code", d.colour);
             fact(1, "Talkgroup", d.group);
@@ -1717,7 +1725,7 @@ void Ui::draw_identify(Canvas& c) {
             else if (f.pilot) fact(3, "Pilot", "19 kHz");
             else fact(3, "Strength", fmt("%.0f dB", f.snr));
         }
-        if (snap_.brief.here || snap_.tetra.here) c.text(font_small, x + 12, y + 94, "Press I to learn what all of this means.", kSky);
+        if (digital) c.text(font_small, x + 12, y + 94, "Press I to learn what all of this means.", kSky);
         else if (g.open != Openness::Plain) c.text(font_small, x + 12, y + 94, Canvas::fit(font_small, about, w - 24), g.open == Openness::Encrypted ? kRose : kDim);
         else if (finding_.guesses.size() > 1) c.text(font_small, x + 12, y + 94, Canvas::fit(font_small, "or: " + finding_.guesses[1].name, w - 24), kDim);
     }

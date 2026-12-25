@@ -4,7 +4,7 @@
 #include <vector>
 
 // What a signal carries. Stored in scan.db: add new ones at the end.
-enum class Tag : uint8_t { None, Voice, Music, Data, Dmr, Tetra, Carrier, Tone, Phone, Tv, Sensor, Count };
+enum class Tag : uint8_t { None, Voice, Music, Data, Dmr, Tetra, Carrier, Tone, Phone, Tv, Sensor, Nxdn, Dpmr, Count };
 const char* tag_name(Tag t);   // chip text
 const char* tag_about(Tag t);  // one plain sentence
 
