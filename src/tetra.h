@@ -3,11 +3,13 @@
 // Anything encrypted is labelled as such and left alone.
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "tetra_phy.h"
 #include "tetra_voice.h"
+#include "wanted.h"
 
 // What was learned about a TETRA channel, kept per frequency so its messages can be read at once.
 struct TetraKnown {
@@ -91,6 +93,7 @@ public:
     bool take_note(Note& out);
     TetraVoice& voice() { return voice_; }
     const TetraVoice& voice() const { return voice_; }
+    std::shared_ptr<const CallFilter> filter;  // which calls are played; empty for all
     double freq{0};  // where the radio is tuned, to tell which channel of the cell this is
 
     void slot(tetra::Slot& s);  // one received slot; public for the tests
@@ -119,6 +122,7 @@ private:
     void short_data(Bits& r, uint32_t from, uint32_t to);
     void traffic(tetra::Slot& s, int ts, int marker);
     void leave(int ts);
+    CallFilter::Verdict verdict(const Lane& l) const;
     void pause(int ts);
     void party(Lane& l, uint32_t ssi, bool group);  // somebody who takes part in the call of a lane
     void adopt(int ts);                             // what the main channel said about the call here

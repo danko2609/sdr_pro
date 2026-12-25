@@ -15,6 +15,8 @@ finds signals by itself, says what they probably are, and lets you listen.
 | ![Your place, by street](docs/screenshots/streets.png) | ![Discover](docs/screenshots/discover.png) |
 | ![A lesson](docs/screenshots/learn.png) | ![The Morse school](docs/screenshots/morse.png) |
 | ![Two frequencies](docs/screenshots/dual.png) | ![The welcome guide](docs/screenshots/welcome.png) |
+| ![The scanner](docs/screenshots/scanner.png) | ![An alert](docs/screenshots/alert.png) |
+| ![Groups, radios and callsigns](docs/screenshots/alerts.png) | |
 
 Screenshots are from the built-in simulator; the callsigns and stations in them are made up.
 
@@ -56,13 +58,17 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 - **Transmission log**: keeps what is said while you are away, sorted by frequency. It is off until you turn it on with
   Tab, then X, and a red LOG mark shows whenever it is on.
 - **Tells speech from music**: a VOICE or MUSIC tag on what you are listening to, and on signals in the list.
-- **Backup**: with App backups on in SPKG Store, settings, bookmarks, the scan list and your progress in Learn and the
+- **Backup**: with App backups on in SPKG Store, settings, bookmarks, the scan list, the alert list and your progress in Learn and the
   Morse school are kept in your SPKG account and come back after a reinstall. Your own place, the log and recordings are not part of it.
 - **Remembers** what a sweep found between sessions. It sweeps only while Discover is open, never while you listen.
 - **Bands**: what lives where in Europe, in plain words.
 - **Listen**: FM stereo with station names (RDS), narrow FM with CTCSS tones, AM, USB, LSB and CW. Record to WAV.
 - **Bookmarks and history** of everything it found.
-- **Scan your bookmarks** like a scanner: M in Bookmarks goes round them and stops wherever someone talks. P makes
+- **Alerts**: put a talkgroup, a radio number or a callsign on a list (Tab, then A), and the app plays two notes and shows
+  who it is when it comes on the air on a channel being received. Callsigns work for APRS, ships, aircraft and DMR.
+- **Scanner**: Tab, then S goes round your bookmarks and stops wherever someone talks. It passes over DMR and
+  TETRA stations that send only filler, data or encrypted calls, can stop for the groups and radios on your list alone,
+  and follows a TETRA call from the main channel to its own frequency. In Bookmarks, P makes
   one the priority channel, checked every second or so between the others; S leaves one out.
 - **Weather pictures** from the Meteor-M satellites on 137 MHz: W in Bands opens a screen that waits for a pass and
   builds the picture line by line, then saves it as a PNG in `pictures`. It needs a 137 MHz antenna outdoors.
@@ -95,6 +101,7 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 | I | Find where a signal comes from | M | Watch for traffic (Discover) |
 | Tab | All keys, and the sections 1 to 5 | Tab Z | Raw buzz of DMR and TETRA |
 | Tab C | Voice cleaner | Tab X | Log on or off here |
+| Tab S | Scanner | Tab A | Alerts, and your list of groups |
 | Tab F | Find where a signal comes from | G | Live map |
 
 In Bookmarks: M scans them, P sets the priority channel, S leaves one out of the scan, and B shows its busy hours.

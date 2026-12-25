@@ -908,17 +908,27 @@ void DmrDecoder::start_voice(Slot& s) {
 }
 
 void DmrDecoder::end_voice(Slot& s) {
-    if (s.voice && !s.tentative && !s.held.empty() && !s.coded && (owner_ < 0 || &slots_[owner_] == &s)) voice_.insert(voice_.end(), s.held.begin(), s.held.end());
+    if (s.voice && !s.tentative && !s.held.empty() && !s.coded && verdict(s) != CallFilter::Verdict::No && (owner_ < 0 || &slots_[owner_] == &s)) voice_.insert(voice_.end(), s.held.begin(), s.held.end());
     s.held.clear();
     s.voice = s.header = s.coded = s.sure = s.tentative = false;
     s.emb_run = 0;
     if (owner_ >= 0 && &slots_[owner_] == &s) owner_ = -1;
 }
 
+// Whether this is one of the calls to be played.
+CallFilter::Verdict DmrDecoder::verdict(const Slot& s) const {
+    if (!filter) return CallFilter::Verdict::Yes;
+    Party p;
+    p.net = Net::Dmr;
+    if (s.call.valid) p.from = s.call.source, p.to = s.call.target, p.group = s.call.group, p.sign = radio_ids::lookup(p.from).call;
+    return filter->judge(p);
+}
+
 void DmrDecoder::speak(int i, const Symbols* sym) {
     if (!voice_on_) return;
     Slot& s = slots_[i];
-    if (s.coded) {  // nothing of an encrypted call is played, and it does not hold up the other slot
+    const CallFilter::Verdict wanted = verdict(s);
+    if (s.coded || wanted == CallFilter::Verdict::No) {  // nothing of an encrypted call is played, and it does not hold up the other slot
         s.held.clear();
         if (owner_ == i) owner_ = -1;
         return;
@@ -936,7 +946,7 @@ void DmrDecoder::speak(int i, const Symbols* sym) {
     // bursts at most. Where calls have always been in the clear there is nothing to wait for.
     // Until the start is confirmed, and until the call has said whether it is encrypted, its
     // speech waits here.
-    if (s.tentative || (!s.sure && !known_clear_ && s.held.size() < 10)) {
+    if (s.tentative || (((!s.sure && !known_clear_) || wanted == CallFilter::Verdict::Unknown) && s.held.size() < 10)) {
         if (s.held.size() >= 10) s.held.erase(s.held.begin());  // keep the last half second
         s.held.push_back(b);
         return;

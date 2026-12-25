@@ -22,6 +22,7 @@
             "options.ini",
             "bookmarks.tsv",
             "scanlist.txt",
+            "wanted.tsv",
             "learned.txt",
             "morse.txt"
         ],
