@@ -121,6 +121,8 @@ public:
     std::vector<Wanted> wanted;  // groups, radios and callsigns to alert on and to scan for
 
 private:
+    bool save_place() const;
+
     std::string dir_;
     bool log_dirty_{false}, activity_dirty_{false};
 };
