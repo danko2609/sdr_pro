@@ -326,6 +326,7 @@ void Ui::draw_log(Canvas& c) {
         const bool deep = deep_on() && deep_save_ != DeepKeep::Nothing;
         const std::string s = deep ? "LOG: deep scan" : on ? here || set_.log_all ? "LOG is on" : "LOG is on for " + std::to_string(set_.log_on.size()) : "Log is off";
         pill(c, 312 - pill_width(s), 5, s, on || deep ? kRose : kLine, on || deep ? kInk : kText);
+        share_mark(c, 307 - pill_width(s));
     }
     const std::vector<int> clips = clip_rows(), notes = message_rows();
     if (here && log_tab_ == 0 && clips.empty() && !on) {

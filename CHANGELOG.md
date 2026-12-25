@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.13.0
+
+- Friends: Tab, then 6. It uses your SPKG account. One of you reads out a code, the other types it, and you see each other in
+  the list. You can remove or block a friend there too.
+- Send a friend one frequency, a label, a scan list or a whole place. What a friend sends you waits until you have
+  looked through it: new ones are marked, and nothing you have already is changed.
+- Let friends see what you are tuned to, and tune to what they hear. This is off until you turn it on with H in
+  Friends. While it is on, a SHARED mark shows at the top. One friend can be left out. Friends see the
+  frequency, the mode and the name you gave it, never where you are or what the app scans.
+- Friends needs internet and an SPKG Store that has friends. Everything else in the app works without either, and SPKG is asked
+  nothing until you open Friends and press Enter.
+- The app now asks for the permission to use your SPKG account.
+
 ## 0.12.0
 
 - The sound no longer stops when the screen turns off. The radio plays on, also while you use another app, and your

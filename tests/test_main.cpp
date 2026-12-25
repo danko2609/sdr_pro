@@ -11,11 +11,14 @@
 #include <iterator>
 #include <poll.h>
 #include <random>
+#include <functional>
+#include <mutex>
 #include <set>
 #include <string>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
 
@@ -32,6 +35,7 @@
 #include "meteor.h"
 #include "meteor/shim.h"
 #include "engine.h"
+#include "friends.h"
 #include "geo.h"
 #include "gfx.h"
 #include "lessons.h"
@@ -2737,11 +2741,270 @@ static void test_wanted_air() {
     CHECK(yes.seconds > 5 && no.seconds < 0.1f, "on TETRA as well (%.1f s, %.1f s)", static_cast<double>(yes.seconds), static_cast<double>(no.seconds));
 }
 
+// What friends send each other, and what a stranger's app might send instead.
+static void test_packs() {
+    Json j;
+    CHECK(Json::parse(" {\"a\":[1,-2.5e3,true,null],\"b\":\"x\\u010d\\\"\\n\\ud83d\\ude00\"} ", j) && j["a"].list.size() == 4 && j["a"].list[1].number == -2500 && j["b"].text == "x\xC4\x8D\"\n\xF0\x9F\x98\x80" && j["c"]["d"].text.empty(), "JSON is read");
+    bool refused = true;
+    for (const std::string bad : {"", "{", "{\"a\":1,}", "[1 2]", "\"a", "\"\\ud83d\"", "nul", "1e999", "+1", "{} x", "\"a\nb\"", "[1,]", "\"\\u12"}) refused &= !Json::parse(bad, j);
+    CHECK(refused && !Json::parse(std::string(100000, '['), j), "and broken or endless JSON is not");
+    std::string back;
+    bool same = true;
+    for (const std::string& x : {std::string(""), std::string("a"), std::string("ab"), std::string("abc"), std::string("\0\xFF\x80z", 4)}) same &= from_base64(base64(x), back) && back == x;
+    CHECK(same && base64("ab") == "YWI=" && !from_base64("YWI", back) && !from_base64("Y=I=", back) && !from_base64("YW\nI", back), "base64 goes there and back");
+    CHECK(Json::parse(Json::quote("a\"\\\n\x01"), j) && j.text == "a\"\\\n\x01", "and so do odd characters");
+
+    const std::string one = ".test-packs", two = ".test-packs2";
+    (void)!std::system(("rm -rf " + one + " " + two + " && mkdir " + one + " " + two).c_str());
+    Store a(one), b(two);
+    a.load(), b.load();
+    a.bookmarks = {{118.1e6, Mode::AM, "Tower", 0, Mode::NFM, {"Air"}, true}, {145.65e6, Mode::NFM, "Hill \"one\"", 145.05e6, Mode::NFM, {"Air", "Ham"}}, {446.00625e6, Mode::NFM, "Hall"}};
+    a.scan_list.lists = {{"Evening", {"Ham"}, {446.00625e6}}, {"Empty"}};
+    Pack p;
+    const ScanChoice all, air{ScanChoice::Kind::Label, "Air"}, evening{ScanChoice::Kind::List, "Evening"};
+    CHECK(Pack::read(pack_of(a, all).text(), p) && p.bookmarks.size() == 3 && p.lists.size() == 1 && p.lists[0].freqs.size() == 2 && !p.bookmarks[0].bell && p.bookmarks[1].pair == 145.05e6 && p.bookmarks[1].name == "Hill \"one\"" && p.bookmarks[1].labels.size() == 2, "a whole place arrives as it was sent, without its alerts");
+    CHECK(pack_of(a, air).bookmarks.size() == 2 && pack_of(a, air).lists.empty() && pack_of(a, evening).bookmarks.size() == 2 && pack_of(a, evening).lists.size() == 1, "and so does one label, or one scan list");
+
+    b.bookmarks = {{118.1e6, Mode::AM, "My tower"}};
+    b.scan_list.lists = {{"Evening", {}, {118.1e6}}};
+    CHECK(take_in(b, p) == 2 && b.bookmarks.size() == 3 && b.bookmarks[0].name == "My tower" && b.bookmarks[0].labels.empty() && b.bookmarks[1].labels.size() == 2 && b.bookmarks[1].freq < b.bookmarks[2].freq, "only what is new is added, and what was there stays as it is");
+    CHECK(b.scan_list.lists.size() == 2 && b.scan_list.lists[0].freqs.size() == 1 && b.scan_list.lists[1].name == "Evening 2" && b.scan_list.lists[1].freqs.size() == 2, "a scan list of the same name is kept beside the own one");
+    CHECK(take_in(b, p) == 0 && b.bookmarks.size() == 3 && b.scan_list.lists.size() == 2, "taking it in twice changes nothing");
+    Store c(two);
+    c.load();
+    CHECK(c.bookmarks.size() == 3 && c.bookmarks[1].pair == 145.05e6 && c.scan_list.lists.size() == 2, "and it is on the card");
+    Store nowhere(".test-no-such-folder/x");
+    CHECK(take_in(nowhere, p) == -1 && nowhere.bookmarks.empty() && nowhere.scan_list.lists.empty(), "when it can't be saved nothing changes");
+
+    CHECK(Pack::read("{\"v\":1,\"bookmarks\":[{\"hz\":1e99,\"mode\":\"AM\"},{\"hz\":-5,\"mode\":\"AM\"},{\"hz\":\"9\",\"mode\":\"AM\"},{\"hz\":100e6,\"mode\":\"XX\"},5,{\"hz\":118.1e6,\"mode\":\"AM\",\"name\":\"a\\tb\\n\\u0001\\u001b" + std::string(500, 'x') +
+                         "\",\"labels\":[\"x,y\\nz\",7,\"\"],\"pair\":3},{\"hz\":118100100,\"mode\":\"AM\"},{\"hz\":120e6,\"mode\":\"AM\",\"name\":\"\\u010d\"}],\"lists\":[{\"name\":\"\",\"hz\":[118.1e6]},{\"name\":\"L\\nx\",\"hz\":[118.1e6,99e6,\"\"]}]}", p) &&
+              p.bookmarks.size() == 2 && p.bookmarks[0].name.size() == 24 && p.bookmarks[0].name.rfind("a b", 0) == 0 && p.bookmarks[0].pair == 0 && p.bookmarks[0].labels == std::vector<std::string>{"x y z"} && p.bookmarks[1].name == "?" && p.lists.size() == 1 && p.lists[0].name == "L x" && p.lists[0].freqs.size() == 1,
+          "what makes no sense is left out (%zu)", p.bookmarks.size());
+    CHECK(!Pack::read("", p) && !Pack::read("[]", p) && !Pack::read("{\"v\":2,\"bookmarks\":[{\"hz\":118.1e6,\"mode\":\"AM\"}]}", p) && !Pack::read("{\"v\":1,\"bookmarks\":7}", p), "a file of another kind or version isn't taken for bookmarks");
+    std::string many = "{\"v\":1,\"bookmarks\":[";
+    for (int i = 0; i < 1500; ++i) many += (i ? ",{\"hz\":" : "{\"hz\":") + std::to_string(100000000 + i * 12500) + ",\"mode\":\"NFM\"}";
+    CHECK(Pack::read(many + "]}", p) && p.bookmarks.size() == Pack::kMost, "nor more than a thousand of them");
+    Playing now;
+    CHECK(Playing::read(Playing{121.2e6, Mode::AM, "Tower"}.text(), now) && now.freq == 121.2e6 && now.mode == Mode::AM && now.name == "Tower", "what a friend listens to is read");
+    CHECK(!Playing::read("hello", now) && !Playing::read("{\"v\":1,\"hz\":1,\"mode\":\"AM\"}", now) && !Playing::read("{\"v\":1,\"hz\":121e6,\"mode\":\"AM\",\"name\":\"" + std::string(1100, 'x') + "\"}", now), "and other things aren't");
+}
+
+// A stand-in for SPKG on the other side of the socket.
+struct FakeSpkg {
+    const std::string path = ".test-spkg.sock";
+    int at{-1};
+    std::atomic<bool> stop{false};
+    std::mutex m;
+    std::vector<std::string> asked;  // whole lines
+    std::function<std::string(const std::string& op)> answer;  // what comes after the id; empty: hang up, "-": say nothing
+    std::thread t;
+    explicit FakeSpkg(std::function<std::string(const std::string&)> a) : answer(std::move(a)) {
+        ::unlink(path.c_str());
+        at = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        sockaddr_un to{};
+        to.sun_family = AF_UNIX;
+        std::strcpy(to.sun_path, path.c_str());
+        (void)!::bind(at, reinterpret_cast<sockaddr*>(&to), sizeof to);
+        ::listen(at, 4);
+        t = std::thread([this] { run(); });
+    }
+    ~FakeSpkg() { stop = true, t.join(), ::close(at), ::unlink(path.c_str()); }
+    void run() {
+        int fd = -1;
+        std::string rest;
+        while (!stop) {
+            pollfd p[2] = {{at, POLLIN, 0}, {fd, POLLIN, 0}};
+            ::poll(p, 2, 20);
+            if (p[0].revents) {
+                if (fd >= 0) ::close(fd);
+                fd = ::accept(at, nullptr, nullptr), rest.clear();
+                continue;
+            }
+            if (fd < 0 || !p[1].revents) continue;
+            char b[4096];
+            const ssize_t n = ::recv(fd, b, sizeof b, 0);
+            if (n <= 0) {
+                ::close(fd), fd = -1;
+                continue;
+            }
+            rest.append(b, static_cast<size_t>(n));
+            for (size_t e; fd >= 0 && (e = rest.find('\n')) != std::string::npos; rest.erase(0, e + 1)) {
+                Json j;
+                const std::string line = rest.substr(0, e);
+                Json::parse(line, j);
+                std::string a;
+                {
+                    std::lock_guard<std::mutex> l(m);
+                    asked.push_back(line);
+                    a = answer(j["op"].text);
+                }
+                if (a == "-") continue;
+                if (a.empty()) {
+                    ::close(fd), fd = -1;
+                    break;
+                }
+                // News that nobody asked for, and a line for another question, come first.
+                const std::string all = "{\"event\":\"later\"}\nnot json\n{\"id\":99999,\"ok\":false,\"code\":\"offline\"}\n{\"id\":" + std::to_string(static_cast<long>(j["id"].number)) + "," + a + "}\n";
+                (void)!::send(fd, all.data(), all.size(), MSG_NOSIGNAL);
+            }
+        }
+        if (fd >= 0) ::close(fd);
+    }
+    int count(const std::string& what) {
+        std::lock_guard<std::mutex> l(m);
+        return static_cast<int>(std::count_if(asked.begin(), asked.end(), [&](const std::string& s) { return s.find(what) != std::string::npos; }));
+    }
+    std::string last(const std::string& what) {
+        std::lock_guard<std::mutex> l(m);
+        for (auto i = asked.rbegin(); i != asked.rend(); ++i)
+            if (i->find(what) != std::string::npos) return *i;
+        return "";
+    }
+    void change(std::function<std::string(const std::string&)> a) {
+        std::lock_guard<std::mutex> l(m);
+        answer = std::move(a);
+    }
+};
+
+static void test_friends() {
+    using State = Friends::State;
+    using What = Friends::News::What;
+    const std::string dir = ".test-friends";
+    (void)!std::system(("rm -rf " + dir + " && mkdir " + dir).c_str());
+    const auto until = [](const std::function<bool()>& ok) {
+        for (int i = 0; i < 300; ++i) {
+            if (ok()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    FriendsPace quick;
+    quick.list = 60, quick.with_code = 40, quick.settle = 80, quick.change = 120, quick.renew = 100, quick.again = 60, quick.answer = 300;
+    const auto news = [&](Friends& f, What w, Friends::News& n) { return until([&] { while (f.take(n)) if (n.what == w) return true; return false; }); };
+    Friends::News n;
+    const Playing tower{121.2e6, Mode::AM, "Tower"}, radio{96.5e6, Mode::WFM, ""};
+    {
+        Friends f(dir, nullptr);
+        f.watch(true, false), f.playing(&tower);
+        CHECK(f.look().state == State::New, "nothing is asked before the person wants it");
+        f.start(), f.share(true), f.add("TEST-TEST");
+        CHECK(f.look().state == State::Missing && !f.look().share && news(f, What::Added, n) && !n.ok, "without SPKG everything says so and goes on");
+    }
+    std::remove((dir + "/friends.ini").c_str());
+    std::string me = "p_me", friends = "{\"id\":\"p_omar\",\"name\":\"Omar\"},{\"id\":\"../x\",\"name\":\"bad\"}", items;
+    const auto usual = [&](const std::string& op) -> std::string {
+        if (op == "me") return "\"ok\":true,\"result\":{\"id\":\"" + me + "\",\"name\":\"Danko\",\"new\":[1]}";
+        if (op == "friends.list") return "\"ok\":true,\"result\":{\"friends\":[" + friends + "]}";
+        if (op == "friends.code") return "\"ok\":true,\"result\":{\"code\":\"BCDF-GHJK\",\"expires_in\":86400}";
+        if (op == "friends.add") return "\"ok\":true,\"result\":{\"friend\":{\"name\":\"Nova\"}}";
+        if (op == "status.friends") return "\"ok\":true,\"result\":{\"friends\":[{\"id\":\"p_omar\",\"name\":\"Omar\",\"status\":" + Json::quote(tower.text()) + ",\"changed_at\":1}]}";
+        if (op == "items.list") return "\"ok\":true,\"result\":{\"items\":[" + items + "]}";
+        if (op == "items.get") return "\"ok\":true,\"result\":{\"data\":\"" + base64("hello") + "\"}";
+        return "\"ok\":true,\"result\":{}";
+    };
+    FakeSpkg s(usual);
+    {
+        Friends f(dir, s.path.c_str(), quick);
+        f.watch(true, false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        CHECK(s.asked.empty(), "SPKG hears nothing before the person has opened Friends");
+        f.start();
+        CHECK(until([&] { const auto l = f.look(); return l.friends.size() == 1 && l.friends[0].live; }) && f.look().friends[0].now.name == "Tower" && f.look().me == "Danko", "the friends come, with what they listen to");
+        f.playing(&tower);
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        CHECK(!s.count("status.set"), "and nobody sees what the person listens to");
+        f.share(true);
+        CHECK(until([&] { return f.look().shown; }) && s.last("status.set").find("121200000") != std::string::npos, "until sharing is turned on");
+        const int before = s.count("status.set");
+        CHECK(until([&] { return s.count("status.set") >= before + 2; }), "it is said again and again, as it would end by itself");
+        f.playing(&radio);
+        for (int i = 0; i < 20; ++i) {  // tuning on and on
+            const Playing p{100e6 + i * 1e5, Mode::WFM, ""};
+            f.playing(&p);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        f.playing(&radio);
+        CHECK(until([&] { return s.last("status.set").find("96500000") != std::string::npos; }) && !s.count("hz\\\":10"), "only where the person stays is told, not what is passed on the way");
+        f.hide("p_omar", true);
+        CHECK(until([&] { return s.last("status.set").find("\"hide\":[\"p_omar\"]") != std::string::npos; }) && f.look().friends[0].hidden, "one friend can be left out");
+        f.playing(nullptr);
+        CHECK(until([&] { return s.count("status.clear") == 1; }) && !f.look().shown, "while the app scans nothing is shown");
+        f.playing(&radio);
+        CHECK(until([&] { return f.look().shown; }), "and afterwards it is again");
+        f.share(false);
+        CHECK(until([&] { return s.count("status.clear") == 2; }), "turning it off takes it away at once");
+
+        f.watch(true, true), f.make_code();
+        CHECK(news(f, What::Code, n) && n.ok && f.look().code == "BCDF-GHJK", "the person's own code comes");
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+        { std::lock_guard<std::mutex> l(s.m); friends += ",{\"id\":\"p_mia\",\"name\":\"Mia\"}"; }
+        CHECK(news(f, What::Joined, n) && n.name == "Mia" && f.look().code.empty(), "and whoever types it shows up");
+        f.watch(true, false);
+        f.add("TEST-TEST");
+        CHECK(news(f, What::Added, n) && n.ok && n.name == "Nova" && n.data.empty(), "a friend who doesn't use the app yet is added too");
+        // The answer gets lost, but the code did its work.
+        s.change([&](const std::string& op) -> std::string { if (op == "friends.add") { if (friends.find("p_zed") == std::string::npos) friends += ",{\"id\":\"p_zed\",\"name\":\"Zed\"}"; return ""; } return usual(op); });
+        f.add("BCDF-GHJK");
+        CHECK(news(f, What::Added, n) && !n.ok && n.why == "unavailable" && news(f, What::Added, n) && n.ok && n.name == "Zed", "without an answer the list tells whether a code worked");
+        f.add("BCDF-GHJL");
+        CHECK(news(f, What::Added, n) && !n.ok && news(f, What::Added, n) && !n.ok && n.why == "not_added", "or that it didn't");
+        s.change([&](const std::string& op) -> std::string { return op == "friends.add" ? "\"ok\":false,\"code\":\"bad_code\",\"error\":\"x\"" : usual(op); });
+        f.add("BCDF-GHJM");
+        CHECK(news(f, What::Added, n) && n.why == "bad_code" && f.look().state == State::Ready, "a wrong code is only that");
+
+        { std::lock_guard<std::mutex> l(s.m); items = "{\"id\":\"i_1\",\"friend\":{\"id\":\"p_omar\",\"name\":\"Omar\"},\"name\":\"Air\\n\",\"type\":\"bookmarks\",\"size\":5,\"sent_at\":5}"; }
+        CHECK(news(f, What::Gifts, n) && n.name == "Omar" && f.look().gifts.size() == 1 && f.look().gifts[0].name == "Air", "something sent is noticed");
+        f.open("i_1");
+        CHECK(news(f, What::Opened, n) && n.data == "hello" && !s.count("items.delete"), "and opened, and still there");
+        f.send("p_omar", "My \"list\"", "abc");
+        CHECK(news(f, What::Sent, n) && n.ok && n.name == "Omar" && s.last("items.send").find("\"data\":\"YWJj\"") != std::string::npos, "sending works");
+        f.remove("p_mia", true);
+        CHECK(news(f, What::Blocked, n) && n.name == "Mia" && s.last("friends.block").find("p_mia") != std::string::npos, "blocking too");
+
+        s.change([&](const std::string&) -> std::string { return "\"ok\":false,\"code\":\"brand_new_trouble\""; });
+        CHECK(until([&] { return f.look().state == State::Offline; }) && !f.look().friends.empty() && !f.look().friends[0].live, "unknown trouble counts as offline: friends stay, what they heard goes");
+        s.change([&](const std::string&) -> std::string { return "-"; });
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        s.change(usual);
+        CHECK(until([&] { return f.look().state == State::Ready; }), "after silence and lost connections it comes back by itself");
+        f.share(true), f.playing(&tower);
+        until([&] { return f.look().shown; });
+        const int clears = s.count("status.clear");
+        f.close();
+        CHECK(until([&] { return s.count("status.clear") == clears + 1; }), "closing the app takes the status away");
+    }
+    {
+        Friends f(dir, s.path.c_str(), quick);
+        CHECK(f.look().share && f.look().state == State::Asking && until([&] { return s.count("items.list") > 0; }), "the choices are kept");
+        f.playing(&tower);
+        CHECK(until([&] { return f.look().shown; }) && s.last("status.set").find("\"hide\":[\"p_omar\"]") != std::string::npos, "also who is left out");
+        { std::lock_guard<std::mutex> l(s.m); me = "p_other"; }
+        const int sets = s.count("status.set");
+        f.again();
+        CHECK(news(f, What::Stopped, n) && !f.look().share && s.count("status.set") <= sets + 1, "on another account sharing is off again");
+    }
+    {
+        s.change([&](const std::string&) -> std::string { return "-"; });
+        Friends f(dir, s.path.c_str());  // at its usual pace
+        f.make_code();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const auto t = std::chrono::steady_clock::now();
+        f.close();
+        CHECK(std::chrono::steady_clock::now() - t < std::chrono::seconds(3), "a slow answer doesn't keep the app from closing");
+    }
+    for (const auto& [code, state] : {std::pair<const char*, State>{"not_linked", State::NotLinked}, {"turned_off", State::TurnedOff}, {"unknown_app", State::Missing}, {"busy", State::Busy}, {"offline", State::Offline}}) {
+        s.change([code = code](const std::string&) -> std::string { return std::string("\"ok\":false,\"code\":\"") + code + "\",\"error\":\"x\""; });
+        Friends f(dir, s.path.c_str(), quick);
+        f.watch(true, false);
+        CHECK(until([&, state = state] { return f.look().state == state; }), "SPKG says %s", code);
+    }
+}
+
 int main(int argc, char** argv) {
     if (const char* at = std::strrchr(argv[0], '/'); !std::strcmp(at ? at + 1 : argv[0], "pw-cat")) return fake_player();
     std::signal(SIGPIPE, SIG_IGN);  // as the app does
     // Names after the program run only those checks, which is quicker while working on one thing.
-    static const std::pair<const char*, void (*)()> quick[] = {{"tetra", test_tetra}, {"labels", test_labels}, {"deep", test_deep}, {"tetra_places", test_tetra_places}, {"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"streets", test_streets}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}, {"narrow", test_narrow}, {"ais", test_ais}, {"pager", test_pager}, {"scan", test_scan}, {"data", test_short_data}, {"sondes", test_sondes}, {"history", test_history}, {"stats", test_stats}, {"faces", test_faces}, {"full", test_full_list}, {"wanted", test_wanted}, {"wanted_air", test_wanted_air}};
+    static const std::pair<const char*, void (*)()> quick[] = {{"tetra", test_tetra}, {"labels", test_labels}, {"packs", test_packs}, {"friends", test_friends}, {"deep", test_deep}, {"tetra_places", test_tetra_places}, {"fcch", test_fcch}, {"lessons", test_lessons}, {"morse", test_morse}, {"pairs", test_pair_finder}, {"places", test_places}, {"stations", test_stations}, {"finding", test_finding}, {"streets", test_streets}, {"tuner", test_tuner_stop}, {"deaf", test_deaf}, {"narrow", test_narrow}, {"ais", test_ais}, {"pager", test_pager}, {"scan", test_scan}, {"data", test_short_data}, {"sondes", test_sondes}, {"history", test_history}, {"stats", test_stats}, {"faces", test_faces}, {"full", test_full_list}, {"wanted", test_wanted}, {"wanted_air", test_wanted_air}};
     if (argc > 1) {
         for (int i = 1; i < argc; ++i)
             for (const auto& q : quick)
@@ -2786,6 +3049,8 @@ int main(int argc, char** argv) {
     test_sites();
     test_log_settings();
     test_labels();
+    test_packs();
+    test_friends();
     test_deep();
     test_welcome_setting();
     test_messages();

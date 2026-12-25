@@ -171,7 +171,7 @@ void Ui::draw_saved(Canvas& c) {
     const std::vector<size_t> rows = history ? std::vector<size_t>{} : saved_rows();
     const int n = static_cast<int>(history ? recent_.size() : rows.size());
     // The place these belong to, with the key that leads to the others.
-    const int x = title(c, history ? "History" : "Bookmarks", "at " + Canvas::fit(font_small, store_.here().name, set_.logging() ? 80 : 120));
+    const int x = title(c, history ? "History" : "Bookmarks", "at " + Canvas::fit(font_small, store_.here().name, marks_width() ? 80 : 120));
     c.text_right(font_small, x - 5, 5, "G", kAmber);
     std::vector<std::pair<std::string, Rgb>> pills;
     for (const SavedTabAt& t : tabs) pills.push_back({t.count < 0 ? t.name : t.name + " " + std::to_string(t.count), t.kind == SavedTab::Label ? label_ink(t.name) : kAmber});

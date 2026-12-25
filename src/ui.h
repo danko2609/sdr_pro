@@ -10,6 +10,7 @@
 #include "cliplog.h"
 #include "deep.h"
 #include "engine.h"
+#include "friends.h"
 #include "geo.h"
 #include "history.h"
 #include "streets.h"
@@ -45,7 +46,7 @@ private:
     Store& store_;
     ClipLog& log_;
     Settings& set_;
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map, Welcome, Scan, Alerts, Places, Past, Stats, Lists, Deep };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map, Welcome, Scan, Alerts, Places, Past, Stats, Lists, Deep, Friends };
     enum class Entry { None, Frequency, Name, Pair, Town, Who, WhoName, Labels, LabelName, ListName, PlaceName, PlaceCopy, PlaceFar };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
@@ -461,6 +462,44 @@ private:
     View lists_from_{View::Scan};
     int list_edit_{-1}, list_naming_{-1};  // rows of the scan lists, -1 for none
     int list_row_{0}, list_top_{0};
+
+    // Friends, in friends_ui.cpp
+    enum class FriendPage { List, Add, One, Sure, Explain, Send, Gifts, Gift };
+    struct SendRow {
+        std::string name, about;
+        int kind;  // 0 this frequency, 1 what a choice stands for, 2 one bookmark
+        ScanChoice what{};
+        size_t row{0};
+    };
+    void open_friends();
+    void friends_tick();
+    void friend_news(const Friends::News& n);
+    void turn_friends(FriendPage p);
+    const Friends::Friend* friend_here() const;
+    const Friends::Gift* gift_here() const;
+    std::vector<SendRow> send_rows() const;
+    void send_row(const SendRow& r);
+    void listen_along(const Friends::Friend& f);
+    void share_toggle();
+    bool friends_shut() const;  // nothing to see but the reason why
+    void key_friends(const KeyPress& k);
+    void draw_friends(Canvas& c);
+    void draw_friend_list(Canvas& c);
+    void draw_friend_add(Canvas& c);
+    void draw_friend(Canvas& c);
+    void draw_friend_send(Canvas& c);
+    void draw_gifts(Canvas& c);
+    void draw_gift(Canvas& c);
+    int share_mark(Canvas& c, int right);
+    int marks_width() const;  // what log_mark takes at the right of a title
+    Friends friends_;
+    Friends::Look fr_;
+    FriendPage fr_page_{FriendPage::List};
+    int fr_row_{0}, fr_top_{0}, fr_list_row_{0};
+    std::string fr_id_, fr_gift_, fr_typed_;
+    bool fr_block_{false}, fr_adding_{false};
+    Pack fr_pack_;
+    enum class PackState { Coming, Good, Bad, Failed } fr_pack_state_{PackState::Coming};
 
     // The deep scan, in deep_ui.cpp
     enum class DeepPage { Setup, Where, Running, Results };
