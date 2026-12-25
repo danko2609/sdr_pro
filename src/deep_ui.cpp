@@ -11,6 +11,7 @@
 namespace {
 constexpr int kTimes[] = {5, 15, 30, 60, 120, 240, 480, 720};  // minutes
 constexpr int kTimeCount = static_cast<int>(sizeof kTimes / sizeof kTimes[0]);
+std::string whole_mhz(double f) { return std::to_string(std::lround(f / 1e6)); }
 constexpr long kQuiet = 1600;     // ms on a silent channel before going on
 constexpr long kNotice = 2500;    // to notice that somebody talks and begin a recording
 constexpr long kDigital = 5000;   // the same on a digital network, which first has to say whether a call is open
@@ -25,7 +26,7 @@ std::string time_name(int minutes) { return minutes < 60 ? std::to_string(minute
 
 std::string time_left(long s) {
     if (s < 60) return std::to_string(s) + " s left";
-    if (s < 3600) return std::to_string(s / 60 + 1) + " min left";
+    if (s < 3600) return std::to_string((s + 59) / 60) + " min left";
     return std::to_string(s / 3600) + " h " + std::to_string(s % 3600 / 60) + " min left";
 }
 
@@ -50,48 +51,102 @@ void Ui::open_deep() {
     go(View::Deep);
 }
 
-void Ui::deep_start() {
-    if (!snap_.connected) return toast("Plug in the receiver first");
-    const Band* b = deep_band_ ? &bands()[static_cast<size_t>(deep_band_ - 1)] : nullptr;
+void Ui::deep_settle() {
     if (scanner_) scanner_stop();
+    if (follow_main_ > 0) follow_back(true);
     if (dual()) dual_off();
     monitor_ = raw_ = false;
     if (!rec_path_.empty()) toggle_record();
     eng_.cancel_seek();
-    deep_back_ = set_.freq, deep_back_mode_ = set_.mode;
-    deep_.start(b ? b->lo : Source::kMin, b ? b->hi : Source::kMax, kTimes[deep_time_] * 60, millis(), static_cast<long>(std::time(nullptr)), deep_save_ != DeepKeep::Nothing);
+    stop_identify();
+    deep_back_ = set_.freq, deep_back_mode_ = set_.mode, deep_back_width_ = set_.width;
+}
+
+void Ui::deep_start() {
+    if (!snap_.connected) return toast("Plug in the receiver first");
+    DeepScan::Plan plan;
+    if (deep_bookmarks_) {
+        if (!store_.exists(deep_choice_)) deep_choice_ = {};
+        for (size_t i : store_.channels(deep_choice_)) {
+            const Bookmark& b = store_.bookmarks[i];
+            plan.channels.push_back({b.freq, b.mode, b.name});
+        }
+        if (plan.channels.empty()) return toast("There are no bookmarks in " + choice_name(deep_choice_), 2400);
+    } else {
+        plan.ranges = deep_ranges(set_.deep_off);
+        if (plan.ranges.empty()) return toast("Tick at least one band, under Where", 2400);
+        plan.skip = store_.scan_list.deep_skip;
+        if (set_.deep_known)
+            for (const Bookmark& b : store_.bookmarks) plan.skip.push_back(b.freq);
+    }
+    plan.seconds = kTimes[set_.deep_time] * 60;
+    deep_save_ = static_cast<DeepKeep>(set_.deep_keep);
+    plan.listen = deep_save_ != DeepKeep::Nothing;
+    deep_settle();
+    deep_.start(plan, millis(), static_cast<long>(std::time(nullptr)));
     deep_page_ = DeepPage::Running;
-    deep_stop_ = {};
     deep_tab_ = deep_row_ = deep_top_ = 0;
-    deep_sweep();
+    deep_held_ = deep_quiet_ = false;
+    deep_anew_ = true;
+    deep_next(millis());
     apply();
 }
 
-// The first time two sweeps, as a weak signal only counts once it was seen twice; after that one more
-// each round, for what comes and goes.
+// The person wants the receiver, for a while.
+void Ui::deep_pause(bool restore) {
+    if (!deep_on()) return;
+    deep_tidy();
+    deep_.pause(millis());
+    deep_release(restore);
+}
+
+void Ui::deep_release(bool restore) {
+    eng_.stop_scan();
+    if (deep_work_.valid()) deep_work_.wait(), deep_work_ = {};
+    if (restore) set_.freq = deep_back_, set_.mode = deep_back_mode_, set_.width = deep_back_width_;
+    if (!store_.scan.hits.empty()) take_scan();  // the engine's list was borrowed
+    else hits_.clear(), scanned_ = false, eng_.load_scan(Source::kMin, Source::kMax, {});
+    apply();
+}
+
+void Ui::deep_resume() {
+    if (!deep_.running() || !deep_.paused()) return;
+    if (!snap_.connected) return toast("Plug in the receiver first");
+    deep_held_ = false;
+    deep_settle();
+    deep_.resume(millis());
+    deep_anew_ = true;
+    deep_next(millis());
+    apply();
+}
+
+// A weak signal only counts once it was seen twice, so a list that starts empty takes two sweeps. After
+// that one more each round does, for what comes and goes.
 void Ui::deep_sweep() {
-    deep_stop_.what = DeepScan::Stop::What::Sweep;
-    const bool first = deep_.sweeps() == 0;
-    if (first) snap_.scan_pass = 0;
-    deep_pass_ = first ? 2 : snap_.scan_pass + 1;
-    eng_.start_scan(deep_.lo(), deep_.hi(), !first);
+    const bool fresh = deep_anew_ || deep_.ranges() > 1;
+    deep_anew_ = false;
+    if (fresh) snap_.scan_pass = 0;
+    deep_pass_ = fresh ? 2 : snap_.scan_pass + 1;
+    deep_seen_ = 0;
+    eng_.start_scan(deep_stop_.lo, deep_stop_.hi, !fresh);
 }
 
 // Finished, or stopped by the person: what was found so far is kept.
 void Ui::deep_end(const std::string& why) {
-    const bool was = deep_.running();
-    if (was) deep_tidy();
+    const bool was = deep_.running() || !why.empty(), paused = deep_.paused();
+    if (was && !paused) deep_tidy();
     deep_.stop(millis());
-    eng_.stop_scan();
-    if (deep_work_.valid()) deep_work_.wait(), deep_work_ = {};
-    set_.freq = deep_back_, set_.mode = deep_back_mode_;
-    if (!store_.scan.hits.empty()) take_scan();  // the engine's list was borrowed
-    else hits_.clear(), scanned_ = false, eng_.load_scan(Source::kMin, Source::kMax, {});
+    deep_held_ = false;
+    if (!paused) deep_release(true);
     deep_page_ = DeepPage::Results;
     deep_stop_ = {};
     if (!deep_.save(store_.site_file("deepscan.tsv"))) toast("Couldn't save the results. Is the card full?", 3000);
-    else if (was || !why.empty()) toast(why.empty() ? "Stopped. What was found is kept." : why, 2600);
-    if (set_.chime && !why.empty()) eng_.chime();
+    else if (was) toast(why.empty() ? "Stopped. What was found is kept." : why, 2600);
+    if (!why.empty()) {
+        if (set_.chime) eng_.chime();
+        if (view_ == View::Explore) go(View::Deep);
+        deep_quiet_ = true;
+    }
     apply();
 }
 
@@ -99,7 +154,7 @@ void Ui::deep_end(const std::string& why) {
 void Ui::deep_tidy() {
     if (deep_save_ != DeepKeep::Voices) return;
     for (const Clip& x : clips_)
-        if (x.when >= deep_.when() && x.tag == Tag::None && x.who.empty() &&
+        if (x.when >= deep_.when() && !set_.logs(x.freq) && x.tag == Tag::None && x.who.empty() &&
             std::any_of(messages_.all().begin(), messages_.all().end(), [&](const MessageLog::Entry& e) { return e.saved && e.m.time >= deep_.when() && MessageLog::same(e.m.freq, x.freq); }))
             log_.remove(x.id);
 }
@@ -122,7 +177,7 @@ void Ui::deep_next(long now) {
 
 // Whether a message that just came goes into the log.
 bool Ui::deep_saves(const Message& m) const {
-    if (!deep_.running() || deep_save_ == DeepKeep::Nothing || deep_stop_.what == DeepScan::Stop::What::Sweep || std::fabs(m.freq - deep_look_.freq) > 30e3) return false;
+    if (!deep_on() || deep_save_ == DeepKeep::Nothing || deep_stop_.what == DeepScan::Stop::What::Sweep || std::fabs(m.freq - deep_look_.freq) > 30e3) return false;
     int here = 0, all = 0;
     for (const MessageLog::Entry& e : messages_.all())
         if (e.saved && e.m.time >= deep_.when()) ++all, here += MessageLog::same(e.m.freq, m.freq);
@@ -140,14 +195,20 @@ bool Ui::deep_records() const {
     return here < kClips && all < kAllClips;
 }
 
+int Ui::deep_kept_all() {
+    int n = 0;
+    for (const Kept& k : deep_kept()) n += k.clips + k.messages;
+    return n;
+}
+
 const std::vector<Ui::Kept>& Ui::deep_kept() {
     const auto& finds = deep_.finds();
-    const std::string key = std::to_string(clips_version_) + " " + std::to_string(messages_.version()) + " " + std::to_string(deep_.when()) + " " + std::to_string(finds.size()) + " " + std::to_string(deep_.seconds());
+    const std::string key = std::to_string(clips_version_) + " " + std::to_string(messages_.version()) + " " + std::to_string(deep_.when()) + " " + std::to_string(finds.size()) + " " + std::to_string(deep_.running());
     if (key == deep_kept_key_) return deep_kept_;
     deep_kept_key_ = key;
     deep_kept_.assign(finds.size(), {});
     const auto at = [&](double f, long when) -> Kept* {
-        if (when < deep_.when() || when > deep_.when() + deep_.seconds() + 5) return nullptr;
+        if (when < deep_.when() || when > deep_.when() + (deep_.running() ? 1L << 30 : deep_.span()) + 5) return nullptr;
         size_t best = finds.size();
         for (size_t i = 0; i < finds.size(); ++i)
             if (!finds[i].wide && std::fabs(finds[i].freq - f) < (best < finds.size() ? std::fabs(finds[best].freq - f) : 5e3)) best = i;
@@ -171,7 +232,7 @@ std::vector<Ui::DeepTab> Ui::deep_tabs() {
 }
 
 void Ui::deep_message(const Message& m) {
-    if (!deep_.running() || deep_stop_.what == DeepScan::Stop::What::Sweep || std::fabs(m.freq - deep_look_.freq) > 30e3) return;
+    if (!deep_on() || deep_stop_.what == DeepScan::Stop::What::Sweep || std::fabs(m.freq - deep_look_.freq) > 30e3) return;
     for (const char* net : {"DMR", "TETRA", "NXDN", "dPMR"})  // "TETRA data" as well: people talk there too
         if (m.kind.rfind(net, 0) == 0) return;
     const bool first = deep_look_.message.empty();
@@ -181,6 +242,11 @@ void Ui::deep_message(const Message& m) {
 
 void Ui::deep_tick(long now, bool fresh) {
     if (!deep_.running()) return;
+    // While something is played it waits, and goes on by itself.
+    const bool hold = clip_playing_ || (view_ == View::Learn && page_ >= Page::Hear) || (view_ == View::Map && (map_page_ == MapPage::Turn || map_page_ == MapPage::Source || (map_page_ == MapPage::Where && (where_for_turn_ || where_for_level_))));
+    if (hold && deep_on()) deep_pause(true), deep_held_ = true, apply();
+    else if (!hold && deep_held_) deep_resume();
+    if (deep_.paused() || !deep_.running()) return;
     if (now > animate_at_ + 200) dirty_ = true;
     using What = DeepScan::Stop::What;
     if (!snap_.connected || snap_.calibrating) {
@@ -202,7 +268,7 @@ void Ui::deep_tick(long now, bool fresh) {
             }
         }
         if (deep_.left(now) <= 0) {  // the time was up in the middle of a sweep
-            if (deep_.sweeps() == 0) {
+            if (deep_.finds().empty()) {
                 std::vector<ScanHit> hits;
                 eng_.scan_data(deep_now_, deep_peak_, hits);
                 deep_.found(hits);
@@ -310,29 +376,45 @@ bool Ui::deep_keep(const DeepFind& f) {
 void Ui::key_deep(const KeyPress& k) {
     const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
     const bool back = k.key == Key::Esc || k.key == Key::Backspace;
+    if (deep_page_ == DeepPage::Where) return key_deep_where(k);
     if (deep_page_ == DeepPage::Running) {
-        if (k.repeat || (!back && k.key != Key::Enter)) return;
+        if (k.repeat) return;
+        if (back) {
+            return go(View::Explore);  // it goes on, and says so there
+        }
+        if (k.key == Key::Enter) return deep_on() ? deep_pause(true) : deep_resume();
+        if (ch == 'r') return void((deep_page_ = DeepPage::Results, deep_tab_ = deep_row_ = deep_top_ = 0));
+        if (ch != 's') return;
         if (millis() < delete_until_) {
             delete_until_ = 0;
             return deep_end("");
         }
         delete_until_ = millis() + 3000;
-        return toast("Again to stop. What was found stays.", 3000);
+        return toast("S again ends it. What was found stays.", 3000);
     }
     if (deep_page_ == DeepPage::Setup) {
         if (back) return deep_.when() ? void(deep_page_ = DeepPage::Results) : go(View::Explore);
-        const int n = static_cast<int>(bands().size()) + 1;
-        if (k.key == Key::Up || k.key == Key::Down) deep_row_ = (std::clamp(deep_row_, 0, 2) + (k.key == Key::Down ? 1 : 2)) % 3;
+        const int n = deep_bookmarks_ ? 3 : 4;  // what is saved can't be left out when it is what is scanned
+        deep_row_ = std::clamp(deep_row_, 0, n - 1);
+        const int what = deep_bookmarks_ && deep_row_ == 2 ? 3 : deep_row_;
+        if (k.key == Key::Up || k.key == Key::Down) deep_row_ = (deep_row_ + (k.key == Key::Down ? 1 : n - 1)) % n;
+        else if (k.key == Key::Enter && what == 1) deep_page_ = DeepPage::Where, deep_where_row_ = deep_where_top_ = 0;
         else if (k.key == Key::Left || k.key == Key::Right) {
             const int d = k.key == Key::Right ? 1 : -1;
-            if (deep_row_ == 0) deep_time_ = std::clamp(deep_time_ + d, 0, kTimeCount - 1);
-            else if (deep_row_ == 1) deep_band_ = (deep_band_ + d + n) % n;
-            else deep_save_ = static_cast<DeepKeep>((static_cast<int>(deep_save_) + d + 3) % 3);
-        } else if (k.key == Key::Enter) deep_start();
+            if (what == 0) set_.deep_time = std::clamp(set_.deep_time + d, 0, kTimeCount - 1);
+            else if (what == 1) deep_page_ = DeepPage::Where, deep_where_row_ = deep_where_top_ = 0;
+            else if (what == 2) set_.deep_known = !set_.deep_known;
+            else set_.deep_keep = (set_.deep_keep + d + 3) % 3;
+            settings_at_ = millis() + 1500;
+        } else if (ch == 'd' && what == 2 && !store_.scan_list.deep_skip.empty()) {
+            store_.scan_list.deep_skip.clear();
+            store_.save_scan_list();
+            toast("Nothing is skipped any more", 1800);
+        } else if (!k.repeat && (k.key == Key::Enter || ch == 's')) deep_start();
         return;
     }
-    if (back) return go(View::Explore);
-    if (ch == 'n' || ch == 'r') return void((deep_page_ = DeepPage::Setup, deep_row_ = 0));
+    if (back) return deep_.running() ? void(deep_page_ = DeepPage::Running) : go(View::Explore);
+    if (ch == 'n' && !deep_.running()) return void((deep_page_ = DeepPage::Setup, deep_row_ = 0));
     const int tabs = static_cast<int>(deep_tabs().size());
     if (k.key == Key::Left || k.key == Key::Right) {
         deep_tab_ = (deep_tab_ + (k.key == Key::Right ? 1 : tabs - 1)) % tabs;
@@ -359,6 +441,13 @@ void Ui::key_deep(const KeyPress& k) {
         set_.step = std::min(band_at(f.freq).step, 1e6);
         tune(f.freq, false);
         toast("Tab, then D goes back to the results", 2000);
+    } else if (ch == 's') {
+        std::vector<double>& skip = store_.scan_list.deep_skip;
+        const bool was = deep_skipped(f.freq);
+        if (was) skip.erase(std::remove_if(skip.begin(), skip.end(), [&](double x) { return std::fabs(x - f.freq) < 2e3; }), skip.end());
+        else skip.push_back(f.freq);
+        store_.save_scan_list();
+        toast(was ? "In the next deep scan again" : "Left out of deep scans from now on", 2000);
     } else if (ch == 'k') {
         const bool kept = deep_keep(f);
         if (!store_.save_bookmarks()) return toast("Couldn't save the bookmark");
@@ -380,43 +469,62 @@ void Ui::draw_deep(Canvas& c) {
     const long now = millis();
     if (deep_page_ == DeepPage::Setup) {
         title(c, "Deep scan", "at " + Canvas::fit(font_small, store_.here().name, 90));
-        c.paragraph(font_small, 8, 23, 304, 13, 3, "Leave it running. It sweeps, goes to each signal, works out what it is, and gives you a list you can save with labels.", kText);
-        const Band* b = deep_band_ ? &bands()[static_cast<size_t>(deep_band_ - 1)] : nullptr;
+        static const char* names[] = {"How long", "Where", "Leave out", "Keep in the log"};
         static const char* keeps[] = {"Nothing", "Messages", "Messages and voices"};
-        const std::string value[] = {time_name(kTimes[deep_time_]), b ? b->name : "Everything, 50 to 948 MHz", keeps[static_cast<int>(deep_save_)]};
-        static const char* names[] = {"How long", "Where", "Keep in the log"};
-        deep_row_ = std::clamp(deep_row_, 0, 2);
-        for (int i = 0; i < 3; ++i) {
-            const int y = 53 + i * 22;
+        const std::string value[] = {time_name(kTimes[set_.deep_time]), deep_where_name(), set_.deep_known ? "What I have saved" : "Nothing", keeps[set_.deep_keep]};
+        const int n = deep_bookmarks_ ? 3 : 4;
+        deep_row_ = std::clamp(deep_row_, 0, n - 1);
+        int what = 0;
+        for (int i = 0; i < n; ++i) {
+            const int y = 25 + i * 23, w = deep_bookmarks_ && i == 2 ? 3 : i;
             const bool on = i == deep_row_;
+            if (on) what = w;
             c.round_rect(8, y, 304, 20, 6, on ? 0x1D2748 : kPanel);
-            c.text(font_body, 16, y + 2, names[i], kText);
-            c.text_right(font_body, 304, y + 2, on ? I_LEFT " " + value[i] + " " I_RIGHT : value[i], kAmber);
+            c.text(font_body, 16, y + 2, names[w], kText);
+            const std::string v = Canvas::fit(font_body, value[w], 190);
+            c.text_right(font_body, 304, y + 2, !on ? v : w == 1 ? v + " " I_RIGHT : I_LEFT " " + v + " " I_RIGHT, kAmber);
         }
-        const double span = b ? b->hi - b->lo : Source::kMax - Source::kMin;
-        const bool tight = span > 200e6 && kTimes[deep_time_] < 15;
-        if (deep_row_ == 2) {
+        std::string note;
+        Rgb ink = kDim;
+        if (what == 0) {
+            double span = 0;
+            for (const auto& [lo, hi] : deep_ranges(set_.deep_off)) span += hi - lo;
+            const bool tight = !deep_bookmarks_ && span > 200e6 && kTimes[set_.deep_time] < 15;
+            if (tight) ink = kAmber;
+            note = tight ? "So much in " + time_name(kTimes[set_.deep_time]) + " is only a first look. 30 minutes or more finds much more." : kTimes[set_.deep_time] >= 60 ? "It works out what each signal is, and you can do other things meanwhile. Keep the Cardputer plugged in." : "It works out what each signal is, and you can do other things meanwhile. Longer finds more.";
+        } else if (what == 1) {
+            note = deep_bookmarks_ ? "It goes round these and looks for nothing new. Enter chooses others, or bands." : "Enter opens the list of bands. There you can also choose your bookmarks, a label or a scan list.";
+        } else if (what == 2) {
+            const size_t skipped = store_.scan_list.deep_skip.size();
+            note = set_.deep_known ? counted(store_.bookmarks.size(), "bookmark is", "bookmarks are") + " passed over, so only what is new to you is listed." : "Your bookmarks are looked at like everything else.";
+            if (skipped) note += " So " + std::string(skipped == 1 ? "is " : "are ") + std::to_string(skipped) + " you skipped: D forgets " + (skipped == 1 ? "it." : "them.");
+        } else {
             static const char* notes[] = {"Only what each signal is. Nothing that is said or sent there is saved.", "What can be read is saved: sensors, ships, pagers, who calls whom. It is listed with each signal.",
                                           "Talking is recorded too, up to 5 times on each signal. When the log is full, the oldest make room."};
-            c.paragraph(font_small, 8, 123, 304, 13, 2, notes[static_cast<int>(deep_save_)], kDim);
-        } else c.paragraph(font_small, 8, 123, 304, 13, 2, tight ? "Everything in 5 minutes is only a first look. 30 minutes or more finds much more." : kTimes[deep_time_] >= 60 ? "The longer it runs, the more it catches of what only talks now and then. Keep the Cardputer plugged in." : "The longer it runs, the more it catches of what only talks now and then.", tight ? kAmber : kDim);
-        return hints(c, I_ENTER " Start|" I_UP I_DOWN " Choose|" I_LEFT I_RIGHT " Change|Esc Back");
+            note = notes[set_.deep_keep];
+        }
+        c.paragraph(font_small, 8, 121, 304, 13, 2, note, ink);
+        return hints(c, what == 1 ? I_ENTER " Choose|S Start|" I_UP I_DOWN " Pick|Esc Back" : I_ENTER " Start|" I_UP I_DOWN " Pick|" I_LEFT I_RIGHT " Change|Esc Back");
     }
+    if (deep_page_ == DeepPage::Where) return draw_deep_where(c);
     const auto kinds = deep_.labels();
     const int count = static_cast<int>(deep_.finds().size());
     if (deep_page_ == DeepPage::Running) {
-        title(c, "Deep scan", time_left(deep_.left(now)));
+        title(c, "Deep scan", deep_.paused() ? "waiting, " + time_left(deep_.left(now)) : time_left(deep_.left(now)));
         c.round_rect(8, 24, 304, 5, 2, kLine);
         c.round_rect(8, 24, std::max(5, static_cast<int>(304 * deep_.progress(now))), 5, 2, kAmber);
         c.round_rect(8, 34, 304, 34, 7, kPanel);
         using What = DeepScan::Stop::What;
         const bool sweep = deep_stop_.what == What::Sweep;
-        if (snap_.calibrating) {
+        if (deep_.paused()) {
+            c.text(font_body, 16, 36, "Waiting: the receiver is yours", kText);
+            c.text(font_small, 16, 52, "Enter goes on where it was", kDim);
+        } else if (snap_.calibrating) {
             c.text(font_body, 16, 36, "Checking the tuning", kText);
             c.text(font_small, 16, 52, "On a phone mast, about two seconds", kDim);
         } else if (sweep) {
             const std::string at = fmt("%.0f MHz", snap_.scan_at / 1e6);
-            c.text(font_body, 16, 36, deep_.sweeps() ? "Sweeping again, for what comes and goes" : "Sweeping: " + signals(deep_seen_) + " so far", kText);
+            c.text(font_body, 16, 36, (deep_.sweeps() ? "Again: " : "Sweeping: ") + std::string(band_at(snap_.scan_at).name), kText);
             c.text_right(font_small, 304, 52, at, kAmber);
             const double lo = snap_.scan_lo, hi = std::max(snap_.scan_hi, lo + 1);
             c.round_rect(16, 57, 220, 3, 1, kLine);
@@ -431,12 +539,10 @@ void Ui::draw_deep(Canvas& c) {
         }
         if (count) c.text(font_small, 8, 73, signals(count) + ", " + std::to_string(deep_.known()) + " recognised", kText);
         if (deep_save_ != DeepKeep::Nothing) {
-            int clips = 0, notes = 0;
-            for (const Kept& k : deep_kept()) clips += k.clips, notes += k.messages;
-            const std::string s = "LOG " + std::to_string(clips + notes);
+            const std::string s = "LOG " + std::to_string(deep_kept_all());
             pill(c, 312 - pill_width(s), 73, s, kRose, kInk);
         }
-        if (!count) c.text(font_small, 8, 73, "The first signals are gone to after two sweeps", kDim);
+        if (!count) c.text(font_small, 8, 73, "Signals are gone to once the sweep is done", kDim);
         int x = 8, y = 90;
         for (const auto& [label, n] : kinds) {
             const std::string s = label + " " + std::to_string(n);
@@ -444,7 +550,7 @@ void Ui::draw_deep(Canvas& c) {
             if (y > 142) break;
             x = pill(c, x, y, s, label_ink(label), kInk) + 5;
         }
-        return hints(c, I_ENTER " Finish now");
+        return hints(c, std::string(I_ENTER) + (deep_.paused() ? " Go on" : " Wait") + "|S Stop|R Found so far|Esc " + (deep_.paused() ? "Back" : "In background"));
     }
     title(c, "Deep scan", std::to_string(deep_.known()) + " of " + signals(count) + " recognised");
     std::vector<std::pair<std::string, Rgb>> tabs;
@@ -453,7 +559,8 @@ void Ui::draw_deep(Canvas& c) {
     tab_row(c, 22, tabs, deep_tab_);
     const std::vector<int> rows = deep_rows();
     if (rows.empty()) {
-        c.text(font_body, 10, 56, "Nothing found", kText);
+        c.text(font_body, 10, 56, deep_.running() ? "Nothing yet" : "Nothing found", kText);
+        if (deep_.running()) return hints(c, "Esc Back");
         c.paragraph(font_small, 10, 74, 300, 13, 3, "Try a longer time, or put the antenna up higher and away from the Cardputer.", kDim);
         return hints(c, "N New scan|Esc Back");
     }
@@ -469,21 +576,127 @@ void Ui::draw_deep(Canvas& c) {
         c.text_right(font_mono, 78, y + 2, fmt(f.wide ? "%.0f" : "%.4f", f.freq / 1e6), kAmber);
         const bool saved = store_.find_bookmark(f.freq, 2e3) >= 0;
         const Kept& in = kept[static_cast<size_t>(rows[static_cast<size_t>(deep_top_ + r)])];
-        const std::string tail = in.any() ? std::to_string(in.clips + in.messages) + " kept" : saved ? "saved" : f.sure >= 90 ? "certain" : f.sure >= 60 ? "likely" : f.heard ? "not sure" : f.visits ? "was gone" : "not gone to";
-        c.text_right(font_small, 312, y + 2, tail, in.any() ? kRose : saved ? kSky : f.sure >= 90 ? kMint : kDim);
+        const int mark = store_.find_bookmark(f.freq, 2e3);
+        const std::string tail = deep_skipped(f.freq) ? "skipped" : in.any() ? std::to_string(in.clips + in.messages) + " kept" : saved && !deep_.from_channels() ? "saved" : f.sure >= 90 ? "certain" : f.sure >= 60 ? "likely" : f.heard ? "not sure" : f.visits ? "was gone" : "not gone to";
+        c.text_right(font_small, 312, y + 2, tail, deep_skipped(f.freq) ? kDim : in.any() ? kRose : saved && !deep_.from_channels() ? kSky : f.sure >= 90 ? kMint : kDim);
         c.disc(90, static_cast<float>(y) + 8.5f, 3, label_ink(f.label));
-        c.text(font_body, 99, y, Canvas::fit(font_body, f.name, 206 - Canvas::width(font_small, tail)), f.known() ? kText : kDim);
+        c.text(font_body, 99, y, Canvas::fit(font_body, mark >= 0 ? store_.bookmarks[static_cast<size_t>(mark)].name : f.name, 206 - Canvas::width(font_small, tail)), f.known() ? kText : kDim);
     }
     // One line more about the one picked.
     const DeepFind& f = deep_.finds()[static_cast<size_t>(rows[static_cast<size_t>(deep_row_)])];
     c.rect(8, 131, 304, 1, kLine);
     std::string about = f.detail.empty() ? band_at(f.freq).name : f.detail;
-    if (!f.heard && f.visits) about = "Seen by the sweep, but silent each time it was gone to";
+    if (f.known() && store_.find_bookmark(f.freq, 2e3) >= 0 && f.name != store_.bookmarks[static_cast<size_t>(store_.find_bookmark(f.freq, 2e3))].name) about = f.name + ", " + about;
+    if (!f.heard && f.visits && !f.wide) about = deep_.from_channels() ? "Silent each time it was gone to" : "Seen by the sweep, but silent each time it was gone to";
     const Kept& in = kept[static_cast<size_t>(rows[static_cast<size_t>(deep_row_)])];
     if (in.any()) about = kept_words(in.clips, in.messages);
     c.text(font_small, 8, 136, Canvas::fit(font_small, about, 200), in.any() ? kText : kDim);
     const long age = static_cast<long>(std::time(nullptr)) - deep_.when();
-    c.text_right(font_small, 312, 136, (deep_.seconds() < 60 ? std::to_string(deep_.seconds()) + " s, " : std::to_string(deep_.seconds() / 60) + " min, ") + ago(age), kDim);
-    if (in.any()) return hints(c, I_ENTER " Open|T Tune|A Save all|K Save one|" I_LEFT I_RIGHT " Kind|Esc Back");
-    hints(c, I_ENTER " Listen|A Save all|K Save one|" I_LEFT I_RIGHT " Kind|N New scan|Esc Back");
+    c.text_right(font_small, 312, 136, deep_.running() ? "so far" : (deep_.seconds() < 60 ? std::to_string(deep_.seconds()) + " s, " : std::to_string(deep_.seconds() / 60) + " min, ") + ago(age), kDim);
+    if (in.any()) return hints(c, I_ENTER " Open|T Tune|A Save all|K Save|S Skip|Esc Back");
+    hints(c, std::string(I_ENTER) + " Listen|A Save all|K Save|S Skip|" + (deep_.running() ? "" : "N New|") + "Esc Back");
+}
+
+// ---------------------------------------------------------------- where
+
+std::string Ui::deep_where_name() const {
+    if (deep_bookmarks_) return (deep_choice_.kind == ScanChoice::Kind::Label ? "Label " : "") + choice_name(deep_choice_);
+    const size_t all = bands().size() + 1, off = set_.deep_off.size();
+    if (!off) return "Everything";
+    if (off == 1) return "All but " + set_.deep_off[0];
+    if (off + 1 < all) return std::to_string(all - off) + " of " + std::to_string(all) + " bands";
+    if (off >= all) return "No band";
+    for (const Band& b : bands())
+        if (std::find(set_.deep_off.begin(), set_.deep_off.end(), b.name) == set_.deep_off.end()) return b.name;
+    return kBetween;
+}
+
+bool Ui::deep_skipped(double f) const {
+    const auto& skip = store_.scan_list.deep_skip;
+    return std::any_of(skip.begin(), skip.end(), [&](double x) { return std::fabs(x - f) < 2e3; });
+}
+
+void Ui::key_deep_where(const KeyPress& k) {
+    const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
+    if (k.key == Key::Esc || k.key == Key::Backspace) return void(deep_page_ = DeepPage::Setup);
+    if (k.key == Key::Left || k.key == Key::Right) {
+        deep_bookmarks_ = !deep_bookmarks_;
+        deep_where_row_ = deep_where_top_ = 0;
+        return;
+    }
+    const auto choices = scan_choices();
+    const int n = deep_bookmarks_ ? static_cast<int>(choices.size()) : static_cast<int>(bands().size()) + 2;
+    deep_where_row_ = std::clamp(deep_where_row_, 0, n - 1);
+    if (k.key == Key::Up) return void(deep_where_row_ = (deep_where_row_ + n - 1) % n);
+    if (k.key == Key::Down) return void(deep_where_row_ = (deep_where_row_ + 1) % n);
+    if (k.repeat || (k.key != Key::Enter && ch != ' ')) return;
+    if (deep_bookmarks_) {
+        deep_choice_ = choices[static_cast<size_t>(deep_where_row_)];
+        deep_page_ = DeepPage::Setup;
+        return;
+    }
+    std::vector<std::string>& off = set_.deep_off;
+    settings_at_ = millis() + 1500;
+    if (!deep_where_row_) {  // all of them, or none to start picking from
+        const bool none = off.empty();
+        off.clear();
+        if (!none) return;
+        for (const Band& b : bands()) off.push_back(b.name);
+        off.push_back(kBetween);
+        return;
+    }
+    const std::string name = deep_where_row_ <= static_cast<int>(bands().size()) ? bands()[static_cast<size_t>(deep_where_row_ - 1)].name : kBetween;
+    const auto at = std::find(off.begin(), off.end(), name);
+    if (at == off.end()) off.push_back(name);
+    else off.erase(at);
+}
+
+void Ui::draw_deep_where(Canvas& c) {
+    title(c, "Where to scan", deep_where_name());
+    tab_row(c, 22, {{"Bands", kAmber}, {"My bookmarks", kSky}}, deep_bookmarks_);
+    constexpr int shown = 6, row_h = 18;
+    const auto choices = scan_choices();
+    const int n = deep_bookmarks_ ? static_cast<int>(choices.size()) : static_cast<int>(bands().size()) + 2;
+    deep_where_row_ = std::clamp(deep_where_row_, 0, n - 1);
+    deep_where_top_ = scroll_to(deep_where_row_, deep_where_top_, shown);
+    const std::vector<std::string>& off = set_.deep_off;
+    for (int r = 0; r < shown && deep_where_top_ + r < n; ++r) {
+        const int i = deep_where_top_ + r, y = 40 + r * row_h;
+        if (i == deep_where_row_) c.round_rect(4, y, 312, row_h - 1, 6, kPanel);
+        if (deep_bookmarks_) {
+            const ScanChoice& w = choices[static_cast<size_t>(i)];
+            c.ring(17, static_cast<float>(y) + 8.5f, 5, 1.5f, kDim);
+            if (w == deep_choice_) c.disc(17, static_cast<float>(y) + 8.5f, 3, kMint);
+            c.text(font_body, 30, y, Canvas::fit(font_body, choice_name(w), 170), w.kind == ScanChoice::Kind::Label ? label_ink(w.name) : kText);
+            c.text_right(font_small, 312, y + 2, std::string(w.kind == ScanChoice::Kind::Label ? "label, " : w.kind == ScanChoice::Kind::List ? "scan list, " : "") + counted(store_.channels(w).size(), "channel", "channels"), kDim);
+            continue;
+        }
+        const Band* b = i && i <= static_cast<int>(bands().size()) ? &bands()[static_cast<size_t>(i - 1)] : nullptr;
+        const std::string name = !i ? "All bands" : b ? b->name : kBetween;
+        tick_box(c, 11, y + 3, i ? std::find(off.begin(), off.end(), name) == off.end() : off.empty(), kAmber);
+        c.text(font_body, 30, y, name, kText);
+        c.text_right(font_small, 312, y + 2, !i ? "all or none" : b ? whole_mhz(b->lo) + " to " + whole_mhz(b->hi) + " MHz" : "what has no band here", kDim);
+    }
+    hints(c, std::string(I_ENTER) + (deep_bookmarks_ ? " Choose|" : " Tick|") + I_LEFT I_RIGHT + (deep_bookmarks_ ? " Bands|" : " My bookmarks|") + I_UP I_DOWN " Pick|Esc Done");
+}
+
+// In place of the listening screen while the scan has the receiver.
+void Ui::draw_deep_card(Canvas& c) {
+    const long now = millis();
+    title(c, "Deep scan is running", time_left(deep_.left(now)));
+    c.round_rect(8, 26, 304, 5, 2, kLine);
+    c.round_rect(8, 26, std::max(5, static_cast<int>(304 * deep_.progress(now))), 5, 2, kAmber);
+    const float at = static_cast<float>(now % 2600) / 2600;
+    for (int i = 0; i < 38; ++i) {  // a sweep going over a band
+        const float x = static_cast<float>(i) / 37, near = std::max(0.f, 1 - std::fabs(x - at) * 7);
+        const int tall = 4 + static_cast<int>(18 * std::fabs(std::sin(static_cast<float>(i) * 1.7f)) * (0.35f + 0.65f * near));
+        c.round_rect(10 + i * 8, 64 - tall, 4, tall, 1, near > 0.05f ? kAmber : kLine);
+    }
+    c.text(font_body, 10, 74, signals(static_cast<int>(deep_.finds().size())) + " found, " + std::to_string(deep_.known()) + " recognised", kText);
+    if (deep_save_ != DeepKeep::Nothing) {
+        const std::string s = "LOG " + std::to_string(deep_kept_all());
+        pill(c, 312 - pill_width(s), 75, s, kRose, kInk);
+    }
+    c.paragraph(font_small, 10, 94, 300, 13, 4, "The log, bookmarks, the map and Learn work meanwhile. To listen to something the scan has to wait, as there is one receiver: Enter does that.", kDim);
+    hints(c, I_ENTER " Listen|Tab~D Show it|L Bookmarks|J Log|Tab Keys");
 }

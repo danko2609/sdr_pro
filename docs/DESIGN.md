@@ -117,6 +117,10 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
   `deepscan.tsv`, never what was said or who sent it, because the file is backed up. What the person chose to keep goes into the
   ordinary log, and the results find it there by frequency and time. Then signals already known are visited as well, those
   gone to least first, and each gives at most 5 recordings and 20 messages, so a busy one leaves room for the others.
+- The deep scan runs on while other screens are open, inside the app only: no `background` permission. `deep_on()` says that it
+  has the receiver. Whatever needs the receiver pauses it, and its clock with it; playing a recording only holds it. While it
+  runs, `mine()` is the frequency the person had tuned to, since `set_.freq` is where the scan is. When it ends by itself the
+  radio stays quiet until the person goes back to listening. The bands left out are saved by name, so a new band is swept.
 - `scan_ui` draws the scanner, the list and the alert that comes up over other screens.
 - `meteor` feeds the 240 kS/s channel to dbdexter's meteor_demod and meteor_decode (src/meteor, MIT) on a thread
   of their own: offset QPSK at 72k (or 80k interleaved), differential decoding, Viterbi, Reed-Solomon and the

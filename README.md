@@ -21,7 +21,7 @@ finds signals by itself, says what they probably are, and lets you listen.
 | ![The scanner](docs/screenshots/scanner.png) | ![An alert](docs/screenshots/alert.png) |
 | ![Groups, radios and callsigns](docs/screenshots/alerts.png) | ![Bookmarks with labels](docs/screenshots/bookmarks.png) |
 | ![Choosing what to scan](docs/screenshots/what_to_scan.png) | ![A deep scan](docs/screenshots/deep.png) |
-| ![Following a TETRA call](docs/screenshots/follow.png) | |
+| ![Following a TETRA call](docs/screenshots/follow.png) | ![Bands for the deep scan](docs/screenshots/deep_where.png) |
 
 Screenshots are from the built-in simulator; the callsigns and stations in them are made up.
 
@@ -82,10 +82,13 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 - **Listen**: FM stereo with station names (RDS), narrow FM with CTCSS tones, AM, USB, LSB and CW. Record to WAV.
 - **Bookmarks with labels**: T gives a bookmark labels of your own, such as Air or Work, and each label is a list of its own at
   the top of Bookmarks. Next to them is the history of everything the app found.
-- **Deep scan**: Tab, then D. Say how long it may run (5 minutes to 12 hours) and where. It sweeps, goes to each signal, works
+- **Deep scan**: Tab, then D. Say how long it may run (5 minutes to 12 hours) and where: tick the bands you want, or let it go round
+  your bookmarks, one label or a scan list. What you have saved is left out unless you say otherwise, and S in the results
+  leaves a signal out for good. It sweeps, goes to each signal, works
   out what it is, and comes back to what it could not tell. K saves a find as a bookmark, A saves all it recognised, with a
   label for each kind. It can also keep what it hears: decoded messages, or messages and voices, go into the log and are listed
-  with each signal in the results. That is off until you choose it.
+  with each signal in the results. That is off until you choose it. Esc leaves it running behind the other screens. There is
+  one receiver, so it waits while you listen, play a recording or use Discover, and closing the app ends it.
 - **Alerts**: put a talkgroup, a radio number or a callsign on a list (Tab, then A), and the app plays two notes and shows
   who it is when it comes on the air on a channel being received. Callsigns work for APRS, ships, aircraft and DMR.
   A on a bookmark does the same for a frequency.

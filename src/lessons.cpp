@@ -424,9 +424,11 @@ const std::vector<Chapter>& chapters() {
                 {S::AppFollow, 3, "Tab, then E switches following off, and you stay where you tuned. The screen still says where the calls are."}},
                 "What shows that two channels are one network?", {"They are close", "Network and colour code", "They sound alike"}, 1, "Both are sent all the time. Being close proves nothing."},
             {"appdeep", "Deep scan", "deep scan identify everything automatic discover find", {
-                {S::AppDeep, 0, "Tab, then D. Say how long and where, and leave it alone. First it sweeps to see what is on the air."},
+                {S::AppDeep, 0, "Tab, then D. Say how long and where, and start it. First it sweeps to see what is on the air."},
+                {S::AppDeep, 0, "Under Where you tick the bands you want, so FM radio can stay out. Or let it go round your bookmarks or one label."},
                 {S::AppDeep, 1, "Then it goes to each signal and works out what it is. Unclear ones get another visit in the next round."},
                 {S::AppDeep, 3, "It can keep what it hears as well. Under Keep in the log, choose messages, or voices too. Enter on a signal opens them."},
+                {S::AppDeep, 1, "Esc leaves it running while you read or look at the map. Enter makes it wait when you want to listen yourself."},
                 {S::AppDeep, 2, "At the end A saves all it recognised as bookmarks, each with a label of its kind, ready to be scanned."}},
                 "Why give a deep scan more time?", {"It plays louder", "It saves power", "Some talk only rarely"}, 2, "A radio that talks once an hour is only found by somebody still listening."}}},
     };

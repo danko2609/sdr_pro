@@ -140,29 +140,86 @@ DeepAnswer deep_answer(const DeepLook& k) {
     return a;
 }
 
-void DeepScan::start(double lo, double hi, int seconds, long now, long unix_time, bool listen) {
-    finds_.clear(), queue_.clear(), again_.clear(), full_.clear(), spots_.clear();
-    listen_ = listen;
-    lo_ = lo, hi_ = hi, seconds_ = seconds, when_ = unix_time;
-    began_ = now, ended_ = 0, sweeps_ = 0;
-    for (double f : kSpots)
-        if (f >= lo && f <= hi) spots_.push_back(f);
+const char* const kBetween = "Between the bands";
+
+std::vector<std::pair<double, double>> deep_ranges(const std::vector<std::string>& off) {
+    std::vector<double> edges{Source::kMin, Source::kMax};
+    for (const Band& b : bands())
+        for (double f : {b.lo, b.hi})
+            if (f > Source::kMin && f < Source::kMax) edges.push_back(f);
+    std::sort(edges.begin(), edges.end());
+    std::vector<std::pair<double, double>> v;
+    for (size_t i = 0; i + 1 < edges.size(); ++i) {
+        const double lo = edges[i], hi = edges[i + 1];
+        if (hi - lo < 1) continue;
+        // Where bands overlap the narrower one counts, as everywhere else.
+        const Band& b = band_at((lo + hi) / 2);
+        const bool listed = std::any_of(bands().begin(), bands().end(), [&](const Band& x) { return &x == &b; });
+        if (std::find(off.begin(), off.end(), listed ? b.name : kBetween) != off.end()) continue;
+        if (!v.empty() && lo - v.back().second < 1) v.back().second = hi;
+        else v.push_back({lo, hi});
+    }
+    return v;
+}
+
+void DeepScan::start(const Plan& p, long now, long unix_time) {
+    *this = DeepScan();
+    ranges_ = p.ranges, skip_ = p.skip, seconds_ = p.seconds, listen_ = p.listen;
+    from_channels_ = ranges_.empty();
+    when_ = unix_time, began_ = opened_ = now;
+    lo_ = Source::kMax, hi_ = Source::kMin;
+    for (const auto& [lo, hi] : ranges_) lo_ = std::min(lo_, lo), hi_ = std::max(hi_, hi);
+    for (const Channel& c : p.channels) {
+        lo_ = std::min(lo_, c.freq), hi_ = std::max(hi_, c.freq);
+        if (left_out(c.freq, 1) || at(c.freq, 1) || finds_.size() >= kMost) continue;
+        DeepFind n;
+        n.freq = c.freq, n.mode = c.mode, n.name = c.name, n.label = "Unknown";
+        finds_.push_back(n);
+    }
+    std::sort(finds_.begin(), finds_.end(), [](const DeepFind& a, const DeepFind& b) { return a.freq < b.freq; });
+    for (double f : kSpots) {
+        const bool in = from_channels_ ? at(f, 5e3) != nullptr : std::any_of(ranges_.begin(), ranges_.end(), [&](const auto& r) { return f >= r.first && f <= r.second; });
+        if (in && !left_out(f, 5e3)) spots_.push_back(f);
+    }
     spot_ = spots_.size();
     running_ = true;
+    if (from_channels_) plan_round();
 }
 
 void DeepScan::stop(long now) {
-    if (running_) ended_ = now, seconds_ = static_cast<int>(std::min<long>(seconds_, (now - began_) / 1000));
+    if (!running_) return;
+    resume(now);
+    seconds_ = static_cast<int>(std::min<long>(seconds_, (now - began_) / 1000));
+    span_ = (now - opened_) / 1000;
     running_ = false;
+}
+
+void DeepScan::pause(long now) {
+    if (running_ && !paused_at_) paused_at_ = std::max(1L, now);
+}
+
+void DeepScan::resume(long now) {
+    if (paused_at_) began_ += now - paused_at_;
+    paused_at_ = 0;
+}
+
+bool DeepScan::left_out(double f, double reach) const {
+    return std::any_of(skip_.begin(), skip_.end(), [&](double x) { return std::fabs(x - f) < reach; });
 }
 
 void DeepScan::enough(double f) {
     if (std::find(full_.begin(), full_.end(), f) == full_.end()) full_.push_back(f);
 }
 
-float DeepScan::progress(long now) const { return seconds_ > 0 ? std::clamp(static_cast<float>(now - began_) / 1000 / static_cast<float>(seconds_), 0.f, 1.f) : 1; }
+float DeepScan::progress(long now) const {
+    if (paused_at_) now = paused_at_;
+    return seconds_ > 0 ? std::clamp(static_cast<float>(now - began_) / 1000 / static_cast<float>(seconds_), 0.f, 1.f) : 1;
+}
 
-long DeepScan::left(long now) const { return std::max(0L, seconds_ - (now - began_) / 1000); }
+long DeepScan::left(long now) const {
+    if (paused_at_) now = paused_at_;
+    return std::max(0L, seconds_ - (now - began_) / 1000);
+}
 
 DeepFind* DeepScan::at(double f, double reach) {
     DeepFind* best = nullptr;
@@ -172,17 +229,20 @@ DeepFind* DeepScan::at(double f, double reach) {
 }
 
 void DeepScan::found(const std::vector<ScanHit>& hits) {
-    ++sweeps_;
     for (const ScanHit& h : hits) {
-        if (h.freq < lo_ - 1e6 || h.freq > hi_ + 1e6 || is_receiver_spur(h.freq, h.bandwidth)) continue;
+        // The sweep sees a little past the ends of what it was asked for.
+        const double past = h.wide ? 3e6 : 10e3;
+        if (std::none_of(ranges_.begin(), ranges_.end(), [&](const auto& r) { return h.freq > r.first - past && h.freq < r.second + past; }) || is_receiver_spur(h.freq, h.bandwidth)) continue;
         if (!h.wide && h.best < 10 && h.seen < 2) continue;  // may be noise until a second sweep has it too
         const Band& b = band_at(h.freq);
+        const double reach = std::max(3e3, 0.4 * std::min(b.channel, 200e3));
+        if (left_out(h.freq, reach)) continue;
         DeepFind* x = nullptr;
         if (h.wide) {
             for (DeepFind& o : finds_)
                 if (o.wide && std::fabs(o.freq - h.freq) < 2.5e6) x = &o;
         } else {
-            x = at(h.freq, std::max(3e3, 0.4 * std::min(b.channel, 200e3)));
+            x = at(h.freq, reach);
         }
         if (x) {
             x->best = std::max(x->best, h.best);
@@ -196,21 +256,30 @@ void DeepScan::found(const std::vector<ScanHit>& hits) {
         finds_.push_back(n);
     }
     std::sort(finds_.begin(), finds_.end(), [](const DeepFind& a, const DeepFind& b) { return a.freq < b.freq; });
+    if (++range_ >= ranges_.size()) plan_round();
+}
+
+// Once everything was swept: where to go until the next sweep.
+void DeepScan::plan_round() {
+    ++sweeps_;
+    range_ = 0;
+    const auto spot_near = [&](double f) { return std::any_of(spots_.begin(), spots_.end(), [&](double x) { return std::fabs(x - f) < 5e3; }); };
     // Those gone to least come first, and of these the strongest.
     std::vector<const DeepFind*> open;
     for (const DeepFind& f : finds_)
-        if (!f.known()) open.push_back(&f);
+        if (!f.known() && !(from_channels_ && spot_near(f.freq))) open.push_back(&f);
     std::stable_sort(open.begin(), open.end(), [](const DeepFind* a, const DeepFind* b) { return a->visits != b->visits ? a->visits < b->visits : a->best > b->best; });
     queue_.clear();
     for (const DeepFind* f : open) queue_.push_back(f->freq);
     std::reverse(queue_.begin(), queue_.end());  // taken from the end
     spot_ = 0;
+    swept_ = true;
     again_.clear();
     if (!listen_) return;
     std::vector<const DeepFind*> known;
     for (const DeepFind& f : finds_) {
         const auto near = [&](double x) { return std::fabs(x - f.freq) < 5e3; };
-        if (worth_hearing(f) && std::none_of(full_.begin(), full_.end(), near) && std::none_of(spots_.begin(), spots_.end(), near)) known.push_back(&f);
+        if (worth_hearing(f) && std::none_of(full_.begin(), full_.end(), near) && !spot_near(f.freq)) known.push_back(&f);
     }
     std::stable_sort(known.begin(), known.end(), [](const DeepFind* a, const DeepFind* b) { return a->visits < b->visits; });
     if (known.size() > kRound) known.resize(kRound);
@@ -224,25 +293,36 @@ DeepScan::Stop DeepScan::next(long now) {
         stop(now);
         return {};
     }
+    const auto sweep = [&] { return Stop{Stop::What::Sweep, 0, Mode::NFM, 0, ranges_[range_].first, ranges_[range_].second}; };
+    if (!ranges_.empty() && !swept_) return sweep();
     while (!queue_.empty()) {
         const double f = queue_.back();
         queue_.pop_back();
         const DeepFind* x = at(f, 1);
         if (!x || x->known()) continue;
-        return {Stop::What::Signal, f, x->mode, x->mode == Mode::WFM ? 8000L : 7000L};
+        return {Stop::What::Signal, f, x->mode, x->mode == Mode::WFM ? 8000L : 7000L, 0, 0};
     }
     while (spot_ < spots_.size()) {
         const double f = spots_[spot_++];
         const DeepFind* x = at(f, 5e3);
         const bool full = std::find(full_.begin(), full_.end(), f) != full_.end();
-        if (!x || !x->known() || (listen_ && !full)) return {Stop::What::Spot, f, band_at(f).mode, kSpotStay};
+        if (!x || !x->known() || (listen_ && !full)) return {Stop::What::Spot, f, band_at(f).mode, kSpotStay, 0, 0};
     }
     while (!again_.empty()) {
         const double f = again_.back();
         again_.pop_back();
-        if (const DeepFind* x = at(f, 1)) return {Stop::What::Listen, f, x->mode, 15000};
+        if (const DeepFind* x = at(f, 1)) return {Stop::What::Listen, f, x->mode, 15000, 0, 0};
     }
-    return {Stop::What::Sweep, 0, Mode::NFM, 0};
+    if (!ranges_.empty()) {
+        swept_ = false;
+        return sweep();
+    }
+    plan_round();
+    if (queue_.empty() && again_.empty() && std::all_of(spots_.begin(), spots_.end(), [&](double f) { const DeepFind* x = at(f, 5e3); return x && x->known() && (!listen_ || std::find(full_.begin(), full_.end(), f) != full_.end()); })) {
+        stop(now);  // every channel has said what it is, and nothing more is wanted from them
+        return {};
+    }
+    return next(now);
 }
 
 void DeepScan::answer(double f, bool signal, const DeepAnswer& a) {
@@ -283,7 +363,7 @@ int DeepScan::known() const {
 bool DeepScan::save(const std::string& path) const {
     std::string out;
     char b[160];
-    std::snprintf(b, sizeof b, "%ld\t%d\t%.0f\t%.0f\t%d\n", when_, seconds_, lo_, hi_, sweeps_);
+    std::snprintf(b, sizeof b, "%ld\t%d\t%.0f\t%.0f\t%d\t%d\t%ld\n", when_, seconds_, lo_, hi_, sweeps_, from_channels_, running_ ? static_cast<long>(seconds_) : span_);
     out = b;
     for (const DeepFind& f : finds_) {
         std::snprintf(b, sizeof b, "%.0f\t%.0f\t%.1f\t%d\t%s\t%d\t%d\t%d\t", f.freq, static_cast<double>(f.bandwidth), static_cast<double>(f.best), f.wide, mode_name(f.mode), f.sure, f.visits, f.heard);
@@ -300,7 +380,10 @@ void DeepScan::load(const std::string& path) {
     *this = DeepScan();
     std::ifstream in(path);
     std::string line;
-    if (!std::getline(in, line) || std::sscanf(line.c_str(), "%ld\t%d\t%lf\t%lf\t%d", &when_, &seconds_, &lo_, &hi_, &sweeps_) != 5) return void(*this = DeepScan());
+    int channels = 0;
+    if (!std::getline(in, line) || std::sscanf(line.c_str(), "%ld\t%d\t%lf\t%lf\t%d\t%d\t%ld", &when_, &seconds_, &lo_, &hi_, &sweeps_, &channels, &span_) < 5) return void(*this = DeepScan());
+    from_channels_ = channels != 0;
+    if (!span_) span_ = seconds_;
     while (std::getline(in, line) && finds_.size() < kMost) {
         std::istringstream cells(line);
         std::vector<std::string> v;

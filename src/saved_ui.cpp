@@ -11,14 +11,6 @@
 namespace {
 using Pick = ScanChoice::Kind;
 
-void tick_box(Canvas& c, int x, int y, bool on, Rgb ink) {  // 11 pixels square
-    c.round_rect(x, y, 11, 11, 3, on ? ink : kLine);
-    if (!on) return void(c.round_rect(x + 1, y + 1, 9, 9, 2, kInk));
-    const float a = static_cast<float>(x), b = static_cast<float>(y);
-    c.line(a + 2.5f, b + 5.5f, a + 4.6f, b + 7.8f, 1.7f, kInk), c.line(a + 4.6f, b + 7.8f, a + 8.5f, b + 3.2f, 1.7f, kInk);
-}
-
-std::string counted(size_t n, const char* one, const char* more) { return std::to_string(n) + " " + (n == 1 ? one : more); }
 }  // namespace
 
 // ---------------------------------------------------------------- bookmarks

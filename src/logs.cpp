@@ -135,8 +135,8 @@ const std::vector<Ui::Group>& Ui::groups() {
 
 void Ui::open_log(int tab) {
     go(View::Log);
-    log_freq_ = focused();
-    log_show_ = LogShow::Here;
+    log_freq_ = mine();
+    log_show_ = deep_on() && deep_save_ != DeepKeep::Nothing ? LogShow::Groups : LogShow::Here;  // what it keeps is all over
     log_from_groups_ = log_from_deep_ = false;
     reading_ = false;
     log_row_ = log_top_ = 0;
@@ -183,7 +183,9 @@ void Ui::play_clip(int row) {
         toast("This one can't be played");
         return;
     }
-    if (mute_) mute_ = false, apply();
+    if (deep_on()) deep_pause(true), deep_held_ = true;  // a sweep and a recording can't go together
+    mute_ = false;
+    apply();
     clip_playing_ = c.id;
     eng_.play(c.id, std::move(pcm));
     eng_.snapshot(snap_);
@@ -252,7 +254,7 @@ void Ui::key_log(const KeyPress& k) {
         log_row_ = log_top_ = 0;
         delete_until_ = 0;
         if (log_show_ == LogShow::Here) log_show_ = LogShow::Groups;
-        else log_show_ = LogShow::Here, log_freq_ = focused();
+        else log_show_ = LogShow::Here, log_freq_ = mine();
         return;
     }
     if (!n) return;
@@ -321,8 +323,9 @@ void Ui::draw_log(Canvas& c) {
     const bool on = here ? set_.logs(log_freq_) : set_.logging();
     if (log_.writing() >= 0) log_mark(c, 312);
     else {
-        const std::string s = on ? here || set_.log_all ? "LOG is on" : "LOG is on for " + std::to_string(set_.log_on.size()) : "Log is off";
-        pill(c, 312 - pill_width(s), 5, s, on ? kRose : kLine, on ? kInk : kText);
+        const bool deep = deep_on() && deep_save_ != DeepKeep::Nothing;
+        const std::string s = deep ? "LOG: deep scan" : on ? here || set_.log_all ? "LOG is on" : "LOG is on for " + std::to_string(set_.log_on.size()) : "Log is off";
+        pill(c, 312 - pill_width(s), 5, s, on || deep ? kRose : kLine, on || deep ? kInk : kText);
     }
     const std::vector<int> clips = clip_rows(), notes = message_rows();
     if (here && log_tab_ == 0 && clips.empty() && !on) {

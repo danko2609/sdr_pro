@@ -76,6 +76,7 @@ struct ScanList {
     ScanChoice what;
     std::vector<NamedList> lists;
     std::vector<double> skip;  // left out
+    std::vector<double> deep_skip;  // and by the deep scan
     double priority{0};        // 0 for none
     CallFilter::Stops stops{CallFilter::Stops::All};  // which DMR and TETRA calls it stops for
 };
@@ -108,6 +109,9 @@ struct Settings {
     double home_lat{0}, home_lon{0};  // the spot of the present place; both 0 when not set
     std::string home_name;
     bool guided{false};    // has seen the welcome, or skipped it
+    int deep_time{2}, deep_keep{0};      // the deep scan: how long, and what goes into the log
+    bool deep_known{true};               // leave out what is bookmarked
+    std::vector<std::string> deep_off;   // the bands it leaves out, by name
     bool follow{true};     // on a TETRA main channel, go along to where each call is
     double gsm{0};         // the phone mast channel that worked last time, 0 for none
 };

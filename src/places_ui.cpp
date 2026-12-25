@@ -48,6 +48,7 @@ void Ui::places_back() {
 void Ui::go_to_place(int id) {
     if (id == store_.here().id) return go(View::Explore);
     // Whatever is under way belongs to the place that is being left.
+    if (deep_.running()) deep_end("");
     if (scanner_) scanner_stop();
     monitor_ = false;
     stop_clip();
@@ -86,6 +87,7 @@ void Ui::go_to_place(int id) {
     lander_.clear(), landing_ = Landing();
     fdma_at_ = pager_at_ = 0;
     take_scan();
+    deep_bookmarks_ = false, deep_choice_ = {};
     deep_.load(store_.site_file("deepscan.tsv"));
     go(View::Explore);
     apply();

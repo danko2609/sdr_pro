@@ -96,6 +96,10 @@ void Store::read_setting(const std::string& k, const std::string& v) {
     else if (k == "watch_mode") mode_from_name(v, settings.watch_mode);
     else if (k == "chime") settings.chime = i != 0;
     else if (k == "auto_ppm") settings.auto_ppm = i != 0;
+    else if (k == "deep_time") settings.deep_time = std::clamp(i, 0, 7);
+    else if (k == "deep_keep") settings.deep_keep = std::clamp(i, 0, 2);
+    else if (k == "deep_known") settings.deep_known = i != 0;
+    else if (k == "deep_off") settings.deep_off.push_back(v);
     else if (k == "follow") settings.follow = i != 0;
     else if (k == "guided") settings.guided = i != 0;
     else if (k == "gsm") settings.gsm = d >= 935e6 && d <= 948e6 ? d : 0;
@@ -215,6 +219,7 @@ void Store::load_site() {
         const double f = std::atof(line.c_str() + sp + 1);
         if (f < 50e6 || f > 948e6) continue;
         if (line.compare(0, sp, "skip") == 0) scan_list.skip.push_back(f);
+        else if (word == "deep-skip") scan_list.deep_skip.push_back(f);
         else if (line.compare(0, sp, "priority") == 0) scan_list.priority = f;
         else if (word == "with" && !scan_list.lists.empty()) scan_list.lists.back().freqs.push_back(f);
     }
@@ -265,7 +270,9 @@ bool Store::save_settings() {
     char b[400];
     std::snprintf(b, sizeof b, "volume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nlevel=%d\nskip_dmr=%d\nclean=%d\nchime=%d\nauto_ppm=%d\nwaterfall=%d\nguided=%d\nfollow=%d\n", settings.volume, settings.squelch,
                   settings.palette, settings.zoom, settings.ppm, settings.peaks, settings.level, settings.skip_dmr, settings.clean, settings.chime, settings.auto_ppm, settings.waterfall, settings.guided, settings.follow);
-    return replace_file(dir_ + "/options.ini", tuning() + b);
+    std::string deep = "deep_time=" + std::to_string(settings.deep_time) + "\ndeep_keep=" + std::to_string(settings.deep_keep) + "\ndeep_known=" + std::to_string(settings.deep_known) + "\n";
+    for (const std::string& name : settings.deep_off) deep += "deep_off=" + name + "\n";
+    return replace_file(dir_ + "/options.ini", tuning() + b + deep);
 }
 
 // ---------------------------------------------------------------- places
@@ -490,6 +497,7 @@ bool Store::save_scan_list() const {
     std::string out;
     char b[48];
     for (double f : scan_list.skip) std::snprintf(b, sizeof b, "skip %.0f\n", f), out += b;
+    for (double f : scan_list.deep_skip) std::snprintf(b, sizeof b, "deep-skip %.0f\n", f), out += b;
     if (scan_list.priority > 0) std::snprintf(b, sizeof b, "priority %.0f\n", scan_list.priority), out += b;
     if (scan_list.stops != CallFilter::Stops::All) out += scan_list.stops == CallFilter::Stops::List ? "digital list\n" : "digital none\n";
     if (scan_list.what.kind != ScanChoice::Kind::All) out += (scan_list.what.kind == ScanChoice::Kind::Label ? "scan-label " : "scan-list ") + scan_list.what.name + "\n";

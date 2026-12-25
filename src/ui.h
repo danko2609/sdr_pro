@@ -357,6 +357,7 @@ private:
     void dual_toggle();
     void next_pair();
     int pair_at_{0};  // which guess is in use, for G
+    double mine() const;
     double& focused();        // the frequency the keys are working on
     Mode& focused_mode();
     bool dual() const;
@@ -458,7 +459,24 @@ private:
     int list_row_{0}, list_top_{0};
 
     // The deep scan, in deep_ui.cpp
-    enum class DeepPage { Setup, Running, Results };
+    enum class DeepPage { Setup, Where, Running, Results };
+    bool deep_on() const { return deep_.running() && !deep_.paused(); }  // it has the receiver
+    void deep_pause(bool restore);  // restore: back to what was tuned to before
+    void deep_release(bool restore);
+    void deep_resume();
+    void deep_settle();             // everything else that uses the receiver ends
+    void key_deep_where(const KeyPress& k);
+    void draw_deep_where(Canvas& c);
+    void draw_deep_card(Canvas& c);
+    std::string deep_where_name() const;
+    bool deep_skipped(double freq) const;
+    bool deep_bookmarks_{false};    // go round bookmarks rather than bands
+    ScanChoice deep_choice_;
+    bool deep_held_{false};   // waiting only while something is played
+    bool deep_quiet_{false};  // it ended by itself: no radio out of the blue
+    bool deep_anew_{false};   // the engine's list of signals is not ours any more
+    int deep_where_row_{0}, deep_where_top_{0};
+    int deep_back_width_{1};
     void open_deep();
     void deep_start();
     void deep_sweep();
@@ -473,6 +491,7 @@ private:
         bool any() const { return clips || messages; }
     };
     const std::vector<Kept>& deep_kept();
+    int deep_kept_all();
     bool deep_saves(const Message& m) const;
     bool deep_records() const;
     void deep_tidy();
@@ -485,7 +504,7 @@ private:
     std::vector<DeepTab> deep_tabs();
     std::vector<int> deep_rows();
     enum class DeepKeep { Nothing, Messages, Voices };  // Voices: both
-    DeepKeep deep_save_{DeepKeep::Nothing};
+    DeepKeep deep_save_{DeepKeep::Nothing};  // of the scan that is running
     std::vector<Kept> deep_kept_;
     std::string deep_kept_key_;
     bool deep_keep(const DeepFind& f);
@@ -496,7 +515,6 @@ private:
     DeepScan::Stop deep_stop_;    // where it is
     DeepLook deep_look_;          // and what was seen there
     std::map<std::string, float> deep_votes_;
-    int deep_time_{2}, deep_band_{0};  // what is chosen: the time's row, and the band's plus one
     int deep_row_{0}, deep_top_{0}, deep_tab_{0};
     int deep_pass_{0}, deep_shots_{0}, deep_seen_{0};
     long deep_since_{0}, deep_fresh_{0}, deep_heard_{0};
