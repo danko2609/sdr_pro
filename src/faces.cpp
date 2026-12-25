@@ -103,7 +103,11 @@ void Ui::listen_tick(long now) {
     const bool air = on_air();
     if (snap_.live.here || snap_.dmr_known) dmr_at_ = now;
     else if (dmr_at_ && air && now - dmr_at_ > 3000 && snap_.tag == Tag::Voice) dmr_at_ = 0;  // somebody talks in FM here now
-    if (snap_.tetra.here || snap_.tetra_known) tetra_at_ = now, dmr_at_ = 0;
+    if (snap_.tetra.here || snap_.tetra_known) {
+        // Until the decoder had it, the signal passed for somebody talking.
+        if (const auto o = overs_.find(std::lround(set_.freq / 1000)); !tetra_at_ && o != overs_.end()) o->second.forget(now - 6000);
+        tetra_at_ = now, dmr_at_ = 0;
+    }
     else if (tetra_at_ && now - tetra_at_ > 5000 && (snap_.live.here || !air || snap_.tag == Tag::Voice)) tetra_at_ = 0;  // gone, or something else is here now
     if (air && snap_.tag == Tag::Voice && !snap_.live.here && !snap_.tetra.here) voice_at_ = now;
 
