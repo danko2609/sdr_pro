@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0
+## 0.10.0
 
 - Places. Another town has other signals, so each place you listen from now has its own bookmarks,
   scan list, history, busy hours, Discover list and log. Press Tab, then P: N adds a place by street or
@@ -20,6 +20,17 @@
 - Alerts: Tab, then A. Put a talkgroup, a radio number or a callsign on your list, by typing it or picking it
   from those heard lately. When it comes on the air you hear two notes and see who it is, and Enter takes
   you there. The receiver hears one channel at a time, so let the scanner run to cover several.
+- NXDN and dPMR radios. The app recognises both by itself, shows who calls whom, and plays unencrypted
+  calls as speech. Encrypted calls stay silent and are marked with a lock.
+- Ships have a screen of their own: a round chart with names, courses and speeds. The app now listens to both
+  ship channels at once and reads more kinds of report, and the map shows ships by name and direction.
+- Pagers have a screen of their own that looks like the display of a pager.
+- Weather balloons of three more makes (DFM, M10 and M20) besides RS41. The map draws their path and
+  a guess at where they will land.
+- Many more sensors on 433 and 868 MHz: weather stations, soil, air quality and tyre pressure.
+- Last hours: Tab, then T, shows the waterfall of the last four hours. Pick a trace and tune to it.
+- Statistics: Tab, then B (busy), shows the busiest channels, the busiest hours and who talks most.
+- 10 new lessons in Learn, about NXDN, dPMR, ships, tyres, balloon landings and more. 73 in all.
 - Your settings, your places with their bookmarks, history and busy hours, your
   alert list and your progress in Learn and the Morse school can be backed up to your SPKG account. They
   come back when you reinstall the app, flash the card or get another Cardputer. Turn it on in SPKG Store:

@@ -5,11 +5,11 @@
 enum class Scene {
     Places, Waves, Ruler, Spectrum, Strength, Reach, Antenna, Modulation, Chain,
     Multiplex, Rds, Capture,
-    Simplex, Repeater, Pair, Tone, Squelch, Channels, Spelling, Trunk, Finder,
+    Simplex, Repeater, Pair, Tone, Squelch, Channels, Spelling, Trunk, Finder, Narrow, Which, Nxdn, Dpmr, Past,
     Slots, Colour, Group, RadioId, Idle, Vocoder, Buzz, Frames, Lock, DmrData, Linked,
     TetraWork, TetraSlots, TetraCell, TetraCalls, TetraTurns, TetraVoice, TetraEcho, TetraLock, TetraScreen, TetraRoam,
     Sky, Handoff, BothHeard, Spacing, Acars,
-    Bits, Check, Aprs, Balloon, Sensor, Pager, Ship, Picture, Satellite, Closed,
+    Bits, Check, Aprs, Balloon, Sensor, Pager, Ship, Weather, Tyre, Landing, Picture, Satellite, Closed,
     MorseShape, MorseTime, MorseLearn, MorseCall
 };
 

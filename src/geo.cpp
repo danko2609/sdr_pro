@@ -104,6 +104,11 @@ std::string compass_word(double d) {
     return n[static_cast<int>(std::floor(std::fmod(std::fmod(d, 360) + 360 + 22.5, 360) / 45)) % 8];
 }
 
+std::string compass_short(double d) {
+    static const char* n[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+    return n[static_cast<int>(std::floor(std::fmod(d + 382.5, 360) / 45)) % 8];
+}
+
 std::string place_text(const Place& p) {
     char b[48];
     std::snprintf(b, sizeof b, "%.3f %c %.3f %c", std::fabs(p.lat), p.lat < 0 ? 'S' : 'N', std::fabs(p.lon), p.lon < 0 ? 'W' : 'E');

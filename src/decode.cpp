@@ -9,7 +9,7 @@
 #include <cstring>
 #include <ctime>
 
-namespace {
+namespace say {
 
 std::string fmt(const char* f, double v) {
     char b[64];
@@ -30,7 +30,8 @@ const char* compass(int deg) {
     return n[((deg % 360 + 22) / 45) % 8];
 }
 
-}  // namespace
+}  // namespace say
+using namespace say;
 
 uint16_t crc_x25(const uint8_t* d, size_t n) {
     uint16_t c = 0xFFFF;
@@ -267,258 +268,6 @@ bool AprsDecoder::parse(const uint8_t* f, size_t n, Report& out) {
     return true;
 }
 
-// ---------------------------------------------------------------- 433 MHz sensors
-
-namespace {
-
-using Bits = std::vector<uint8_t>;
-
-unsigned take(const Bits& b, size_t at, size_t n) {
-    unsigned v = 0;
-    for (size_t i = 0; i < n; ++i) v = v << 1 | b[at + i];
-    return v;
-}
-int sign12(unsigned v) { return v & 0x800 ? static_cast<int>(v) - 4096 : static_cast<int>(v); }
-
-std::string climate(double c, int hum) {
-    std::string s = fmt("%.1f \x7F""C", c);
-    if (hum > 0 && hum <= 100) s += ", humidity " + std::to_string(hum) + "%";
-    return s;
-}
-bool sane(double c, int hum) { return c >= -40 && c <= 70 && hum >= 0 && hum <= 100; }
-
-// How often the most common packet of a given length came.
-const Bits* common(const std::vector<Bits>& rows, size_t lo, size_t hi, int least) {
-    const Bits* best = nullptr;
-    int top = least - 1;
-    for (const Bits& a : rows) {
-        if (a.size() < lo || a.size() > hi) continue;
-        int n = 0;
-        for (const Bits& b : rows) n += b.size() >= lo && std::equal(a.begin(), a.begin() + static_cast<long>(lo), b.begin());
-        if (n > top) top = n, best = &a;
-    }
-    return best;
-}
-
-}  // namespace
-
-void SensorDecoder::push(const cf* x, size_t n, std::vector<Report>& out) {
-    constexpr float us = 1e6f / 60000;  // after averaging four samples
-    for (size_t i = 0; i < n; ++i) {
-        acc_ += std::norm(x[i]);
-        if (++phase_ < 4) continue;
-        const float v = acc_ / 4;
-        acc_ = 0;
-        phase_ = 0;
-        ++n_;
-        if (low_ == 0) low_ = v, high_ = v * 4;
-        if (!on_) low_ += 0.002f * (std::min(v, low_ * 4) - low_);
-        // The threshold sits between the noise and the pulses, which are several times stronger.
-        high_ = std::max({v, high_ * 0.99995f, low_ * 24});
-        const float edge = std::max(high_ * 0.2f, low_ * 6);
-        const bool on = v > (on_ ? edge * 0.6f : edge);
-        ++run_;
-        if (on != on_) {
-            const int t = static_cast<int>(static_cast<float>(run_) * us);
-            if (on_) pulses_.push_back({t, 0});
-            else if (!pulses_.empty()) pulses_.back().off = t;
-            on_ = on;
-            run_ = 0;
-        } else if (!on_ && run_ == 750 && !pulses_.empty()) {  // 12.5 ms of silence
-            pulses_.back().off = 12500;
-            finish(out);
-            pulses_.clear();
-        }
-        if (pulses_.size() > 3000) pulses_.clear();
-    }
-}
-
-void SensorDecoder::finish(std::vector<Report>& out) {
-    if (pulses_.size() < 24) return;
-    // Glitches shorter than any real pulse join their neighbours.
-    std::vector<Pulse> p;
-    for (const Pulse& q : pulses_) {
-        if (q.on < 80 && !p.empty()) p.back().off += q.on + q.off;
-        else if (!p.empty() && p.back().off < 60) p.back().on += p.back().off + q.on, p.back().off = q.off;
-        else p.push_back(q);
-    }
-    // Bits as the length of the gap after each pulse.
-    auto by_gap = [&](int zero, int one) {
-        std::vector<Bits> rows(1);
-        for (const Pulse& q : p) {
-            const bool pulse_ok = q.on > 250 && q.on < 900;
-            if (pulse_ok && std::abs(q.off - zero) < zero * 0.35) rows.back().push_back(0);
-            else if (pulse_ok && std::abs(q.off - one) < one * 0.3) rows.back().push_back(1);
-            else rows.emplace_back();
-        }
-        return rows;
-    };
-    // Bits as the length of the pulse; a longer pulse or gap ends the row.
-    auto by_pulse = [&](int shorter, int longer, int max_gap, bool long_is_one) {
-        std::vector<Bits> rows(1);
-        const int mid = (shorter + longer) / 2, most = longer + (longer - shorter) / 2 + 20;
-        for (const Pulse& q : p) {
-            if (q.on > most || q.on < shorter / 2) {
-                rows.emplace_back();
-                continue;
-            }
-            rows.back().push_back((q.on > mid) == long_is_one);
-            if (q.off > max_gap) rows.emplace_back();
-        }
-        return rows;
-    };
-    Report r;
-    auto number = [](unsigned ch) { return ch >= 1 && ch <= 8 ? " ch " + std::to_string(ch) : std::string(); };
-    if (const auto rows = by_gap(1000, 2000); const Bits* b = common(rows, 36, 37, 3)) {
-        const double c = sign12(take(*b, 12, 12)) / 10.0;
-        const int hum = static_cast<int>(take(*b, 28, 8));
-        if (take(*b, 24, 4) == 15 && take(*b, 0, 8) && sane(c, hum)) r = {"Weather sensor" + number(take(*b, 10, 2) + 1), climate(c, hum) + (take(*b, 8, 1) ? "" : ", battery low")};
-    }
-    if (r.text.empty()) {
-        const auto rows = by_gap(2000, 4000);
-        if (const Bits* b = common(rows, 36, 37, 3)) {
-            const double c = sign12(take(*b, 16, 12)) / 10.0;
-            int hum = static_cast<int>(take(*b, 28, 8));
-            if (hum == 0xCC) hum = 0;
-            const unsigned type = take(*b, 0, 4);
-            if ((type == 9 || type == 5) && sane(c, hum)) r = {"Weather sensor" + number(take(*b, 14, 2) + 1), climate(c, hum)};
-        }
-    }
-    if (r.text.empty()) {  // Bresser (sum) and LaCrosse TX141 (digest)
-        const auto rows = by_pulse(230, 460, 600, true);
-        if (const Bits* b = common(rows, 40, 42, 3)) {
-            uint8_t d[5];
-            for (size_t i = 0; i < 5; ++i) d[i] = static_cast<uint8_t>(take(*b, i * 8, 8));
-            const unsigned raw = take(*b, 12, 12);
-            uint8_t sum = 0, key = 0xF4;
-            for (int i = 3; i >= 0; --i)  // reflected LFSR digest
-                for (int k = 0; k < 8; ++k) {
-                    if (d[i] >> k & 1) sum ^= key;
-                    key = static_cast<uint8_t>(key & 0x80 ? key << 1 ^ 0x31 : key << 1);
-                }
-            if (static_cast<uint8_t>(d[0] + d[1] + d[2] + d[3]) == d[4] && d[0]) {
-                const double c = ((raw - 900.0) / 10 - 32) / 1.8;
-                if (sane(c, d[3])) r = {"Weather sensor" + number(take(*b, 10, 2)), climate(c, d[3])};
-            } else if (sum == d[4] && d[0]) {
-                const double c = (raw - 500.0) / 10;
-                if (sane(c, d[3])) r = {"Weather sensor" + number(take(*b, 10, 2) + 1), climate(c, d[3])};
-            }
-        }
-    }
-    if (r.text.empty()) {  // Fine Offset WH2: one packet with a checksum
-        for (const Bits& b : by_pulse(500, 1500, 1400, false)) {
-            if (b.size() < 47) continue;
-            size_t at = 0;
-            while (at < b.size() && b[at]) ++at;
-            if (at < 7 || at > 8 || b.size() < at + 40) continue;
-            uint8_t d[5];
-            for (size_t i = 0; i < 5; ++i) d[i] = static_cast<uint8_t>(take(b, at + i * 8, 8));
-            if (crc8(d, 4, 0x31) != d[4]) continue;
-            const unsigned raw = take(b, at + 12, 12);
-            const double c = (raw & 0x800 ? -static_cast<int>(raw & 0x7FF) : static_cast<int>(raw)) / 10.0;
-            if (sane(c, d[3] == 255 ? 0 : d[3])) r = {"Weather sensor", climate(c, d[3] == 255 ? 0 : d[3])};
-        }
-    }
-    if (r.text.empty()) {
-        // Remotes: 24 bits where pulse and gap trade places, one to three. Their code is left out on purpose.
-        int good = 0;
-        for (const Pulse& q : p) {
-            const float share = static_cast<float>(q.on) / static_cast<float>(std::max(1, q.on + q.off));
-            good += q.on + q.off > 800 && q.on + q.off < 2600 && (std::fabs(share - 0.25f) < 0.08f || std::fabs(share - 0.75f) < 0.08f);
-        }
-        if (good >= 48 && good * 10 > static_cast<int>(p.size()) * 8) r = {"Remote control", "A door bell, gate, switch or alarm button was pressed"};
-    }
-    if (r.text.empty()) return;
-    const std::string id = r.from + r.text;
-    if (id == last_ && n_ - last_at_ < 60000 * 5) return;  // repeats of one transmission
-    last_ = id;
-    last_at_ = n_;
-    out.push_back(r);
-}
-
-// ---------------------------------------------------------------- weather balloons
-
-namespace {
-constexpr uint8_t kMask[64] = {0x96, 0x83, 0x3E, 0x51, 0xB1, 0x49, 0x08, 0x98, 0x32, 0x05, 0x59, 0x0E, 0xF9, 0x44, 0xC6, 0x26, 0x21, 0x60, 0xC2, 0xEA, 0x79, 0x5D,
-                               0x6D, 0xA1, 0x54, 0x69, 0x47, 0x0C, 0xDC, 0xE8, 0x5C, 0xF1, 0xF7, 0x76, 0x82, 0x7F, 0x07, 0x99, 0xA2, 0x2C, 0x93, 0x7C, 0x30, 0x63,
-                               0xF5, 0x10, 0x2E, 0x61, 0xD0, 0xBC, 0xB4, 0xB6, 0x06, 0xAA, 0xF4, 0x23, 0x78, 0x6E, 0x3B, 0xAE, 0xBF, 0x7B, 0x4C, 0xC1};
-constexpr char kBalloonSync[] = "0000100001101101010100111000100001000100011010010100100000011111";
-constexpr size_t kFrameSamples = 320 * 8 * 10;
-}  // namespace
-
-void BalloonDecoder::push(const std::vector<float>& hz, std::vector<Report>& out) {
-    buf_.insert(buf_.end(), hz.begin(), hz.end());
-    size_t at = 0;
-    for (; at + kFrameSamples + 20 < buf_.size(); ++at) {
-        // Each bit lasts 10 samples; compare the middle of 64 of them with the known start.
-        float c = 0, e = 1e-6f, m = 0;
-        for (int i = 0; i < 64; ++i) m += buf_[at + static_cast<size_t>(i) * 10 + 5] / 64;
-        for (int i = 0; i < 64; ++i) {
-            const float v = buf_[at + static_cast<size_t>(i) * 10 + 5] - m;
-            c += kBalloonSync[i] == '1' ? v : -v;
-            e += std::fabs(v);
-        }
-        if (std::fabs(c) < 0.85f * e) continue;
-        // Best of the next few positions.
-        size_t best = at;
-        float top = std::fabs(c);
-        for (size_t k = at + 1; k < at + 8; ++k) {
-            float s = 0;
-            for (int i = 0; i < 64; ++i) s += (buf_[k + static_cast<size_t>(i) * 10 + 5] - m) * (kBalloonSync[i] == '1' ? 1.f : -1.f);
-            if (std::fabs(s) > top) top = std::fabs(s), best = k;
-        }
-        const float sign = c > 0 ? 1.f : -1.f;
-        uint8_t frame[320]{};
-        double pos = static_cast<double>(best);
-        float prev = 0;
-        for (size_t i = 0; i < 2560; ++i) {
-            const size_t q = static_cast<size_t>(pos);
-            float s = 0;
-            for (size_t k = 2; k < 8; ++k) s += buf_[q + k] - m;
-            s *= sign;
-            if (s > 0) frame[i / 8] = static_cast<uint8_t>(frame[i / 8] | 1 << (i % 8));
-            if (i && (s > 0) != (prev > 0)) {  // a late or early crossing moves the clock a little
-                const float a = (buf_[q - 1] - m) * sign, b = (buf_[q] - m) * sign;
-                pos += (a > 0) == (b > 0) ? ((a > 0) == (prev > 0) ? 0.05 : -0.05) : 0;
-            }
-            prev = s;
-            pos = std::min(pos + 10, static_cast<double>(buf_.size() - 12));
-        }
-        for (size_t i = 0; i < 320; ++i) frame[i] ^= kMask[i % 64];
-        Report r;
-        if (parse(frame, r)) out.push_back(r);
-        at = best + 640;
-    }
-    buf_.erase(buf_.begin(), buf_.begin() + static_cast<long>(std::min(at, buf_.size())));
-}
-
-bool BalloonDecoder::parse(const uint8_t* f, Report& out) {
-    auto block = [&](size_t at, uint8_t id, uint8_t len) {  // id, length, data, checksum
-        return f[at] == id && f[at + 1] == len && crc_ccitt(f + at + 2, len) == (f[at + 2 + len] | f[at + 3 + len] << 8);
-    };
-    if (!block(0x39, 0x79, 0x28)) return false;
-    out.from = "RS41 ";
-    for (int i = 0; i < 8; ++i) out.from += static_cast<char>(f[0x3D + i] >= 32 && f[0x3D + i] < 127 ? f[0x3D + i] : '?');
-    if (!block(0x112, 0x7B, 0x15)) {
-        out.text = "Frame " + std::to_string(f[0x3B] | f[0x3C] << 8) + ", no position yet";
-        return true;
-    }
-    auto i32 = [&](size_t at) { return static_cast<double>(static_cast<int32_t>(f[at] | f[at + 1] << 8 | f[at + 2] << 16 | static_cast<uint32_t>(f[at + 3]) << 24)) / 100; };
-    auto i16 = [&](size_t at) { return static_cast<double>(static_cast<int16_t>(f[at] | f[at + 1] << 8)) / 100; };
-    const double x = i32(0x114), y = i32(0x118), z = i32(0x11C), vx = i16(0x120), vy = i16(0x122), vz = i16(0x124);
-    const double a = 6378137, b = 6356752.31424518, e2 = (a * a - b * b) / (a * a), ep2 = (a * a - b * b) / (b * b);
-    const double p = std::sqrt(x * x + y * y);
-    if (p < 1000) return false;
-    const double t = std::atan2(z * a, p * b), lon = std::atan2(y, x);
-    const double lat = std::atan2(z + ep2 * b * std::pow(std::sin(t), 3), p - e2 * a * std::pow(std::cos(t), 3));
-    const double h = p / std::cos(lat) - a / std::sqrt(1 - e2 * std::sin(lat) * std::sin(lat));
-    const double up = vx * std::cos(lat) * std::cos(lon) + vy * std::cos(lat) * std::sin(lon) + vz * std::sin(lat);
-    const double north = -vx * std::sin(lat) * std::cos(lon) - vy * std::sin(lat) * std::sin(lon) + vz * std::cos(lat), east = -vx * std::sin(lon) + vy * std::cos(lon);
-    out.text = fmt("%.0f m high", h) + (up >= 0 ? ", rising " : ", falling ") + fmt("%.1f m/s", std::fabs(up)) + ", " + place(lat * 180 / M_PI, lon * 180 / M_PI) + ", drifting " +
-               fmt("%.0f km/h ", std::hypot(north, east) * 3.6) + compass(static_cast<int>(std::atan2(east, north) * 180 / M_PI + 360));
-    return true;
-}
-
 // ---------------------------------------------------------------- DCS
 
 namespace {
@@ -656,9 +405,17 @@ std::vector<DmrDecoder::Fact> Decoders::detail() const {
     std::vector<DmrDecoder::Fact> out;
     if (tetra_active())
         for (TetraDecoder::Fact& f : tetra_.lesson()) out.push_back({std::move(f.title), std::move(f.text)});
+    else if (fdma().here)
+        for (FdmaDecoder::Fact& f : (narrow_.live().here ? narrow_ : wide_).lesson()) out.push_back({std::move(f.title), std::move(f.text)});
     else if (dmr_on_)
         out = dmr_.lesson(dmr_known_);
     return out;
+}
+
+FdmaDecoder::Live Decoders::fdma() const {
+    if (!fdma_on_ || dmr_active() || tetra_active()) return {};
+    const FdmaDecoder::Live l = narrow_.live();
+    return l.here ? l : wide_.live();
 }
 
 // Airband channels in AM, where aircraft and ground stations also send ACARS text.
@@ -676,17 +433,21 @@ void Decoders::select(double f, Mode m) {
     if (f == freq_ && m == mode_) return;
     remember_dmr();
     remember_tetra();
+    if (fdma_on_ && heard_fdma()) fdma_known_[std::lround(freq_ / 1000)] = narrow_.heard() ? fdma_front_.offset() : 0;
     freq_ = f;
     mode_ = m;
     const bool fm = m == Mode::NFM;
     aprs_on_ = fm && f >= 144e6 && f <= 146e6;
-    sensor_on_ = m != Mode::WFM && f >= 433.0e6 && f <= 434.8e6;
+    sensor_on_ = m != Mode::WFM && ((f >= 433.0e6 && f <= 434.8e6) || (f >= 867.9e6 && f <= 868.7e6));
     balloon_on_ = fm && f >= 400.1e6 && f <= 406.1e6;
     dmr_on_ = dmr_here(f, m);
     pager_on_ = fm && ((f >= 138e6 && f <= 174e6) || (f >= 440e6 && f <= 470e6));
-    ais_on_ = fm && f >= 161.9e6 && f <= 162.1e6;
+    ais_on_ = fm && f >= 161.88e6 && f <= 162.12e6;
+    // Only ships send on the two ship channels themselves, and both at once are work enough.
+    const bool ships = ais_on_ && (std::fabs(f - ShipDecoder::kA) < 6e3 || std::fabs(f - ShipDecoder::kB) < 6e3);
+    if (ships) dmr_on_ = pager_on_ = false;
     morse_on_ = m == Mode::CW || (m == Mode::AM && f >= 108e6 && f <= 118e6);
-    dcs_on_ = fm;  // any two-way radio channel may carry a squelch code
+    dcs_on_ = fm && !ships;  // any two-way radio channel may carry a squelch code
     acars_on_ = acars_here(f, m);
     acars_ = {};
     meter_on_ = f >= 868.85e6 && f <= 869.05e6;  // modes T and C share 868.95
@@ -698,8 +459,9 @@ void Decoders::select(double f, Mode m) {
     aprs_ = {};
     pager_ = {};
     ais_ = {};
+    ais_.tune(f);
     sensor_ = {};
-    balloon_ = {};
+    balloon_.reset();
     dmr_.reset();
     calls_seen_ = 0;
     dmr_.set_voice(dmr_on_);
@@ -709,7 +471,14 @@ void Decoders::select(double f, Mode m) {
     if (dmr_before_) dmr_.expect(dmr_known_);
     dmr_front_.reset(dmr_known_.offset);
     voice_.reset();
-    tetra_on_ = tetra_here(f, m);
+    fdma_on_ = dmr_on_;
+    fdma_voice_ = false;
+    const auto seen = fdma_known_.find(std::lround(f / 1000));
+    fdma_before_ = fdma_on_ && seen != fdma_known_.end();
+    fdma_front_.reset(fdma_before_ ? seen->second : 0);
+    narrow_.reset(), wide_.reset();
+    fdma_quiet_ = 0;
+    tetra_on_ = tetra_here(f, m) && !ships;
     tetra_.freq = f;
     tetra_.reset();
     tetra_samples_ = tetra_quiet_ = 0;
@@ -745,9 +514,9 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
     };
     if (aprs_on_) aprs_.push(fm, r), flush("APRS");
     if (sensor_on_) sensor_.push(iq, n, r), flush("Sensor");
-    if (balloon_on_) balloon_.push(fm, r), flush("Balloon");
+    if (balloon_on_) balloon_.push(iq, n, r), flush("Balloon");
     if (pager_on_) pager_.push(fm, r), flush("Pager");
-    if (ais_on_) ais_.push(fm, r), flush("Ship");
+    if (ais_on_) ais_.push(iq, n, r), flush("Ship");
     if (acars_on_) acars_.push(audio, r), flush("Aircraft");
     if (meter_on_) meter_.push(iq, n, r), flush("Meter");
     if (sstv_on_)
@@ -762,8 +531,13 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
         for (TetraDecoder::Note note; tetra_.take_note(note);)
             out.push_back({static_cast<long>(std::time(nullptr)), freq_, note.call ? "TETRA" : "TETRA data", note.from, note.text});
     }
-    if (dmr_on_ && !tetra_active()) {
-        dmr_.push(dmr_front_.run(iq, n));
+    if (fdma_active() && !dmr_active()) {
+        push_fdma(iq, n, wide_.active() ? &dmr_front_.run(iq, n) : nullptr, out);
+    } else if (dmr_on_ && !tetra_active()) {
+        const std::vector<float>& hz = dmr_front_.run(iq, n);
+        dmr_.push(hz);
+        if (dmr_active()) fdma_voice_ = false;
+        else push_fdma(iq, n, &hz, out);
         if (float hz; dmr_.take_offset(hz)) dmr_front_.off_by(hz);
         // Three seconds without a single burst: look a little to each side, in case the
         // transmitter sits off its nominal frequency or the receiver's crystal is out. Once
@@ -801,12 +575,40 @@ void Decoders::push(const cf* iq, size_t n, const std::vector<float>& fm, const 
     }
 }
 
+void Decoders::push_fdma(const cf* iq, size_t n, const std::vector<float>* wide, std::vector<Message>& out) {
+    float hz;
+    if (!wide_.active()) {
+        narrow_.push(fdma_front_.run(iq, n));
+        if (narrow_.take_offset(hz)) fdma_front_.off_by(hz);
+        fdma_quiet_ = narrow_.heard() || fdma_before_ ? 0 : fdma_quiet_ + n;
+        if (fdma_quiet_ > 240000L * 3) fdma_quiet_ = 0, fdma_front_.hunt();
+    }
+    if (wide && !narrow_.active()) {
+        wide_.push(*wide);
+        if (wide_.take_offset(hz)) dmr_front_.off_by(hz);
+    }
+    for (FdmaDecoder* d : {&narrow_, &wide_}) {
+        for (FdmaDecoder::Note note; d->take_note(note);) {
+            const std::string kind = note.nxdn ? "NXDN" : "dPMR";
+            out.push_back({static_cast<long>(std::time(nullptr)), freq_, note.call ? kind : kind + " data", note.from, note.text});
+        }
+        frames_.clear();
+        d->take_voice(frames_);
+        for (const FdmaDecoder::Voice& v : frames_) {
+            if (v.fresh || !fdma_voice_) voice_.restart();
+            fdma_voice_ = true;
+            voice_.one(v.level);
+        }
+    }
+}
+
 std::string Decoders::status() const {
     if (sstv_on_ && sstv_.busy()) {
         const auto& p = *sstv_.picture();
         return "picture coming in, " + std::to_string(100 * p.rows / std::max(1, p.height)) + "%";
     }
     if (tetra_active()) return tetra_.status();
+    if (fdma_active()) return (narrow_.active() ? narrow_ : wide_).status();
     if (dmr_on_ && !dmr_.status().empty()) return dmr_.status();
     if (morse_on_ && mode_ == Mode::CW && !morse_.text().empty()) return morse_.text();
     if (ais_on_) return "waiting for a ship report";
@@ -817,208 +619,6 @@ std::string Decoders::status() const {
     if (aprs_on_ && std::fabs(freq_ - 144.8e6) < 2e3) return "waiting for APRS";
     if (balloon_on_) return "waiting for a balloon";
     return "";
-}
-
-// ---------------------------------------------------------------- pagers
-
-namespace {
-constexpr uint32_t kPocsagSync = 0x7CD215D8;
-
-// BCH(31,21) with a parity bit: corrects one or two wrong bits.
-bool pocsag_fix(uint32_t& w) {
-    auto syndrome = [](uint32_t v) {
-        for (int i = 30; i >= 10; --i)
-            if (v >> i & 1) v ^= 0x769u << (i - 10);
-        return v & 0x3FF;
-    };
-    auto parity = [](uint32_t v) {
-        int p = 0;
-        for (int i = 0; i < 32; ++i) p ^= v >> i & 1;
-        return p;
-    };
-    for (int pass = 0; pass < 3; ++pass) {
-        if (syndrome(w >> 1) == 0 && parity(w) == 0) return true;
-        bool fixed = false;
-        for (int i = 1; i < 32 && !fixed; ++i) {
-            const uint32_t t = w ^ (1u << i);
-            if (syndrome(t >> 1) == 0) w = t, fixed = true;
-        }
-        if (!fixed && pass == 0) {
-            for (int i = 1; i < 32 && !fixed; ++i)
-                for (int k = i + 1; k < 32 && !fixed; ++k) {
-                    const uint32_t t = w ^ (1u << i) ^ (1u << k);
-                    if (syndrome(t >> 1) == 0) w = t, fixed = true;
-                }
-        }
-        if (!fixed) return false;
-    }
-    return false;
-}
-}  // namespace
-
-void PagerDecoder::push(const std::vector<float>& hz, std::vector<Report>& out) {
-    for (float x : hz) {
-        dc_ += 0.00008f * (x - dc_);
-        const int level = x > dc_;
-        for (Rate& r : rates_) {
-            if (level != r.last) {
-                r.clock += (r.clock < 0.5 ? -r.clock : 1 - r.clock) * 0.2;
-                r.last = level;
-            }
-            const double before = r.clock;
-            r.clock += r.baud / 48000.0;
-            if (before < 0.5 && r.clock >= 0.5) {
-                r.shift = r.shift << 1 | static_cast<uint32_t>(!level);  // a lower frequency is a 1
-                if (!r.in) {
-                    uint32_t s = r.shift;
-                    if (pocsag_fix(s) && s == kPocsagSync) r.in = true, r.count = 0, r.frame = 0;
-                } else if (++r.count == 32) {
-                    r.count = 0;
-                    word(r, r.shift, out);
-                }
-            }
-            if (r.clock >= 1) r.clock -= 1;
-        }
-    }
-}
-
-void PagerDecoder::word(Rate& r, uint32_t w, std::vector<Report>& out) {
-    if (!pocsag_fix(w)) {
-        if (++r.ones > 4) flush(r, out), r.in = false;
-        return;
-    }
-    r.ones = 0;
-    if (w == kPocsagSync) {
-        r.frame = 0;
-        return;
-    }
-    if (w >> 31 & 1) {  // message word: 20 bits of payload
-        const uint32_t payload = w >> 11 & 0xFFFFF;
-        if (r.address == 0) return;
-        for (int i = 19; i >= 0; --i) {
-            r.chars = r.chars << 1 | (payload >> i & 1);
-            if (++r.bits < (r.numeric ? 4 : 7)) continue;
-            if (r.numeric) {
-                static const char digits[] = "0123456789*U -)(";
-                r.text += digits[r.chars & 15];
-            } else {
-                uint32_t c = 0;  // characters arrive with the low bit first
-                for (int k = 0; k < 7; ++k) c = c << 1 | (r.chars >> k & 1);
-                r.text += static_cast<char>(c >= 32 && c < 127 ? c : c == 0 ? ' ' : '.');
-            }
-            r.bits = 0;
-            r.chars = 0;
-        }
-        if (r.text.size() > 200) flush(r, out);
-        return;
-    }
-    flush(r, out);
-    r.address = (static_cast<long>(w >> 13 & 0x3FFFF) << 3) | (r.frame & 7);
-    r.function = static_cast<int>(w >> 11 & 3);
-    r.numeric = r.function == 0;
-    ++r.frame;
-}
-
-void PagerDecoder::flush(Rate& r, std::vector<Report>& out) {
-    while (!r.text.empty() && (r.text.back() == ' ' || r.text.back() == '.')) r.text.pop_back();
-    if (r.address && r.text.size() >= 3) out.push_back({"Pager " + std::to_string(r.address), r.text});
-    else if (r.address && r.function == 3) out.push_back({"Pager " + std::to_string(r.address), "Beep only, no text"});
-    r.text.clear();
-    r.address = 0;
-    r.bits = 0;
-    r.chars = 0;
-}
-
-// ---------------------------------------------------------------- ships
-
-void AisDecoder::push(const std::vector<float>& hz, std::vector<Report>& out) {
-    for (float x : hz) {
-        dc_ += 0.0002f * (x - dc_);
-        const int level = x > dc_;
-        if (level != last_) {
-            clock_ += (clock_ < 0.5 ? -clock_ : 1 - clock_) * 0.3;
-            last_ = level;
-        }
-        const double before = clock_;
-        clock_ += 9600.0 / 48000;
-        if (before < 0.5 && clock_ >= 0.5) {
-            bit(level == level_, out);  // NRZI: no change is a 1
-            level_ = level;
-        }
-        if (clock_ >= 1) clock_ -= 1;
-    }
-}
-
-void AisDecoder::bit(int b, std::vector<Report>& out) {
-    if (b) {
-        if (++ones_ > 6) in_ = false;
-        if (ones_ > 6) return;
-    } else {
-        const int ones = ones_;
-        ones_ = 0;
-        if (ones == 6) {
-            if (in_ && frame_.size() >= 10) {
-                const size_t n = frame_.size() - 2;
-                Report r;
-                if (crc_x25(frame_.data(), n) == (frame_[n] | frame_[n + 1] << 8) && parse(frame_.data(), n * 8, r)) out.push_back(r);
-            }
-            in_ = true;
-            frame_.clear();
-            bits_ = 0;
-            return;
-        }
-        if (ones == 5) return;
-    }
-    if (!in_) return;
-    byte_ = static_cast<uint8_t>(byte_ >> 1 | b << 7);
-    if (++bits_ == 8) {
-        bits_ = 0;
-        frame_.push_back(byte_);
-        if (frame_.size() > 80) in_ = false;
-    }
-}
-
-bool AisDecoder::parse(const uint8_t* d, size_t bits, Report& out) {
-    auto take = [&](size_t at, size_t n) {  // fields are sent most significant bit first
-        uint64_t v = 0;
-        for (size_t i = 0; i < n; ++i) {
-            const size_t k = at + i;
-            v = v << 1 | (k < bits ? (d[k / 8] >> (7 - k % 8) & 1) : 0);
-        }
-        return v;
-    };
-    auto signed_of = [](uint64_t v, int n) {
-        const int64_t s = static_cast<int64_t>(v);
-        return static_cast<double>(s & (1LL << (n - 1)) ? s - (1LL << n) : s);
-    };
-    const int type = static_cast<int>(take(0, 6));
-    const long mmsi = static_cast<long>(take(8, 30));
-    if (!mmsi) return false;
-    out.from = "Ship " + std::to_string(mmsi);
-    if ((type >= 1 && type <= 3) || type == 18) {
-        if (bits < 168) return false;
-        const size_t lon_at = type == 18 ? 57 : 61;  // ITU-R M.1371 field positions
-        const double lon = signed_of(take(lon_at, 28), 28) / 600000.0, lat = signed_of(take(lon_at + 28, 27), 27) / 600000.0;
-        if (std::fabs(lat) > 90 || std::fabs(lon) > 180) return false;
-        const double knots = static_cast<double>(take(type == 18 ? 46 : 50, 10)) / 10;
-        const int course = static_cast<int>(take(lon_at + 55, 12) / 10);
-        out.text = place(lat, lon);
-        if (knots < 102) add(out.text, fmt("%.0f km/h ", knots * 1.852) + (knots > 0.5 ? compass(course) : std::string("stopped")));
-        return true;
-    }
-    if (type == 5 || type == 24) {
-        const size_t at = type == 5 ? 112 : 40;
-        std::string name;
-        for (int i = 0; i < 20 && at + static_cast<size_t>(i) * 6 + 6 <= bits; ++i) {
-            const int c = static_cast<int>(take(at + static_cast<size_t>(i) * 6, 6));
-            name += static_cast<char>(c < 32 ? c + 64 : c);
-        }
-        while (!name.empty() && (name.back() == ' ' || name.back() == '@')) name.pop_back();
-        if (name.empty()) return false;
-        out.text = "Name: " + name;
-        return true;
-    }
-    return false;
 }
 
 // ---------------------------------------------------------------- aircraft (ACARS)

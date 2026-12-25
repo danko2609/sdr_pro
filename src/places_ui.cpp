@@ -80,6 +80,10 @@ void Ui::go_to_place(int id) {
     scanner_at_ = 0;
     minute_freq_ = 0, minute_heard_ = false;
     seen_pass_ = -1;
+    past_ = History(), past_end_ = 0;
+    stats_ = Stats(), stats_page_ = 0;
+    lander_.clear(), landing_ = Landing();
+    fdma_at_ = pager_at_ = 0;
     take_scan();
     go(View::Explore);
     apply();

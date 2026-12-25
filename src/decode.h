@@ -3,12 +3,19 @@
 #pragma once
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "dmr.h"
 #include "dmr_voice.h"
 #include "dsp.h"
+#include "fdma.h"
+#include "pagers.h"
+#include "report.h"
+#include "sensors.h"
+#include "ships.h"
+#include "sondes.h"
 #include "sstv.h"
 #include "tetra.h"
 
@@ -19,14 +26,6 @@ struct Message {
     std::string from;
     std::string text;
     std::shared_ptr<Picture> picture{};  // SSTV: the picture, filling in as it arrives
-};
-
-uint16_t crc_x25(const uint8_t* d, size_t n);
-uint16_t crc_ccitt(const uint8_t* d, size_t n);
-uint8_t crc8(const uint8_t* d, size_t n, uint8_t poly);
-
-struct Report {
-    std::string from, text;
 };
 
 // 1200 baud packet radio. Takes FM discriminator samples at 48 kHz.
@@ -51,65 +50,6 @@ private:
     size_t at_{0};
     std::vector<uint8_t> last_;
     long last_at_{0}, n_{0};
-};
-
-// On-off keyed sensors. Takes 240 kS/s IQ.
-class SensorDecoder {
-public:
-    void push(const cf* x, size_t n, std::vector<Report>& out);
-
-private:
-    void finish(std::vector<Report>& out);
-    float acc_{0}, low_{0}, high_{0};
-    int phase_{0}, run_{0};
-    bool on_{false};
-    struct Pulse {
-        int on, off;  // microseconds
-    };
-    std::vector<Pulse> pulses_;
-    std::string last_;
-    long n_{0}, last_at_{0};
-};
-
-// POCSAG pagers: 512, 1200 or 2400 baud two-level FSK. Takes 48 kHz discriminator samples.
-class PagerDecoder {
-public:
-    void push(const std::vector<float>& hz, std::vector<Report>& out);
-
-private:
-    struct Rate {
-        int baud;
-        double clock{0};
-        int last{0}, ones{0}, count{-1}, frame{0};
-        bool in{false};
-        uint32_t shift{0};
-        long address{0};
-        int function{0};
-        std::string text;
-        int bits{0};
-        uint32_t chars{0};
-        bool numeric{false};
-    };
-    void word(Rate& r, uint32_t w, std::vector<Report>& out);
-    void flush(Rate& r, std::vector<Report>& out);
-    Rate rates_[3]{{512}, {1200}, {2400}};
-    float dc_{0};
-};
-
-// AIS ship reports: 9600 baud GMSK in HDLC frames. Takes 48 kHz discriminator samples.
-class AisDecoder {
-public:
-    void push(const std::vector<float>& hz, std::vector<Report>& out);
-
-private:
-    void bit(int b, std::vector<Report>& out);
-    static bool parse(const uint8_t* d, size_t bits, Report& out);
-    double clock_{0};
-    float dc_{0};
-    int last_{0}, level_{0}, ones_{0}, bits_{0};
-    bool in_{false};
-    uint8_t byte_{0};
-    std::vector<uint8_t> frame_;
 };
 
 // ACARS: short text between aircraft and the ground, 2400 baud MSK sent as 1200 and 2400 Hz
@@ -162,18 +102,6 @@ private:
     long n_{0}, last_at_{0};
 };
 
-// Vaisala RS41 weather balloons, 4800 baud. Takes FM discriminator samples at 48 kHz.
-class BalloonDecoder {
-public:
-    void push(const std::vector<float>& hz, std::vector<Report>& out);
-    static bool parse(const uint8_t* frame, Report& out);  // 320 bytes, whitening removed
-
-private:
-    std::vector<float> buf_;
-    float mean_{0};
-};
-
-// Morse from 48 kHz audio: beacon identifiers and amateur CW.
 // Digital coded squelch: a 23-bit word repeated below the speech at 134.4 bits a second, so a
 // radio only opens for its own group. It is sent in the clear and says nothing private.
 class DcsDecoder {
@@ -189,6 +117,7 @@ private:
     int bits_{0}, code_{-1}, fresh_{0}, agree_{0}, last_{-1};
 };
 
+// Morse from 48 kHz audio: beacon identifiers and amateur CW.
 class MorseDecoder {
 public:
     void push(const std::vector<float>& audio);
@@ -229,15 +158,18 @@ public:
     DmrDecoder::Brief brief() const { return dmr_on_ ? dmr_.brief() : DmrDecoder::Brief{}; }
     bool tetra_before() const { return tetra_before_; }  // and TETRA
     bool tetra_active() const { return tetra_on_ && tetra_.active(); }
-    // Either of the two: what the ear would hear of it is a buzz.
-    bool digital_active() const { return dmr_active() || tetra_active(); }
-    bool digital_before() const { return dmr_before_ || tetra_before_; }
+    bool fdma_before() const { return fdma_before_; }  // and NXDN or dPMR
+    bool fdma_active() const { return fdma_on_ && (narrow_.active() || wide_.active()); }
+    // Any of them: what the ear would hear of it is a buzz.
+    bool digital_active() const { return dmr_active() || tetra_active() || fdma_active(); }
+    bool digital_before() const { return dmr_before_ || tetra_before_ || fdma_before_; }
     std::vector<DmrDecoder::Fact> detail() const;
     TetraDecoder::Live tetra() const { return tetra_on_ ? tetra_.live() : TetraDecoder::Live{}; }
+    FdmaDecoder::Live fdma() const;
     DmrDecoder::Live live() const { return dmr_on_ ? dmr_.live() : DmrDecoder::Live{}; }
     int dcs() const { return dcs_on_ ? dcs_.code() : -1; }  // digital squelch code, -1 for none
-    // DMR or TETRA speech, from any call that is not encrypted.
-    bool voice_here() const { return tetra_on_ && tetra_.heard() ? true : dmr_on_ && dmr_.voice_on(); }
+    // DMR, TETRA, NXDN or dPMR speech, from any call that is not encrypted.
+    bool voice_here() const { return (tetra_on_ && tetra_.heard()) || (fdma_on_ && fdma_voice_) || (dmr_on_ && dmr_.voice_on()); }
     bool voice_playing() const { return tetra_on_ && tetra_.heard() ? tetra_.voice().playing() : voice_here() && voice_.playing(); }
     bool take_voice(float* out, size_t n) { return tetra_on_ && tetra_.heard() ? tetra_.voice().take(out, n) : voice_.take(out, n); }
 
@@ -249,12 +181,12 @@ private:
     bool aprs_on_{false}, sensor_on_{false}, balloon_on_{false}, dmr_on_{false}, morse_on_{false}, pager_on_{false}, ais_on_{false}, dcs_on_{false};
     AprsDecoder aprs_;
     PagerDecoder pager_;
-    AisDecoder ais_;
+    ShipDecoder ais_;
     AcarsDecoder acars_;
     MeterDecoder meter_;
     SstvDecoder sstv_;
     SensorDecoder sensor_;
-    BalloonDecoder balloon_;
+    SondeDecoder balloon_;
     DmrFront dmr_front_;
     DmrDecoder dmr_;
     DmrVoice voice_;
@@ -269,6 +201,16 @@ private:
     bool tetra_on_{false}, tetra_before_{false};
     size_t tetra_samples_{0}, tetra_quiet_{0};
     void remember_tetra();
+    // NXDN and dPMR share the channel frequencies of DMR. The narrow kind has a filter of its own;
+    // the wide NXDN is as wide as DMR and is read from the same samples.
+    bool heard_fdma() const { return narrow_.heard() || wide_.heard(); }
+    void push_fdma(const cf* iq, size_t n, const std::vector<float>* wide, std::vector<Message>& out);
+    FdmaFront fdma_front_;
+    FdmaDecoder narrow_{2400}, wide_{4800};
+    std::vector<FdmaDecoder::Voice> frames_;
+    bool fdma_on_{false}, fdma_before_{false}, fdma_voice_{false};
+    size_t fdma_quiet_{0};
+    std::map<long, float> fdma_known_;  // where it was heard since the start, and how far off
     MorseDecoder morse_;
     DcsDecoder dcs_;
 };

@@ -287,6 +287,9 @@ void Engine::keep_clips(const Tuning& t, double hear, bool together, bool speech
                 const DmrDecoder::Lane& a = l.lane[l.heard];
                 c.who = DmrDecoder::who(a.from, false);
                 c.to = (a.group ? "group " : "radio ") + std::to_string(a.to);
+            } else if (const FdmaDecoder::Live f = decoders_.fdma(); f.here && f.from) {
+                c.who = (f.nxdn ? "NXDN " : "dPMR ") + FdmaDecoder::address(f.nxdn, f.from);
+                c.to = (f.group ? "group " : "radio ") + FdmaDecoder::address(f.nxdn, f.to);
             }
         }
         log->feed(0, c, plain_);
@@ -786,6 +789,10 @@ void Engine::listen() {
     wide_help_.wait();
     log_worst_ = std::max(log_worst_, seconds() - began);
     keeping_up(block_.size());
+    // One block is too short to draw a slow signal, so the last 30 ms are kept.
+    const std::vector<float>& disc = demod_.discriminator();
+    wave_.insert(wave_.end(), disc.begin(), disc.end());
+    if (wave_.size() > 1440) wave_.erase(wave_.begin(), wave_.end() - 1440);
     if (++blocks_ >= 3) publish_spectrum();
     rate_log(block_.size(), left_.size());
 }
@@ -929,18 +936,16 @@ void Engine::publish_spectrum() {
     const bool known = decoders_.digital_before() && dmr_other_ < 1.0;
     snap_.tetra_known = known && decoders_.tetra_before() && !decoders_.dmr_active();
     snap_.dmr_known = known && decoders_.dmr_before() && !decoders_.tetra_active() && !snap_.tetra_known;
+    snap_.fdma = decoders_.fdma();
+    snap_.fdma_known = known && decoders_.fdma_before() && !decoders_.dmr_active() && !decoders_.tetra_active() && !snap_.tetra_known;
     snap_.raw = raw_now_;
     snap_.loud_left = loud_left_;
     snap_.loud_right = loud_right_;
     snap_.loud = std::max(loud_left_, loud_right_);
     snap_.dcs = decoders_.dcs();
     // A slice of the demodulated signal, so the data view can draw what the bits look like.
-    const std::vector<float>& disc = demod_.discriminator();
-    if (!disc.empty()) {
-        const size_t want = 1440;  // 30 ms at 48 kHz
-        snap_.wave.assign(disc.end() - static_cast<long>(std::min(want, disc.size())), disc.end());
-        snap_.wave_rate = 48000;
-    }
+    snap_.wave = wave_;
+    snap_.wave_rate = 48000;
     snap_.waiting = decoders_.waiting();
     if (!messages_.empty()) {
         snap_.messages.insert(snap_.messages.end(), messages_.begin(), messages_.end());
@@ -1039,6 +1044,17 @@ void Engine::scan_step() {
     }
 }
 
+// A sweep goes from the low bands up, so a list that is simply full would leave out all the high ones.
+// The weakest that was seen only once goes first, and nothing goes for something weaker still.
+bool make_room(std::vector<ScanHit>& hits, float snr, size_t most) {
+    if (hits.size() < most) return true;
+    const auto worth = [](const ScanHit& h) { return h.wide ? 1e9f : h.best + (h.seen > 1 ? 15.f : 0.f); };
+    const auto least = std::min_element(hits.begin(), hits.end(), [&](const ScanHit& a, const ScanHit& b) { return worth(a) < worth(b); });
+    if (worth(*least) >= snr) return false;
+    hits.erase(least);
+    return true;
+}
+
 void Engine::merge_hits(const std::vector<Detection>& found) {
     for (const Detection& d : found) {
         ScanHit* match = nullptr;
@@ -1046,7 +1062,7 @@ void Engine::merge_hits(const std::vector<Detection>& found) {
         for (ScanHit& h : hits_)
             if (!h.wide && std::fabs(h.freq - d.freq) < reach && (!match || std::fabs(h.freq - d.freq) < std::fabs(match->freq - d.freq))) match = &h;
         if (!match) {
-            if (hits_.size() >= 400) continue;
+            if (!make_room(hits_, d.snr)) continue;
             hits_.push_back({next_id_++, d.freq, d.bandwidth, d.snr, d.snr, 1, Tag::None, pass_, pass_, false});
             continue;
         }

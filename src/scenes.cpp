@@ -666,6 +666,137 @@ void spelling(Draw& d, int v) {
     if (v == 2) d.c.text(font_small, 14, 74, from[1], kMint), d.label(222, 74, "the person", kDim, font_small);
 }
 
+// How calls share the air: one beside the other, or one after the other.
+void narrow(Draw& d, int v) {
+    Canvas& c = d.c;
+    if (v == 0) {
+        static const struct { const char* name; float w; Rgb ink; } old[] = {{"FM, 25 kHz", 100, kAmber}, {"FM, 12.5 kHz", 50, kAmber}, {"6.25 kHz", 25, kTeal}};
+        for (int i = 0; i < 3; ++i) {
+            const float x = 66 + static_cast<float>(i) * 100 - (i == 2 ? 4.f : 0.f), h = 34 + 2 * std::sin(d.t * 9 + static_cast<float>(i));
+            std::vector<Canvas::Point> p{{x - old[i].w / 2, 78}};
+            for (int k = 0; k <= 10; ++k) {
+                const float q = static_cast<float>(k) / 10;
+                p.push_back({x - old[i].w / 2 + old[i].w * q, 78 - h * std::pow(std::sin(kPi * std::clamp(q, 0.02f, 0.98f)), 0.4f)});
+            }
+            p.push_back({x + old[i].w / 2, 78});
+            c.fill(p, old[i].ink, 200);
+            d.label(x, 81, old[i].name, old[i].ink);
+        }
+        c.rect(10, 78, 300, 1, kLine);
+        return;
+    }
+    // Frequency upwards, time to the right.
+    const float shift = std::fmod(d.t * 24, 48.f);
+    for (int side = 0; side < 2; ++side) {
+        const int x0 = side ? 172 : 14, w = 134;
+        c.round_rect(x0, 38, w, 42, 5, kPanel);
+        c.clip(x0, x0 + w);
+        if (side == 0) {
+            for (int k = -1; k < 7; ++k) c.round_rect(x0 + k * 24 + static_cast<int>(48 - shift) - 48, 41, 21, 36, 3, ((k % 2) + 2) % 2 ? kViolet : kAmber);
+        } else {
+            for (int r = 0; r < 2; ++r) c.round_rect(x0 - 6, 41 + r * 19, w + 12, 17, 3, r ? kMint : kTeal);
+            for (int k = 0; k < 9; ++k) c.disc(static_cast<float>(x0) + std::fmod(static_cast<float>(k) * 16 + 144 - std::fmod(d.t * 24, 144.f), 144.f), 49.5f + static_cast<float>(k % 2) * 19, 1.6f, kInk);
+        }
+        c.unclip();
+        d.label(static_cast<float>(x0 + w / 2), 25, side ? "NXDN, dPMR" : "DMR", side ? kTeal : kViolet, font_small);
+        d.label(static_cast<float>(x0 + w / 2), 83, side ? "side by side" : "one after the other");
+    }
+}
+// Four digital signals on a waterfall, by width and by rhythm.
+void which(Draw& d, int v) {
+    Canvas& c = d.c;
+    static const struct { const char* name; int w; Rgb ink; } all[] = {{"TETRA", 52, kCoral}, {"DMR", 26, kViolet}, {"NXDN", 13, kTeal}, {"dPMR", 13, kMint}};
+    const int look = static_cast<int>(d.t / 1.5f) % 4;
+    for (int i = 0; i < 4; ++i) {
+        const int x = 46 + i * 76;
+        for (int y = 0; y < 48; ++y) {
+            const float at = d.t * 14 - static_cast<float>(y);
+            // A DMR handheld is only on in its own half of the time; the narrow ones come and go in calls.
+            const bool on = i == 0 || (i == 1 ? std::fmod(at + 700, 8.f) < 4 : std::fmod(at + 700 + static_cast<float>(i) * 23, 70.f) < 44);
+            if (on) c.rect(x - all[i].w / 2, 38 + y, all[i].w, 1, all[i].ink, v == 0 && look != i ? 150 : 230);
+        }
+        d.label(static_cast<float>(x), 24, all[i].name, look == i ? kText : all[i].ink, font_small);
+        if (v == 0) {
+            static const char* wide[] = {"25 kHz", "12.5 kHz", "6.25 kHz", "6.25 kHz"};
+            const int w = Canvas::width(font_tiny, wide[i]) + 6;
+            c.round_rect(x - w / 2, 73, w, 12, 3, kInk, 220), d.label(static_cast<float>(x), 74, wide[i], kText);
+        }
+    }
+}
+void nxdn(Draw& d, int v) {
+    Canvas& c = d.c;
+    const bool other = v == 1 && std::fmod(d.t, 6.f) > 3;  // now the other system talks
+    const bool on = std::fmod(d.t, 3.f) < 2.2f, coded = v == 2 && std::fmod(d.t, 6.f) > 3;
+    if (v == 2) {
+        d.hand(34, 66, kSky, on);
+        for (int k = 0; k < 3; ++k) d.flow(48, 56, 112, 56, coded ? kRose : kTeal, on);
+        c.round_rect(120, 28, 190, 62, 8, kPanel);
+        const int x = 128;
+        c.round_rect(x, 32, 40, 13, 6, kTeal), d.label(x + 20, 33, "NXDN", kInk, font_pill);
+        if (coded) d.lock(142, 66, kRose), d.left(160, 52, "Encrypted call", kText, font_small), d.left(160, 68, "2101 to group 40", kDim);
+        else d.left(x, 48, "2101", kAmber, font_title), d.left(x, 69, "to group 40, RAN 7", kDim, font_small), d.voice(210, 90, 50, 20, kAmber, on);
+        return;
+    }
+    for (int k = 0; k < 6; ++k) {
+        const bool second = v == 1 && k >= 3;
+        const float x = 28 + static_cast<float>(k) * 52 + (v == 1 && k >= 3 ? 8.f : 0.f);
+        const bool speaks = k == (other ? 3 : 0), hears = !speaks && (v == 0 || second == other);
+        d.hand(x, 66, speaks ? kAmber : hears && on ? kTeal : kDim, speaks && on);
+        d.label(x, 80, v == 1 ? second ? "RAN 12" : "RAN 7" : k ? std::to_string(2100 + k) : "2114", hears && on ? kTeal : kDim);
+        if (hears && on) d.label(x, 32, "hears", kTeal);
+        else if (!speaks && on) d.label(x, 32, "silent", kDim);
+    }
+}
+void dpmr(Draw& d, int v) {
+    Canvas& c = d.c;
+    if (v == 0) {  // the licence-free channels, sixteen of thirty-two
+        const int at = static_cast<int>(d.t * 1.6f) % 32;
+        for (int k = 0; k < 32; ++k) {
+            const float x = 12 + static_cast<float>(k) * 9.4f, h = k == at || k == (at * 7 + 5) % 32 ? 34 + 4 * std::sin(d.t * 11) : 4;
+            c.round_rect(static_cast<int>(x), 76 - static_cast<int>(h), 6, static_cast<int>(h), 2, h > 10 ? kTeal : kLine);
+        }
+        d.left(10, 80, "446.0"), d.c.text_right(font_tiny, 310, 80, "446.2 MHz", kDim);
+        d.label(160, 24, "32 channels, 6.25 kHz each", kText, font_small);
+        return;
+    }
+    // Who a number with stars means.
+    static const char* who[] = {"1230005", "1230008", "1247001", "1239911"};
+    const float at = std::fmod(d.t, 6.f);
+    d.label(160, 25, "Call to 123****", kAmber, font_title);
+    for (int k = 0; k < 4; ++k) {
+        const float x = 46 + static_cast<float>(k) * 76;
+        const bool fits = k != 2, told = at > 1 + static_cast<float>(k) * 0.8f;
+        d.hand(x, 66, told ? fits ? kTeal : kDim : kLine);
+        if (told && fits) c.ring(x, 62, 17 + std::sin(d.t * 8), 1.3f, kTeal, 160);
+        d.label(x, 82, who[k], told ? fits ? kTeal : kDim : kLine);
+    }
+}
+// The waterfall of the past, and what was counted in it.
+void past(Draw& d, int v) {
+    Canvas& c = d.c;
+    if (v == 2) {
+        for (int h = 0; h < 24; ++h) {
+            const float busy = 0.15f + 0.85f * std::exp(-std::pow((static_cast<float>(h) - 17.5f) / 4.5f, 2.f)) + 0.35f * std::exp(-std::pow((static_cast<float>(h) - 8) / 2.f, 2.f));
+            const int tall = static_cast<int>(std::min(1.f, busy) * 48 * part(d.t, static_cast<float>(h) * 0.06f, static_cast<float>(h) * 0.06f + 0.7f));
+            c.round_rect(16 + h * 12, 78 - tall, 10, std::max(2, tall), 2, h == static_cast<int>(d.t * 2 + 8) % 24 ? kText : h == 17 ? kAmber : kSky);
+        }
+        for (int h = 0; h < 24; h += 6) d.left(16 + h * 12, 81, fmt("%02.0f:00", h));
+        return;
+    }
+    c.rect(20, 26, 280, 64, 0x171238);
+    static const struct { int x, w; float every, on; Rgb ink; } sig[] = {{60, 5, 31, 9, kRose}, {118, 3, 1, 1, kViolet}, {176, 5, 47, 14, kAmber}, {236, 8, 23, 3, kRose}};
+    const float shift = d.t * 5;
+    for (int y = 0; y < 64; ++y)
+        for (const auto& s : sig)
+            if (std::fmod(static_cast<float>(y) - shift + 4700, s.every) < s.on) c.rect(s.x, 26 + y, s.w, 1, s.ink, 220);
+    if (v == 0) {
+        d.left(24, 27, "now", kText), d.left(24, 78, "an hour ago", kText);
+        return;
+    }
+    const float p = part(std::fmod(d.t, 5.f), 0.3f, 2.2f), cx = 120 + 58 * p, cy = 34 + 26 * p;
+    c.rect(static_cast<int>(cx), 26, 1, 64, kText, 130), c.rect(20, static_cast<int>(cy), 280, 1, kText, 90), c.ring(cx, cy, 5, 1.6f, kAmber);
+    if (p > 0.98f) c.round_rect(196, 34, 100, 30, 6, kInk, 235), d.left(203, 36, "438.800", kAmber, font_small), d.left(203, 49, "14:32, 31 dB", kText);
+}
 void trunk(Draw& d, int v) {
     static const char* n[] = {"Control", "Channel 1", "Channel 2", "Channel 3"};
     const float w = 238, speed = 24;
@@ -1546,8 +1677,39 @@ void pager(Draw& d, int v) {
     d.label(212, 83, v == 0 ? "all receive it, one shows it" : "read it, but keep it to yourself", kDim, font_small);
 }
 
-void ship(Draw& d, int) {
+void ship(Draw& d, int v) {
     Canvas& c = d.c;
+    if (v == 1) {  // the timetable they share
+        static const int who[] = {0, -1, 1, -1, 2, 0, -1, -1, 1, 2, -1, 0};
+        static const Rgb ink[] = {kSky, kMint, kAmber};
+        const int at = static_cast<int>(d.t * 2) % 12;
+        for (int k = 0; k < 12; ++k) {
+            const int x = 14 + k * 25;
+            const bool past = k <= at;
+            c.round_rect(x, 34, 22, 24, 4, who[k] >= 0 && past ? ink[who[k]] : kPanel);
+            if (k == at) c.rect(x, 60, 22, 2, kText);
+        }
+        for (int k = 0; k < 3; ++k) {
+            const float x = 62 + static_cast<float>(k) * 98;
+            c.fill({{x - 13, 74}, {x + 15, 74}, {x + 10, 81}, {x - 10, 81}}, ink[k]);
+            if (who[at] == k) d.rings(x, 70, ink[k], 16);
+        }
+        d.left(14, 22, "2250 slots in every minute");
+        return;
+    }
+    if (v == 2) {  // what is known of one, bit by bit
+        const float at = std::fmod(d.t, 7.f);
+        d.sine(0, 150, 78, 2, 46, d.t * 0.2f, 0x22305A, 1.4f);
+        const float x = 40 + at * 9;
+        c.fill({{x - 20, 66}, {x + 24, 66}, {x + 16, 76}, {x - 16, 76}}, kSky);
+        c.rect(static_cast<int>(x) - 12, 57, 14, 9, kSky);
+        if (std::fmod(d.t, 1.4f) < 0.7f) d.rings(x - 5, 56, kSky, 20);
+        c.round_rect(170, 30, 140, 58, 8, kPanel);
+        d.left(180, 33, at > 4 ? "ADRIA STAR" : "Ship 247000202", at > 4 ? kAmber : kText, font_body);
+        d.left(180, 50, "43.4 N 16.2 E, 21 km/h", kText);
+        d.left(180, 63, at > 4 ? "bound for Ancona" : "name not sent yet", kDim), d.left(180, 75, "place again in 5 s", kSky);
+        return;
+    }
     for (int i = 0; i < 4; ++i) d.sine(0, 319, static_cast<float>(66 + i * 9), 2, 46, d.t * 0.2f + static_cast<float>(i) * 0.3f, 0x22305A, 1.4f);
     for (int i = 0; i < 2; ++i) {
         const float x = i ? 262 - std::fmod(d.t * 6, 90.f) : 50 + std::fmod(d.t * 8, 90.f), y = i ? 80.f : 66.f, s = i ? -1.f : 1.f;
@@ -1555,6 +1717,108 @@ void ship(Draw& d, int) {
         c.rect(static_cast<int>(x - 5), static_cast<int>(y) - 12, 9, 6, i ? kMint : kSky);
         if (std::fmod(d.t + static_cast<float>(i), 2.f) < 0.8f) d.rings(x, y - 12, i ? kMint : kSky, 18);
         d.label(x, y - 34, i ? "Jadran 9 kn" : "Ploce 12 kn", i ? kMint : kSky, font_small);
+    }
+}
+// A garden weather station.
+void weather(Draw& d, int v) {
+    Canvas& c = d.c;
+    if (v == 1) {  // on and off, and two tones
+        static const char code[] = "1011001";
+        for (int r = 0; r < 2; ++r) {
+            const int y = 30 + r * 32;
+            d.left(8, y + 6, r ? "Two tones" : "On and off", r ? kMint : kAmber, font_small);
+            for (int i = 0; code[i]; ++i) {
+                const int x = 88 + i * 32;
+                const bool one = code[i] == '1', lit = std::fmod(d.t * 2, 9.f) > static_cast<float>(i);
+                c.round_rect(x, y, 30, 24, 3, kPanel);
+                if (lit && (one || r)) d.sine(x + 2, x + 28, static_cast<float>(y + 12), 8, r && !one ? 13.f : 6.5f, d.t * 0.5f, r ? kMint : kAmber, 1.4f);
+            }
+        }
+        return;
+    }
+    d.hills(0x16302E, 90, 3, 2);
+    const float turn = d.t * (2.5f + std::sin(d.t * 0.6f));
+    c.line(70, 88, 70, 40, 3, kDim), c.line(52, 46, 88, 46, 2, kDim);
+    for (int i = 0; i < 3; ++i) {  // the cups seen from the side
+        const float x = 52 + 11 * std::cos(turn + static_cast<float>(i) * 2.094f);
+        c.line(52, 40, x, 40, 1.6f, kText), c.disc(x, 40, 3.2f, kSky);
+    }
+    c.fill({{88, 37}, {100, 33 + 2 * std::sin(d.t)}, {88, 41}}, kAmber);
+    c.round_rect(61, 58, 18, 14, 3, kText);
+    if (v == 0)
+        for (int i = 0; i < 14; ++i) {
+            const float p = frac(d.t * 0.9f + hash(i)), x = 8 + hash(i + 40) * 130;
+            c.line(x, 26 + p * 62, x - 2, 31 + p * 62, 1, kSky, 150);
+        }
+    const float beat = std::fmod(d.t, 3.f);
+    if (beat < 1.2f) d.rings(79, 58, kMint, 30);
+    c.round_rect(176, 30, 134, 58, 8, beat < 1.2f ? kLine : kPanel);
+    if (v == 0) {
+        d.left(186, 33, fmt("%.1f \x7F" "C", 19 + 0.1 * std::floor(d.t / 3)), kText, font_title);
+        d.left(186, 54, fmt("wind %.1f m/s", 2.5 + std::sin(static_cast<double>(std::floor(d.t / 3)))), kSky, font_small), d.left(186, 69, "rain 18.8 mm", kMint, font_small);
+    } else {  // the number is new after the batteries were changed
+        const bool fresh = std::fmod(d.t, 6.f) > 3;
+        d.left(186, 34, fresh ? "Weather station 3C" : "Weather station BF", fresh ? kAmber : kText, font_small);
+        d.left(186, 52, fresh ? "new batteries," : "the same garden,", kDim), d.left(186, 64, fresh ? "new number" : "old number", kDim);
+    }
+}
+void tyre(Draw& d, int v) {
+    Canvas& c = d.c;
+    const bool parked = v == 1;
+    const float leak = parked ? part(std::fmod(d.t, 7.f), 3, 6) : 0, turn = parked ? 0.6f : d.t * 4;
+    c.rect(0, 89, 320, 2, kLine);
+    if (!parked)
+        for (int i = 0; i < 6; ++i) c.rect(static_cast<int>(320 - std::fmod(d.t * 90 + static_cast<float>(i) * 60, 360.f)), 92, 22, 2, kLine);
+    c.ring(80, 58, 29, 7, 0x3A4468), c.disc(80, 58, 15, kPanel);
+    for (int i = 0; i < 5; ++i) {
+        const float a = turn + static_cast<float>(i) * 1.257f;
+        c.line(80, 58, 80 + 20 * std::cos(a), 58 + 20 * std::sin(a), 3, kDim);
+    }
+    const float sx = 80 + 21 * std::cos(turn + 0.6f), sy = 58 + 21 * std::sin(turn + 0.6f);
+    c.disc(sx, sy, 4, kAmber);
+    const bool sends = parked ? leak > 0.05f && leak < 1 : std::fmod(d.t, 3.f) < 1;
+    if (sends) d.rings(sx, sy, parked ? kRose : kAmber, 34, 3, 1.4f);
+    c.round_rect(180, 32, 130, 54, 8, sends ? kLine : kPanel);
+    d.left(190, 35, fmt("%.1f bar", 2.4 - 1.1 * leak), leak > 0.3f ? kRose : kText, font_title);
+    d.left(190, 56, parked ? "parked" : "driving", kDim, font_small), d.left(190, 70, parked ? leak > 0.05f ? "losing air: sends at once" : "silent" : "about once a minute", leak > 0.05f ? kRose : kDim);
+}
+// The way of a balloon, and where it comes down.
+void landing(Draw& d, int v) {
+    Canvas& c = d.c;
+    static const float push[] = {8, 22, 42, 26};  // of each layer of air, from below
+    const auto way = [&](float p) {  // 0 to 1 up, to 2 down
+        const float h = p < 1 ? p : 2 - p, up = std::min(h, 1.f) * 4;
+        float x = 0;
+        for (int i = 0; i < 4; ++i) x += push[i] * std::clamp(up - static_cast<float>(i), 0.f, 1.f);
+        float all = 0;
+        for (float q : push) all += q;
+        // Down it takes a third of the time, so each layer pushes it a third as far.
+        return Canvas::Point{34 + (p < 1 ? x : all + (all - x) * 0.45f), 86 - std::min(h, 1.f) * 56};
+    };
+    for (int i = 0; i < 4; ++i) {
+        const float y = 79 - static_cast<float>(i) * 14;
+        for (int k = 0; k < 5; ++k) {
+            const float x = std::fmod(static_cast<float>(k) * 66 + d.t * push[i] * 0.8f, 320.f);
+            c.line(x, y, x + 6 + push[i] * 0.3f, y, 1.2f, 0x33416F);
+        }
+    }
+    d.hills(0x16302E, 90, 2, 4);
+    const float cycle = std::fmod(d.t, 8.f), p = v == 0 ? cycle / 8 : v == 1 ? 1 + cycle / 8 : 0.3f + cycle / 8 * 1.6f;
+    for (float q = 0; q < p; q += 0.02f) {
+        const auto a = way(q);
+        c.disc(a.x, a.y, 1, q < 1 ? kMint : kAmber);
+    }
+    const auto here = way(p), end = way(2);
+    if (p < 1) c.disc(here.x, here.y - 7, 7, kText);
+    else c.fill({{here.x - 8, here.y - 5}, {here.x - 5, here.y - 11}, {here.x + 5, here.y - 11}, {here.x + 8, here.y - 5}}, kAmber);
+    c.round_rect(static_cast<int>(here.x) - 2, static_cast<int>(here.y) - 1, 5, 5, 1, kMint);
+    if (v == 2) {
+        const float miss = (1.95f - p) * 12;  // the guess settles as it comes down
+        const float x = end.x + miss * std::sin(d.t * 0.9f);
+        c.ring(x, 86, 8, 1.4f, kAmber), c.ring(x, 86, 3.5f, 1.4f, kAmber);
+        d.label(270, 40, fmt("lands in %.0f min", std::max(1.f, (2 - p) * 70)), kAmber, font_small);
+    } else {
+        d.label(272, 38, v ? "down in 40 min" : "each height has", v ? kAmber : kDim, font_small), d.label(272, 52, v ? "same winds again" : "a wind of its own", kDim, font_small);
     }
 }
 
@@ -1766,6 +2030,11 @@ void draw_scene(Canvas& c, Scene s, int v, float t) {
         case Scene::Channels: channels(d, v); break;
         case Scene::Spelling: spelling(d, v); break;
         case Scene::Trunk: trunk(d, v); break;
+        case Scene::Narrow: narrow(d, v); break;
+        case Scene::Which: which(d, v); break;
+        case Scene::Nxdn: nxdn(d, v); break;
+        case Scene::Dpmr: dpmr(d, v); break;
+        case Scene::Past: past(d, v); break;
         case Scene::Finder: finder(d, v); break;
         case Scene::Slots: slots(d, v); break;
         case Scene::Colour: colour(d, v); break;
@@ -1800,6 +2069,9 @@ void draw_scene(Canvas& c, Scene s, int v, float t) {
         case Scene::Sensor: sensor(d, v); break;
         case Scene::Pager: pager(d, v); break;
         case Scene::Ship: ship(d, v); break;
+        case Scene::Weather: weather(d, v); break;
+        case Scene::Tyre: tyre(d, v); break;
+        case Scene::Landing: landing(d, v); break;
         case Scene::Picture: picture(d, v); break;
         case Scene::Satellite: satellite(d, v); break;
         case Scene::Closed: closed(d, v); break;

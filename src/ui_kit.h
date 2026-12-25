@@ -9,7 +9,7 @@
 #include "gfx.h"
 
 // Night-time receiver: deep ink, warm amber for whatever is tuned.
-constexpr Rgb kInk = 0x0B1020, kPanel = 0x141B32, kLine = 0x283252, kText = 0xFFF1D6, kDim = 0x9AA3C2, kAmber = 0xFFB02E, kRose = 0xFF5D73, kMint = 0x5FE0B0, kSky = 0x6FB7FF, kViolet = 0xB9A2FF, kCoral = 0xFF9A7A;
+constexpr Rgb kInk = 0x0B1020, kPanel = 0x141B32, kLine = 0x283252, kText = 0xFFF1D6, kDim = 0x9AA3C2, kAmber = 0xFFB02E, kRose = 0xFF5D73, kMint = 0x5FE0B0, kSky = 0x6FB7FF, kViolet = 0xB9A2FF, kCoral = 0xFF9A7A, kTeal = 0x4FD0DE;
 
 constexpr int kHintY = 156;  // the line of key hints at the bottom starts here
 
@@ -107,3 +107,30 @@ inline std::string clock_of(float seconds) {
 }
 
 inline const char* kCleanNames[] = {"Off", "Light", "Medium", "Strong"};
+
+// One colour per talker, in the order they are first heard.
+inline constexpr Rgb kTalkers[] = {kAmber, kSky, kMint, kViolet, 0xFF9A7A};
+
+inline Rgb talker(int i) { return kTalkers[i % 5]; }
+
+// The largest of the big fonts a name fits in.
+inline const Font& big(const std::string& s, int w, bool huge) {
+    if (huge && Canvas::width(font_huge, s) <= w) return font_huge;
+    if (Canvas::width(font_hero, s) <= w) return font_hero;
+    if (Canvas::width(font_head, s) <= w) return font_head;
+    return font_title;
+}
+
+inline void padlock(Canvas& c, int x, int y, Rgb col) {
+    c.ring(static_cast<float>(x) + 13, static_cast<float>(y) + 10, 8, 3.4f, col);
+    c.rect(x + 3, y + 11, 21, 5, kInk);
+    c.line(static_cast<float>(x) + 5, static_cast<float>(y) + 9, static_cast<float>(x) + 5, static_cast<float>(y) + 15, 3.4f, col);
+    c.line(static_cast<float>(x) + 21, static_cast<float>(y) + 9, static_cast<float>(x) + 21, static_cast<float>(y) + 15, 3.4f, col);
+    c.round_rect(x, y + 14, 26, 20, 4, col);
+    c.disc(static_cast<float>(x) + 13, static_cast<float>(y) + 24, 3, kInk);
+}
+
+inline void fact(Canvas& c, int x, int y, const std::string& name, const std::string& value, Rgb ink = kText) {
+    c.text(font_tiny, x, y, name, kDim);
+    c.text(font_body, x, y + 10, value, ink);
+}

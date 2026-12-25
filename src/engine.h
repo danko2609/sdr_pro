@@ -56,6 +56,8 @@ struct ScanHit {
     int last_pass{0};
     bool wide{false};
 };
+// Whether a new signal this strong gets a place in the list; a weaker one may have to go for it.
+bool make_room(std::vector<ScanHit>& hits, float snr, size_t most = 1000);
 
 struct Snapshot {
     uint64_t frame{0};
@@ -91,6 +93,8 @@ struct Snapshot {
     bool dmr_known{false};                 // a DMR channel, quiet at the moment
     TetraDecoder::Live tetra;              // the TETRA station here, its slots and calls
     bool tetra_known{false};               // a TETRA channel, not received at the moment
+    FdmaDecoder::Live fdma;                // NXDN or dPMR here
+    bool fdma_known{false};                // was here before, quiet at the moment
     bool raw{false};                       // the buzz is what is being heard
     float loud{0};                         // how loud what is heard is, before the volume, 0..1
     float loud_left{0}, loud_right{0};
@@ -304,6 +308,7 @@ private:
     int narrow_count_b_{0};
     std::vector<float> keep_a_, keep_b_;  // the last picture seen on each half while alternating
     int wide_count_{0}, narrow_count_{0}, blocks_{0}, slow_count_{0};
+    std::vector<float> wave_;  // the last of the demodulated signal, for the raw view
     float squelch_gain_{0};
     int hang_{0}, hang_b_{0};
     Cleaner cleaner_;

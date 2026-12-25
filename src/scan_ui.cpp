@@ -20,7 +20,7 @@ void bell(Canvas& c, float x, float y, Rgb col) {  // about 11 pixels square, fr
     c.disc(x + 5.5f, y + 10, 1.4f, col);
 }
 
-std::string name_of(const Party& p) {
+std::string party_name(const Party& p) {
     if (!p.sign.empty()) return p.sign;
     if (p.from) return "Radio " + std::to_string(p.from);
     return "Someone";
@@ -34,7 +34,7 @@ std::string group_of(const Party& p) {
 
 std::string call_text(const Party& p) {
     const std::string to = group_of(p);
-    std::string s = p.from || !p.sign.empty() ? name_of(p) : "";
+    std::string s = p.from || !p.sign.empty() ? party_name(p) : "";
     s += to.empty() ? s.empty() ? "On the air" : " is talking" : s.empty() ? "Call to " + to : " to " + to;
     return p.encrypted ? s + ", encrypted" : s;
 }
@@ -260,7 +260,9 @@ void Ui::scanner_step(long now) {
     look.fresh = visit_freq_ > 0 && std::fabs(visit_freq_ - set_.freq) < 1 && snap_.tuned == set_.freq;
     look.signal = snap_.open && snap_.snr > 8;
     look.data = snap_.tag == Tag::Data || snap_.tag == Tag::Carrier;
-    look.known = snap_.tag != Tag::None && !look.data;
+    // NXDN and dPMR: a call that can be heard counts as a voice, everything else on them as data.
+    if (snap_.fdma.here) look.data = !snap_.fdma.talking || snap_.fdma.encrypted;
+    look.known = (snap_.tag != Tag::None || snap_.fdma.here) && !look.data;
     if (snap_.tetra.here || (snap_.tetra_known && look.signal)) look.net = Net::Tetra;
     else if (snap_.live.here || (snap_.dmr_known && look.signal)) look.net = Net::Dmr;
     if (look.fresh) look.talking = parties();
@@ -269,15 +271,19 @@ void Ui::scanner_step(long now) {
     visit_busy_ = stay_.busy();
     if (stay_.talking()) {
         const Party p = look.net == Net::Any ? Party{} : stay_.call();
-        const bool named = p.from || !p.sign.empty();
-        const std::string who = look.net == Net::Any ? "" : name_of(p), to = group_of(p);
+        const bool named = p.from || !p.sign.empty() || snap_.fdma.from;
+        std::string who = look.net == Net::Any ? "" : party_name(p), to = group_of(p);
+        if (const FdmaDecoder::Live& f = snap_.fdma; look.net == Net::Any && f.here && f.from) {
+            who = (f.nxdn ? "NXDN " : "dPMR ") + FdmaDecoder::address(f.nxdn, f.from);
+            to = (f.group ? "group " : "radio ") + FdmaDecoder::address(f.nxdn, f.to);
+        }
         scan_heard_[std::lround(set_.freq / 1000)] = now;
         const bool same = !stops_.empty() && std::fabs(stops_.front().freq - set_.freq) < 1 && now - stops_.front().until < 4000 && same_talk(stops_.front().party, p);
         if (!same) stops_.push_front({static_cast<long>(std::time(nullptr)), set_.freq, set_.mode, who, to, now, now, p});
         else {  // what is said later adds to it, and what is left out takes nothing away
             Stop& s = stops_.front();
             if (named || s.who.empty()) s.who = who, s.party.from = p.from, s.party.sign = p.sign;
-            if (p.to) s.to = to, s.party.to = p.to, s.party.group = p.group;
+            if (p.to || snap_.fdma.to) s.to = to, s.party.to = p.to, s.party.group = p.group;
             if (p.net != Net::Any) s.party.net = p.net;
         }
         stops_.front().until = now;
@@ -558,7 +564,7 @@ void Ui::draw_alerts(Canvas& c) {
             c.text_right(font_mono, 312, y + 2, f, kAmber);
             const int e = c.text(font_body, 46, y + 1, Canvas::fit(font_body, h.who, 110), kText) + 8;
             // The entry itself is one side of the call, so the other one is what is new.
-            const std::string to = group_of(h.party), other = h.kind == Wanted::Kind::Group ? name_of(h.party) : to.empty() ? h.text : "to " + to;
+            const std::string to = group_of(h.party), other = h.kind == Wanted::Kind::Group ? party_name(h.party) : to.empty() ? h.text : "to " + to;
             c.text(font_small, e, y + 3, Canvas::fit(font_small, other, 236 - e), kDim);
             continue;
         }

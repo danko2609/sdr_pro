@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "listen.h"
 #include "msglog.h"
 
 namespace {
@@ -17,10 +18,19 @@ std::string call_of(const Message& m) {
 }
 }  // namespace
 
+static const std::string kNameless = "DFM sonde";
+
 void Stations::message(const Message& m) {
     Place p;
     const bool has = find_place(m.text, p);
     const std::string name = call_of(m);
+    // A DFM balloon says its number only now and then: what came before it is the same balloon's.
+    if (name.rfind("DFM ", 0) == 0 && name != kNameless)
+        if (const auto was = all_.find(kNameless); was != all_.end() && MessageLog::same(was->second.freq, m.freq)) {
+            Station s = was->second;
+            all_.erase(was);
+            all_.emplace(name, s);
+        }
     const auto old = all_.find(name);
     if (!has && old == all_.end()) return;
     Station& s = old == all_.end() ? all_[name] : old->second;
@@ -29,7 +39,12 @@ void Stations::message(const Message& m) {
         // A talker who sends a position keeps being shown as a talker.
         if (s.kind.empty() || m.kind != "DMR data") s.kind = m.kind;
         s.heard = std::max(s.heard, m.time), s.freq = m.freq;
-        s.text = m.text;
+        if (has || !s.placed || m.kind != "Ship") s.text = m.text;  // a ship's name comes again with its place
+        if (m.kind == "Ship") {
+            const ShipFix f = read_ship(m.text);
+            if (!f.name.empty()) s.title = f.name;
+            if (has) s.course = f.course;
+        }
         if (has) s.at = p, s.placed = true, s.home = false, s.town.clear();
     }
     if (!has) return;

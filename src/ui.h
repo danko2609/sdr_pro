@@ -10,6 +10,7 @@
 #include "cliplog.h"
 #include "engine.h"
 #include "geo.h"
+#include "history.h"
 #include "streets.h"
 #include "gfx.h"
 #include "lessons.h"
@@ -19,6 +20,7 @@
 #include "pairs.h"
 #include "platform.h"
 #include "stations.h"
+#include "stats.h"
 #include "store.h"
 #include "wanted.h"
 
@@ -38,7 +40,7 @@ private:
     Store& store_;
     ClipLog& log_;
     Settings& set_;
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map, Welcome, Scan, Alerts, Places };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map, Welcome, Scan, Alerts, Places, Past, Stats };
     enum class Entry { None, Frequency, Name, Pair, Town, Who, WhoName, PlaceName, PlaceCopy, PlaceFar };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
@@ -87,6 +89,9 @@ private:
     void face_dmr(Canvas& c);
     void face_tetra(Canvas& c);
     void face_symbols(Canvas& c);
+    void face_fdma(Canvas& c);
+    void face_ships(Canvas& c);
+    void face_pagers(Canvas& c);
     const Message* digital_data(const char* kind, long within) const;
     void face_raw(Canvas& c);
     void face_balloon(Canvas& c);
@@ -96,6 +101,22 @@ private:
     void over_strip(Canvas& c, int x, int y, int w, int h, Rgb strong, Rgb weak);
     void lane(Canvas& c, int y, int which, int tall = 15);
     const Overs& overs() const;
+    // The waterfall of the last hours, in past_ui.cpp
+    void open_past();
+    long past_top() const;
+    void key_past(const KeyPress& k);
+    void draw_past(Canvas& c);
+    History past_;
+    int past_scale_{0}, past_row_{0};
+    long past_end_{0};  // the moment at the top of the picture, 0 to follow the present
+    double past_freq_{0};
+    // Statistics, in stats_ui.cpp
+    void open_stats();
+    void key_stats(const KeyPress& k);
+    void draw_stats(Canvas& c);
+    Stats stats_;
+    long stats_at_{0};
+    int stats_page_{0}, stats_row_{0}, stats_top_{0};
     // The keys behind Tab
     void key_sheet(const KeyPress& k);
     void draw_sheet(Canvas& c);
@@ -119,11 +140,17 @@ private:
     bool esc_home_{false};  // the Esc being held went down on the listening screen
     bool raw_{false};
     double listen_freq_{0};
-    long dmr_at_{0}, tetra_at_{0}, voice_at_{0};  // when each was last heard here
+    bool dmr_spoke_{false};  // somebody talked in DMR here since it was tuned
+    long dmr_at_{0}, tetra_at_{0}, fdma_at_{0}, voice_at_{0};  // when each was last heard here
+    long pager_at_{0};
+    std::string name_of(uint32_t who) const;  // a radio on the digital channel here
     std::deque<float> levels_;      // loudness, newest first
     float level_top_{0.02f}, vu_left_{0}, vu_right_{0};
     std::map<long, Overs> overs_;   // by kHz
     std::vector<std::pair<long, BalloonFix>> flight_;  // seconds, and where the balloon was
+    void fly(const std::string& name, long when, const Place& at, const BalloonFix& fix);
+    Landing landing_;
+    std::string lander_;  // the balloon it is about
 
     // Learn, in learn.cpp and morse_ui.cpp
     enum class Page { Home, Chapter, Lesson, Question, Find, Hear, Words, Send, Chart };

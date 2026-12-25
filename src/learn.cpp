@@ -113,9 +113,12 @@ void Ui::learn_here() {
             }
             break;
         }
-        case Face::Balloon: id = "balloons"; break;
-        case Face::Sensors: id = "sensors"; break;
-        case Face::Reports: id = set_.freq > 150e6 ? "pagers" : "aprs"; break;
+        case Face::Balloon: id = progress_.done("balloons") ? "landing" : "balloons"; break;
+        case Face::Sensors: id = progress_.done("sensors") ? "stations" : "sensors"; break;
+        case Face::Reports: id = "aprs"; break;
+        case Face::Ships: id = "ships"; break;
+        case Face::Pagers: id = "pagers"; break;
+        case Face::Fdma: id = snap_.fdma.nxdn ? snap_.fdma.control ? "nxdncontrol" : "nxdn" : "dpmr"; break;
     }
     open_lesson(lesson_by_id(id), true);
 }
@@ -316,6 +319,17 @@ std::string Ui::now_here(Now n) const {
             case Now::Id: return call && call->from ? at + "radio " + std::to_string(call->from) + " is talking" : "";
             case Now::Idle: return at + (call ? "somebody is talking" : "nobody, only the network itself");
             case Now::Speech: return !call ? "" : at + (call->encrypted == 1 || call->end_to_end ? "encrypted, so it stays silent" : call->encrypted < 0 ? "checking if the call is open" : "open speech, being decoded");
+            default: return "";
+        }
+    }
+    if (face() == Face::Fdma && snap_.fdma.here) {
+        const FdmaDecoder::Live& l = snap_.fdma;
+        switch (n) {
+            case Now::Colour: return l.code < 0 ? "" : at + (l.nxdn ? "RAN " : "colour code ") + std::to_string(l.code);
+            case Now::Main: return at + (l.control ? "this is a control channel" : "a channel for talking");
+            case Now::Group: return l.talking && l.to ? at + "a call to " + (l.group ? "group " : "radio ") + name_of(l.to) : "";
+            case Now::Id: return l.talking && l.from ? at + "radio " + name_of(l.from) + " is talking" : "";
+            case Now::Speech: return l.talking ? at + (l.encrypted ? "encrypted, so it stays silent" : "open speech, being decoded") : "";
             default: return "";
         }
     }

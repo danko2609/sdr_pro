@@ -123,6 +123,36 @@ const std::vector<Chapter>& chapters() {
                 {S::Trunk, 1, "A call gets whichever channel is free, and the next answer may be on another. That is why a talk can stop in the middle."},
                 {S::Trunk, 2, "The channel that never goes quiet and only buzzes is the control channel. The voices are on its neighbours."}},
                 "A signal that buzzes day and night is often", {"A broken radio", "A control channel", "An aircraft"}, 1, "It keeps the whole network in step, so it never stops."},
+            {"narrow", "Splitting a channel", "fdma tdma narrow 6.25 12.5 width digital", {
+                {S::Narrow, 0, "An old FM channel was 25 kHz wide, later 12.5. A digital voice needs less room: NXDN and dPMR fit one call into 6.25 kHz."},
+                {S::Narrow, 1, "DMR shares in another way: two calls take turns on one wide channel. With NXDN and dPMR each call has a narrow one of its own."},
+                {S::Which, 0, "On the waterfall a narrow call is a line half as thick as DMR, and without gaps, because nobody else has a turn."}},
+                "How do NXDN and dPMR fit more calls in?", {"By taking turns", "With narrower channels", "By talking faster"}, 1, "Each call has a channel of its own, only 6.25 kHz wide."},
+            {"nxdn", "NXDN", "nxdn idas nexedge icom kenwood ran radio access number", {
+                {S::Nxdn, 0, "Icom and Kenwood made NXDN together. Their radios are called IDAS and NEXEDGE. Every radio has a number and calls a group."},
+                {S::Nxdn, 1, "Each system also has a RAN, 0 to 63. It works like a colour code: a radio opens only for its own, so neighbours don't disturb."},
+                {S::Nxdn, 2, "SDR Pro shows who calls which group and plays open speech. An encrypted call gets a lock and stays silent."}},
+                "What is a RAN good for?", {"Keeping systems apart", "Hiding the speech", "Counting the calls"}, 0, "Radios stay silent for every number but their own.", Now::Colour, Sample::Buzz},
+            {"nxdncontrol", "The channel that directs", "nxdn control channel trunking network site", {
+                {S::Trunk, 0, "Big NXDN networks keep one channel for directions only. It never stops, and radios wait there until somebody calls them."},
+                {S::Trunk, 1, "When a call starts it says: group 40, go to channel 2. The whole group jumps there and comes back when the call is over."},
+                {S::Trunk, 2, "SDR Pro shows those directions and the network's number. The speech is on a neighbour: look with Up and Down."}},
+                "What does a control channel carry?", {"All the calls", "Directions, no speech", "Music"}, 1, "It only says who should go where.", Now::Main},
+            {"dpmr", "dPMR", "dpmr digital pmr446 seven digits star", {
+                {S::Dpmr, 0, "dPMR is a European standard for simple digital radios. Some licence-free ones speak it, on 32 narrow channels at 446 MHz."},
+                {S::Dpmr, 1, "A radio has seven digits, and a star stands for any digit. So 123**** calls everybody whose number starts with 123."},
+                {S::Colour, 1, "A colour code keeps neighbours apart, as in DMR, but here there are 64. Short texts can travel along with the speech."}},
+                "Who hears a call to 12345**?", {"One radio", "Up to a hundred radios", "Everybody"}, 1, "Two stars, ten digits each: a hundred numbers.", Now::Group, Sample::None, 446.115625e6},
+            {"whichdigital", "Which digital is it?", "digital modes recognise identify buzz width tetra dmr nxdn dpmr", {
+                {S::Which, 0, "They all buzz in FM, but the width gives them away: TETRA 25 kHz, DMR 12.5, NXDN and dPMR mostly 6.25."},
+                {S::Which, 1, "So does the rhythm. A TETRA mast never stops. A DMR hand radio pulses, since it sends only in its own half of the time."},
+                {S::Nxdn, 2, "You need not know: SDR Pro tries them all at once, and the label at the top left changes when it is sure."}},
+                "A 25 kHz wide buzz that never stops is likely", {"TETRA", "dPMR", "A walkie-talkie"}, 0, "Wide and always on: a TETRA mast.", Now::None, Sample::Buzz},
+            {"busytimes", "When is it busy?", "history last hours past waterfall statistics busy", {
+                {S::Past, 0, "Most channels are quiet most of the time. While it is open, the app remembers the waterfall, up to four hours. Tab, then T."},
+                {S::Past, 1, "Move the cross onto a mark to see its frequency and time. Enter tunes there, and you are ready for the next call."},
+                {S::Past, 2, "Tab, then B counts for you: which channels are used most, at which hours most goes on, and who calls the most."}},
+                "You missed a call ten minutes ago. Look in", {"The last hours, Tab T", "Options", "The map"}, 0, "The mark it left in the waterfall is still there."},
             {"finding", "Finding a transmitter", "find locate direction fox hunt bearing map source", {
                 {S::Finder, 0, "One receiver cannot tell where a signal comes from. It only knows how strong it is. But strength changes as you move."},
                 {S::Finder, 1, "Tab, then F opens the finder. It beeps higher and faster as the signal grows. Walk, and keep to where it climbs."},
@@ -307,11 +337,33 @@ const std::vector<Chapter>& chapters() {
                 {S::Sensor, 1, "Most just switch the carrier on and off, and the length of the pauses gives the bits. It is as simple as data gets."},
                 {S::Sensor, 2, "Doorbells and car keys share the frequency. A car key sends a new code every time, so a copied one is worthless."}},
                 "How do most of these sensors send bits?", {"In stereo", "By switching on and off", "By voice"}, 1, "It is called on-off keying.", Now::None, Sample::None, 433.92e6},
-            {"pagers", "Pagers and ships", "pocsag pager ais ship vessel", {
+            {"stations", "Weather stations", "868 weather station rain wind ecowitt bresser fsk soil", {
+                {S::Weather, 0, "A garden weather station sends wind, rain, heat and light to a display indoors, many of them every 10 to 60 seconds."},
+                {S::Weather, 1, "In Europe many use 868.3 MHz. Instead of switching on and off they jump between two tones, which stands more noise."},
+                {S::Weather, 2, "Each picks a number for itself, often a new one after the batteries were changed. Then it shows up here under a new name."}},
+                "Where do many newer stations send?", {"868.3 MHz", "100.0 MHz", "145.8 MHz"}, 0, "Older and simpler ones are on 433.92 MHz.", Now::None, Sample::None, 868.3e6},
+            {"tyres", "Tyres that talk", "tpms tyre tire pressure car wheel", {
+                {S::Tyre, 0, "In many cars each wheel has a sensor with a tiny battery. While the wheel turns it sends pressure and heat about once a minute."},
+                {S::Tyre, 1, "Parked, it is mostly silent, so the battery lasts for years. If the air goes quickly it sends at once and a light comes on."},
+                {S::Tyre, 0, "It uses 433.92 MHz in Europe and reaches a few metres. SDR Pro leaves out the sensor's number, so no car can be followed."}},
+                "When does a tyre sensor send regularly?", {"While driving", "While parked", "Only when flat"}, 0, "Turning wakes it up.", Now::None, Sample::None, 433.92e6},
+            {"landing", "Where will it land?", "balloon radiosonde landing wind parachute hunt chase", {
+                {S::Landing, 0, "Every height has its own wind, and the balloon drifts with it. On its way up SDR Pro notes how each layer pushed it."},
+                {S::Landing, 1, "Falling, it meets the same winds again: fast at first in thin air, about 5 metres a second near the ground."},
+                {S::Landing, 2, "So the landing can be worked out before the balloon bursts. The ring on the map (G) is that guess. It gets better all the time."},
+                {S::Balloon, 2, "Want to look for one? Stay off railways, busy roads and other people's land. The box is light and its battery small."}},
+                "Why can the landing be guessed?", {"It always lands in one place", "It measured the winds going up", "The box can steer"}, 1, "It comes down through the same air.", Now::None, Sample::None, 403e6},
+            {"pagers", "Pagers", "pocsag pager beeper message", {
                 {S::Pager, 0, "Pagers still exist, in hospitals and fire brigades. Text goes out from strong towers to everybody, and only one pager beeps."},
-                {S::Pager, 1, "Such texts may be personal. In many countries what is not meant for you must not be passed on or used."},
-                {S::Ship, 0, "Ships send name, place, course and speed every few seconds on 161.975 and 162.025 MHz. It is meant to be read by all, so none collide."}},
-                "Why do ships send their position?", {"For the captain's log", "To avoid collisions", "To get music"}, 1, "Everybody near by sees who is where and where they are heading.", Now::None, Sample::Pager, 162.025e6},
+                {S::Pager, 0, "First comes the pager's number, then the text, at 512, 1200 or 2400 bits a second. Nothing about it is hidden."},
+                {S::Pager, 1, "Such texts may be personal. In many countries what is not meant for you must not be passed on or used."}},
+                "How does a pager know a text is for it?", {"By its number", "By the time of day", "It asks the tower"}, 0, "A pager only listens. It waits for its own number.", Now::None, Sample::Pager, 466.075e6},
+            {"ships", "Ships on the map", "ais ship vessel marine boat mmsi collision", {
+                {S::Ship, 0, "Bigger ships send name, place, course and speed on 161.975 and 162.025 MHz. All see each other in time, so none collide."},
+                {S::Ship, 1, "They share by timetable: a minute has 2250 slots on each channel. A ship says which slots it takes next, and others keep off."},
+                {S::Ship, 2, "The place comes every 2 to 10 seconds under way, at anchor every 3 minutes. The name comes only every 6 minutes."},
+                {S::Ship, 0, "G puts them on the map. These waves go nearly straight, so from a hill you hear much further out to sea than from the shore."}},
+                "A ship shows only a number. Why?", {"It is hiding", "Its name comes less often", "It is too small"}, 1, "Wait a few minutes and the name appears.", Now::None, Sample::None, 162.025e6},
             {"pictures", "Pictures by radio", "sstv picture image satellite meteor iss lrpt weather", {
                 {S::Picture, 0, "Slow-scan TV sends a picture as tones: low for dark, high for bright, line after line. One picture takes one or two minutes."},
                 {S::Picture, 1, "The space station does it now and then on 145.800 MHz. Then a simple antenna is enough, because it flies right above you."},
