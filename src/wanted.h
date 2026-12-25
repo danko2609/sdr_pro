@@ -99,6 +99,7 @@ public:
         bool fresh{false};     // the receiver is on this channel already
         bool signal{false};
         bool data{false};      // it sounds like data or a bare carrier, not like a voice
+        bool known{false};     // it has been told what the sound is, and it is no data
         Net net{Net::Any};     // Dmr or Tetra when one of them is here
         std::vector<Party> talking;
     };

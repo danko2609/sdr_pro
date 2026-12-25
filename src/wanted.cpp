@@ -24,6 +24,7 @@ bool names(const std::string& heard, const std::string& want) {
 constexpr long kSettle = 320;       // for the tuner to settle and the squelch to open
 constexpr long kPause = 2600;       // between one side and the other
 constexpr long kSure = 700;         // a signal has to last this long to be taken for a voice
+constexpr long kUnsure = 3000;      // and this long while it could still turn out to be data, which takes 2.5 s to tell
 constexpr long kDmr = 900, kTetra = 2200, kFollowed = 3000;  // to see whether somebody talks
 constexpr long kAskDmr = 1500, kAskTetra = 4000;             // for a call to say who it is for
 
@@ -168,7 +169,7 @@ bool ScanStay::step(long now, const Look& look, const CallFilter& filter) {
             if (!on_ || now - last_ > 1000) on_ = now;
             last_ = now;
             if (now - on_ >= kMost) return true;
-            if (now - on_ >= kSure) busy_ = talking_ = true;
+            if (now - on_ >= (look.known ? kSure : kUnsure)) busy_ = talking_ = true;
             until_ = now + kPause;
         } else if (look.data) {
             busy_ = false;

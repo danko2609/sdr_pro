@@ -2273,6 +2273,13 @@ static void test_wanted() {
     CHECK(run(now, 1000) && !s.busy(), "nor does data");
     look = {}, look.fresh = look.signal = true;
     s.arrive(now);
+    run(now, 2400);
+    CHECK(!s.busy(), "a sound not told apart yet is no voice");
+    look.data = true;
+    CHECK(run(now, 200) && !s.busy(), "and is left when it turns out to be data");
+    look.data = false, look.known = true, s.arrive(now);
+    CHECK(!run(now, 1000) && s.busy(), "a known voice counts at once");
+    look.known = false, s.arrive(now);
     run(now, 400);  // a repeater not heard before sounds like a voice to begin with
     look.net = Net::Dmr;
     CHECK(run(now, 1500) && !s.busy(), "a DMR repeater between calls is left");

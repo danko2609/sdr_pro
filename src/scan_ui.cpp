@@ -260,6 +260,7 @@ void Ui::scanner_step(long now) {
     look.fresh = visit_freq_ > 0 && std::fabs(visit_freq_ - set_.freq) < 1 && snap_.tuned == set_.freq;
     look.signal = snap_.open && snap_.snr > 8;
     look.data = snap_.tag == Tag::Data || snap_.tag == Tag::Carrier;
+    look.known = snap_.tag != Tag::None && !look.data;
     if (snap_.tetra.here || (snap_.tetra_known && look.signal)) look.net = Net::Tetra;
     else if (snap_.live.here || (snap_.dmr_known && look.signal)) look.net = Net::Dmr;
     if (look.fresh) look.talking = parties();
@@ -403,7 +404,7 @@ void Ui::draw_scan(Canvas& c) {
         c.text(font_small, x, 29, Canvas::fit(font_small, name, sx - x - 8), kDim);
         std::string who, to;
         if (stopped && !stops_.empty() && std::fabs(stops_.front().freq - set_.freq) < 1 && stay_.busy()) who = stops_.front().who, to = stops_.front().to;
-        if (who.empty()) who = live ? "Someone is talking" : stay_.busy() ? "Quiet for a moment" : "Nobody talking";
+        if (who.empty()) who = live ? "Someone is talking" : stay_.busy() ? "Quiet for a moment" : scanner_ && snap_.open && snap_.tuned == set_.freq ? "Checking a signal" : "Nobody talking";
         const std::string tail = to.empty() ? "" : "to " + to;
         const int room = 286 - (tail.empty() ? 0 : Canvas::width(font_small, tail) + 10);
         const int end = c.text(font_head, 16, 43, Canvas::fit(font_head, who, room), stopped ? kText : kDim);
