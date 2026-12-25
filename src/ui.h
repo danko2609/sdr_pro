@@ -37,7 +37,7 @@ private:
     Store& store_;
     ClipLog& log_;
     Settings& set_;
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map, Welcome };
     enum class Entry { None, Frequency, Name, Pair, Town };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
@@ -100,6 +100,16 @@ private:
     void draw_sheet(Canvas& c);
     int section() const;
     void open_section(int i);
+    // The welcome, in welcome.cpp
+    void open_welcome();
+    void guide_place();
+    void guide_back();
+    void key_welcome(const KeyPress& k);
+    void draw_welcome(Canvas& c);
+    int guide_page_{0}, guide_row_{0};
+    long guide_at_{0};
+    bool guide_tab_{false};        // has tried the Tab key there
+    bool where_for_guide_{false};  // the map is only borrowed to set the place
     void raw_toggle();
     void log_toggle();
     void hunt_here();
