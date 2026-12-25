@@ -212,15 +212,15 @@ static void test_store() {
     CHECK(q.settings.gsm == 942.4e6 && q.settings.auto_ppm, "the phone mast that worked is remembered");
 }
 
-// settings.ini is backed up to the person's SPKG account; where they live is not.
+// options.ini is backed up to the person's SPKG account; where they live is not.
 static void test_place_stays_here() {
     const std::string dir = ".test-place";
     (void)!std::system(("rm -rf " + dir).c_str());
     mkdir(dir.c_str(), 0700);
     if (std::FILE* f = std::fopen((dir + "/settings.ini").c_str(), "w")) std::fputs("palette=2\nhome_lat=43.85630\nhome_lon=18.41310\nhome_name=Sarajevo\n", f), std::fclose(f);
-    auto backed_up = [&] {  // does the backed up file say anything about the place?
+    auto in_backup = [&] {  // does the backed up file say anything about the place?
         std::string text;
-        if (std::FILE* f = std::fopen((dir + "/settings.ini").c_str(), "r")) {
+        if (std::FILE* f = std::fopen((dir + "/options.ini").c_str(), "r")) {
             for (int c; (c = std::fgetc(f)) != EOF;) text += static_cast<char>(c);
             std::fclose(f);
         }
@@ -228,12 +228,13 @@ static void test_place_stays_here() {
     };
     Store old(dir);
     old.load();
-    CHECK(old.settings.home_name == "Sarajevo" && old.settings.palette == 2 && !backed_up(), "an update moves the place out of the backed up settings");
+    CHECK(old.settings.home_name == "Sarajevo" && old.settings.palette == 2, "an update still reads the old settings and place");
+    CHECK(old.save_settings() && !in_backup(), "and leaves the place out of what is backed up");
     Store r(dir);
     r.load();
     CHECK(std::fabs(r.settings.home_lat - 43.8563) < 1e-6 && std::fabs(r.settings.home_lon - 18.4131) < 1e-6 && r.settings.home_name == "Sarajevo", "and still knows it after a restart");
     r.save_settings();
-    CHECK(!backed_up(), "saving settings keeps it out");
+    CHECK(!in_backup(), "saving settings keeps it out");
     std::remove((dir + "/place.ini").c_str());  // a restore on another Cardputer
     Store n(dir);
     n.load();

@@ -19,9 +19,11 @@
     ],
     "backup": {
         "include": [
-            "settings.ini",
+            "options.ini",
             "bookmarks.tsv",
-            "scanlist.txt"
+            "scanlist.txt",
+            "learned.txt",
+            "morse.txt"
         ],
         "data_version": 1
     },

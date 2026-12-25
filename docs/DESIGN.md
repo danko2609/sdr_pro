@@ -91,5 +91,5 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
 - The sound goes through PipeWire (`pw-cat`), falling back to `aplay`.
 
 Settings, bookmarks, history and recordings live in `$SPKG_DATA_DIR`. SPKG backs up the files listed under `backup` in
-`spkg.json`: settings, bookmarks and the scan list. The person's own place is in `place.ini`, which is left out on
+`spkg.json`: settings, bookmarks, the scan list, and progress in Learn and Morse. The person's own place is in `place.ini`, which is left out on
 purpose.

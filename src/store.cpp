@@ -37,15 +37,15 @@ Store::Store(std::string dir) : dir_(std::move(dir)) { mkdir(dir_.c_str(), 0700)
 
 void Store::load() {
     std::string line;
-    bool moved = false;
     auto read_home = [this](const std::string& k, const std::string& v) {
         if (k == "home_lat") settings.home_lat = std::atof(v.c_str());
         else if (k == "home_lon") settings.home_lon = std::atof(v.c_str());
         else if (k == "home_name") settings.home_name = v;
-        else return false;
-        return true;
     };
-    std::ifstream s(dir_ + "/settings.ini");
+    // Up to 0.8.0 everything was in settings.ini, the person's place too. That file is only read when
+    // there is no newer one, and never backed up. It stays, so going back to an old version works.
+    std::ifstream s(dir_ + "/options.ini");
+    if (!s.is_open()) s.open(dir_ + "/settings.ini");
     while (std::getline(s, line)) {
         const size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
@@ -71,17 +71,16 @@ void Store::load() {
         else if (k == "waterfall") settings.waterfall = i != 0;
         else if (k == "skip_dmr") settings.skip_dmr = i != 0;
         else if (k == "watch" && (d == 0 || (d >= 50e6 && d <= 948e6))) settings.watch = d;
-        else if (read_home(k, v)) moved = true;  // up to 0.8.0 the place was kept in here
         else if (k == "watch_mode") mode_from_name(v, settings.watch_mode);
         else if (k == "auto_ppm") settings.auto_ppm = i != 0;
         else if (k == "gsm") settings.gsm = d >= 935e6 && d <= 948e6 ? d : 0;
+        else read_home(k, v);
     }
     std::ifstream place(dir_ + "/place.ini");
     while (std::getline(place, line)) {
         const size_t eq = line.find('=');
         if (eq != std::string::npos) read_home(line.substr(0, eq), line.substr(eq + 1));
     }
-    if (moved) save_settings();  // takes the place out of the file that is backed up
     std::ifstream b(dir_ + "/bookmarks.tsv");
     while (std::getline(b, line)) {
         std::istringstream in(line);
@@ -150,7 +149,7 @@ void Store::load() {
     }
 }
 
-// Where the person lives has a file of its own, because settings.ini is backed up to their SPKG
+// Where the person lives has a file of its own, because options.ini is backed up to their SPKG
 // account and the place is promised to stay on the device.
 bool Store::save_place() const {
     const std::string path = dir_ + "/place.ini";
@@ -161,7 +160,7 @@ bool Store::save_place() const {
 }
 
 bool Store::save_settings() const {
-    if (!save_place()) return false;  // settings.ini may still hold the only copy of it
+    if (!save_place()) return false;  // once options.ini exists, the place in an old settings.ini is not read
     char b[900];
     std::snprintf(b, sizeof b,
                   "freq=%.0f\nmode=%s\nwidth=%d\nstep=%.3f\nvolume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nwatch=%.0f\nwatch_mode=%s\nlevel=%d\nskip_dmr=%d\nclean=%d\n", settings.freq,
@@ -174,7 +173,7 @@ bool Store::save_settings() const {
         std::snprintf(more, sizeof more, "log=%.0f\n", f);
         out += more;
     }
-    return replace_file(dir_ + "/settings.ini", out);
+    return replace_file(dir_ + "/options.ini", out);
 }
 
 bool Store::save_bookmarks() const {
