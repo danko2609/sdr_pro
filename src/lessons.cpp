@@ -145,7 +145,7 @@ const std::vector<Chapter>& chapters() {
             {"busytimes", "When is it busy?", "history last hours past waterfall statistics busy", {
                 {S::Past, 0, "Most channels are quiet most of the time. While it is open, the app remembers the waterfall, up to four hours. Tab, then T."},
                 {S::Past, 1, "Move the cross onto a mark to see its frequency and time. Enter tunes there, and you are ready for the next call."},
-                {S::Past, 2, "Tab, then S counts for you: which channels are used most, at which hours most goes on, and who calls the most."}},
+                {S::Past, 2, "Tab, then B counts for you: which channels are used most, at which hours most goes on, and who calls the most."}},
                 "You missed a call ten minutes ago. Look in", {"The last hours, Tab T", "Options", "The map"}, 0, "The mark it left in the waterfall is still there."},
             {"finding", "Finding a transmitter", "find locate direction fox hunt bearing map source", {
                 {S::Finder, 0, "One receiver cannot tell where a signal comes from. It only knows how strong it is. But strength changes as you move."},

@@ -83,14 +83,14 @@ void PagerDecoder::word(Rate& r, uint32_t w, std::vector<Report>& out) {
     const uint32_t frame = static_cast<uint32_t>(r.word++) / 2;
     const int wrong = repair(w);
     if (wrong < 0) {
-        if (r.open) r.words.push_back(~0u);  // its place is kept
+        if (r.open) r.words.push_back(~0u), r.errors += 3, ++r.lost;  // its place is kept
         if (++r.bad > 5) flush(r, out), r.in = false;
         return;
     }
     r.bad = 0;
     if (w == kIdle) return flush(r, out);
     if (w >> 31) {
-        if (r.open) r.words.push_back(w >> 11 & 0xFFFFF);
+        if (r.open) r.words.push_back(w >> 11 & 0xFFFFF), r.errors += wrong;
         return;
     }
     flush(r, out);
@@ -98,6 +98,7 @@ void PagerDecoder::word(Rate& r, uint32_t w, std::vector<Report>& out) {
     r.address = (w >> 13 & 0x3FFFF) << 3 | frame;
     r.function = static_cast<int>(w >> 11 & 3);
     r.open = true, r.clean = wrong == 0;
+    r.errors = wrong, r.lost = 0;
 }
 
 std::string PagerDecoder::read(const std::vector<uint32_t>& words, int function) {
@@ -140,6 +141,10 @@ void PagerDecoder::flush(Rate& r, std::vector<Report>& out) {
     if (!r.open) return;
     r.open = false;
     const std::string who = "Pager " + std::to_string(r.address);
+    // Two bits can be put right in nearly half of all words there are, so noise passes for words too.
+    // A real page needs far fewer repairs. A short one says less about that, so it has to be cleaner.
+    const int words = static_cast<int>(r.words.size());
+    if (words && (r.errors * 4 > (words + 1) * (words > 3 ? 5 : 3) || r.lost * 4 > words)) return r.words.clear();
     if (r.words.empty()) {
         if (r.clean) out.push_back({who, "Beep only, no text"});
     } else {

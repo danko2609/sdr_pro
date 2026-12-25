@@ -1,7 +1,18 @@
 # Changelog
 
-## 0.10.0
+## 1.0.0
 
+- A scanner screen: Tab, then S. It goes round your bookmarks, stops where someone talks and lists who it
+  stopped for. Enter stays on a channel, Right goes on, S leaves the channel out.
+- The scanner understands DMR and TETRA now. It passes over repeaters that only send filler, data or
+  encrypted calls. T chooses between every call, only the groups and radios on your list, and none. G leaves out
+  the talkgroup you are hearing.
+- On TETRA the scanner follows a call from the network's main channel to the frequency it is on.
+- Quiet bookmarks close to each other are checked together, so a round takes less time. A signal that goes on for three
+  minutes without a pause no longer holds the scan.
+- Alerts: Tab, then A. Put a talkgroup, a radio number or a callsign on your list, by typing it or picking it
+  from those heard lately. When it comes on the air you hear two notes and see who it is, and Enter takes
+  you there. The receiver hears one channel at a time, so let the scanner run to cover several.
 - NXDN and dPMR radios. The app recognises both by itself, shows who calls whom, and plays unencrypted
   calls as speech. Encrypted calls stay silent and are marked with a lock.
 - Ships have a screen of their own: a round chart with names, courses and speeds. The app now listens to both
@@ -11,9 +22,9 @@
   a guess at where they will land.
 - Many more sensors on 433 and 868 MHz: weather stations, soil, air quality and tyre pressure.
 - Last hours: Tab, then T, shows the waterfall of the last four hours. Pick a trace and tune to it.
-- Statistics: Tab, then S, shows the busiest channels, the busiest hours and who talks most.
+- Statistics: Tab, then B (busy), shows the busiest channels, the busiest hours and who talks most.
 - 10 new lessons in Learn, about NXDN, dPMR, ships, tyres, balloon landings and more. 72 in all.
-- Your settings, bookmarks and your progress in Learn and the Morse school can be backed up to your
+- Your settings, bookmarks, alert list and your progress in Learn and the Morse school can be backed up to your
   SPKG account. They come back when you reinstall the app, flash the card or get another Cardputer.
   Turn it on in SPKG Store: Settings, App backups. Your place on the map is not backed up. It stays
   on the device, so set it again after a restore.

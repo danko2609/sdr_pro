@@ -350,6 +350,8 @@ bool ShipDecoder::burst(Channel& c, size_t at, std::vector<Report>& out, size_t&
     }
     for (int q = 0; q < 4; ++q) now[static_cast<size_t>(q * 4 + (known[0] ? 2 : 0) + (known[1] ? 1 : 0))].score = 0;
     cf spin = std::polar(1.f, -2 * kPi * mid / 48000);
+    float loud = 0;
+    for (size_t i = begin + kSps; i < begin + (kLead - 1) * kSps; ++i) loud += std::abs(c.iq[i]);
     // The opening is known, so how the phase drifts against it over its length says how far off
     // the middle still is.
     for (int go = 0; go < 2; ++go) {
@@ -360,6 +362,9 @@ bool ShipDecoder::burst(Channel& c, size_t at, std::vector<Report>& out, size_t&
             for (size_t j = 0; j < kSps; ++j) half[s > kLead / 2 - 1] += c.iq[begin + s * kSps + j] * turn * shape[b][j] * quarter[q], turn *= spin;
             q = (q + (known[s - 1] ? 1 : 3)) & 3;
         }
+        // With the drift taken out once, a ship's opening agrees with itself all along. Noise that
+        // only looked like one doesn't, and following it any further would be work for nothing.
+        if (go == 1 && std::abs(half[0]) + std::abs(half[1]) < 0.55f * loud) return false;
         const cf d = half[1] * std::conj(half[0]);
         spin *= std::polar(1.f, -std::atan2(d.imag(), d.real()) / (11 * kSps));
     }

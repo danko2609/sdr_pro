@@ -24,6 +24,7 @@ private:
         bool in{false}, flip{false};  // flip: the tones are the other way round
         uint32_t shift{0};
         int count{0}, word{0}, bad{0};
+        int errors{0}, lost{0};  // wrong bits put right since the address, and words given up
         uint32_t address{0};
         bool open{false}, clean{false};
         int function{0};

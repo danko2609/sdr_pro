@@ -690,6 +690,7 @@ void Engine::listen() {
     if (t.meteor) meteor_.push(base_.data(), base_.size());
 
     decoders_.select(hear, mode_);
+    decoders_.only(t.filter);
     decoders_.push(base_.data(), base_.size(), demod_.discriminator(), left_, messages_);
     // Only listen to the sound when there is really something there, so noise is not labelled.
     if (snap_.open && snap_.snr > 7) sound_.push(left_);
@@ -781,6 +782,7 @@ void Engine::listen() {
         for (float v : *ear) p += v * v;
         *at = std::sqrt(p / static_cast<float>(std::max<size_t>(1, ear->size())));
     }
+    if (!made) ring(left_, right_);  // not over a Morse exercise
     // The finder's beeps keep one loudness: their pitch and pace carry the news, not the levelling.
     if (audio_on_) audio_.write(left_, right_, t.mute ? 0.f : t.gain, t.level && t.hunt != 1 && !made, worth);
 
@@ -1263,6 +1265,33 @@ void Engine::calibrate_now() {
 
 // The signal finder's voice: short beeps that climb in pitch and come faster as the signal
 // gets stronger, so the hunt can go on without looking at the screen.
+void Engine::ring(std::vector<float>& l, std::vector<float>& r) {
+    constexpr double kNote = 0.16, kLong = 0.75;
+    if (chime_wanted_.exchange(false)) chime_at_ = 0;
+    if (chime_at_ < 0 && chime_duck_ > 0.999f) return;
+    // The levelling comes after this, so what it is doing now is taken out beforehand.
+    const float size = 0.3f / std::max(0.2f, audio_.leveller().level());
+    for (size_t i = 0; i < l.size(); ++i) {
+        const double t = static_cast<double>(chime_at_) / 48000;
+        const bool on = chime_at_ >= 0 && t < kLong;
+        chime_duck_ += ((on ? 0.3f : 1.f) - chime_duck_) * 0.0008f;
+        float v = 0;
+        if (on) {
+            for (int k = 0; k < 2; ++k) {
+                const double at = t - k * kNote;
+                if (at < 0) continue;
+                const double hz = k ? 1318.5 : 987.8;
+                v += static_cast<float>(std::min(1.0, at / 0.006) * std::exp(-at * 7) * std::min(1.0, (kLong - t) / 0.02) * (std::sin(2 * M_PI * hz * at) + 0.25 * std::sin(4 * M_PI * hz * at)));
+            }
+            ++chime_at_;
+        } else {
+            chime_at_ = -1;
+        }
+        l[i] = l[i] * chime_duck_ + v * size;
+        if (i < r.size()) r[i] = r[i] * chime_duck_ + v * size;
+    }
+}
+
 void Engine::hunt_tone(std::vector<float>& l, std::vector<float>& r, float snr) {
     const double s = std::clamp(static_cast<double>(snr), 0.0, 40.0) / 40;
     const double pitch = 380 + 1500 * s, period = 0.75 - 0.62 * s, on = 0.05, dt = 1.0 / 48000;

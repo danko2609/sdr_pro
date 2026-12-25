@@ -443,8 +443,11 @@ void Decoders::select(double f, Mode m) {
     dmr_on_ = dmr_here(f, m);
     pager_on_ = fm && ((f >= 138e6 && f <= 174e6) || (f >= 440e6 && f <= 470e6));
     ais_on_ = fm && f >= 161.88e6 && f <= 162.12e6;
+    // Only ships send on the two ship channels themselves, and both at once are work enough.
+    const bool ships = ais_on_ && (std::fabs(f - ShipDecoder::kA) < 6e3 || std::fabs(f - ShipDecoder::kB) < 6e3);
+    if (ships) dmr_on_ = pager_on_ = false;
     morse_on_ = m == Mode::CW || (m == Mode::AM && f >= 108e6 && f <= 118e6);
-    dcs_on_ = fm;  // any two-way radio channel may carry a squelch code
+    dcs_on_ = fm && !ships;  // any two-way radio channel may carry a squelch code
     acars_on_ = acars_here(f, m);
     acars_ = {};
     meter_on_ = f >= 868.85e6 && f <= 869.05e6;  // modes T and C share 868.95
@@ -475,7 +478,7 @@ void Decoders::select(double f, Mode m) {
     fdma_front_.reset(fdma_before_ ? seen->second : 0);
     narrow_.reset(), wide_.reset();
     fdma_quiet_ = 0;
-    tetra_on_ = tetra_here(f, m);
+    tetra_on_ = tetra_here(f, m) && !ships;
     tetra_.freq = f;
     tetra_.reset();
     tetra_samples_ = tetra_quiet_ = 0;

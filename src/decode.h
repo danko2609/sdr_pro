@@ -144,6 +144,8 @@ class Decoders {
 public:
     void select(double freq, Mode mode);
     void push(const cf* iq, size_t n, const std::vector<float>& fm, const std::vector<float>& audio, std::vector<Message>& out);
+    // Only the calls this lets through are played. Empty: all of them.
+    void only(const std::shared_ptr<const CallFilter>& f) { dmr_.filter = f, tetra_.filter = f; }
     bool waiting() const { return aprs_on_ || sensor_on_ || balloon_on_ || ais_on_ || meter_on_ || acars_channel(); }  // listening for short bursts
     std::string status() const;
     static bool dmr_here(double freq, Mode mode);  // a frequency where DMR is used

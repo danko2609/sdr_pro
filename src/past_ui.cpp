@@ -132,6 +132,8 @@ void Ui::draw_past(Canvas& c) {
     const std::string name = place_name(past_freq_);
     c.text_right(font_tiny, 312, 139, time_at(at / step * step, step < 60) + (v[0] < 0 ? ", not received" : v[0] < 24 ? ", quiet" : fmt(", %.0f dB", v[0] / 2.)), kText);
     std::string say = u.busy == 0 ? name + ", nothing here" : (u.busy * 100 / std::max(1, u.lines) >= 95 ? "On all the time" : "On " + std::to_string(std::max(1, u.busy * 100 / std::max(1, u.lines))) + "% of it, " + (u.times == 1 ? "once" : std::to_string(u.times) + " times"));
+    // A long name gives way: that nothing is here matters more, and the frequency stands beside it.
+    if (u.busy == 0 && Canvas::fit(font_small, say, 216 - x) != say) say = "Nothing here";
     c.text(font_small, x, 138, Canvas::fit(font_small, say, 216 - x), kDim);
     hints(c, I_LEFT I_RIGHT " Frequency|" I_UP I_DOWN " Time|W~E Zoom|" I_ENTER " Tune|Esc Back");
 }
