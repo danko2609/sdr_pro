@@ -32,6 +32,7 @@ class Keyboard {
 public:
     ~Keyboard();
     bool open(std::string& log);
+    void close();  // and forgets any key that is down
     // Waits up to timeout_ms for keys.
     std::vector<KeyPress> read(int timeout_ms);
 

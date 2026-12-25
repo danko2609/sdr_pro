@@ -87,8 +87,13 @@ bool Keyboard::open(std::string& log) {
     return fd_ >= 0;
 }
 
-Keyboard::~Keyboard() {
+Keyboard::~Keyboard() { close(); }
+
+void Keyboard::close() {
     if (fd_ >= 0) ::close(fd_);
+    fd_ = -1;
+    fn_ = shift_ = false;
+    held_ = 0;
 }
 
 KeyPress Keyboard::map(int code) const {
@@ -198,6 +203,7 @@ void Screen::show(const Canvas&) {}
 Screen::~Screen() = default;
 bool Keyboard::open(std::string& log) { return log = "no keyboard on this computer", false; }
 Keyboard::~Keyboard() = default;
+void Keyboard::close() {}
 KeyPress Keyboard::map(int) const { return {}; }
 std::vector<KeyPress> Keyboard::read(int timeout) {
     usleep(static_cast<useconds_t>(timeout) * 1000);

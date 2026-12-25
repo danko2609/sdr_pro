@@ -29,9 +29,11 @@ const Band kEverything = {"Whole range", "Everything", Source::kMin, Source::kMa
 const char* kSortNames[] = {"strongest first", "by frequency", "new first", "busiest first"};
 const char* kSquelchNames[] = {"Off", "1", "2", "3", "4", "5"};
 const char* kWidthNames[] = {"Narrow", "Normal", "Wide"};
-constexpr int kOptions = 18;
+// The rows of Options from top to bottom, each by the number that option() knows it by.
+constexpr int kOptionRows[] = {0, 1, 2, 3, 4, 18, 19, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17};
+constexpr int kOptions = static_cast<int>(sizeof kOptionRows / sizeof kOptionRows[0]);
 // Rows of Options that do something when Enter is pressed, rather than hold a value.
-bool action_row(int row) { return row == 11 || row == 12 || row >= 16; }
+bool action_row(int row) { return row == 11 || row == 12 || row == 16 || row == 17; }
 
 }  // namespace
 
@@ -89,6 +91,11 @@ void Ui::finish() {
     store_.save_activity();
 }
 
+void Ui::behind(bool on) {
+    behind_ = on;
+    apply();
+}
+
 void Ui::apply() {
     Tuning t;
     t.freq = set_.freq;
@@ -124,6 +131,12 @@ void Ui::apply() {
     if (view_ == View::Hunt) {
         t.hunt = hunt_sound_;
         t.squelch = 0;  // the finder has to hear the weakest trace
+    }
+    resting_ = false;
+    if (behind_ && !set_.sound_off) {
+        t.mute = true;
+        // Whatever is being kept or searched for goes on in silence. Otherwise the receiver rests too.
+        resting_ = t.rest = rec_path_.empty() && !set_.logging() && !deep_on() && !snap_.scanning && view_ != View::Sky;
     }
     eng_.set(t);
     settings_at_ = millis() + 1500;
@@ -944,6 +957,8 @@ void Ui::option(int row, int dir) {
         case 9: set_.ppm = std::clamp(set_.ppm + static_cast<float>(dir), -200.f, 200.f); break;
         case 10: set_.auto_ppm = !set_.auto_ppm; break;
         case 15: set_.follow = !set_.follow; break;
+        case 18: set_.screen = (set_.screen + dir + kScreenChoiceCount) % kScreenChoiceCount; break;
+        case 19: set_.sound_off = !set_.sound_off; break;
         case 16: return open_places();
         case 17: return open_welcome();
         case 11:
@@ -994,6 +1009,8 @@ std::string Ui::option_value(int row) const {
         case 13: return kCleanNames[set_.clean];
         case 14: return set_.log_all ? "Every frequency" : set_.logs(mine()) ? "This frequency" : "Off";
         case 15: return set_.follow ? "On" : "Off";
+        case 18: return kScreenChoices[set_.screen].name;
+        case 19: return set_.sound_off ? "Plays on" : "Stops";
         case 16: return store_.here().name;
         default: return "press " I_ENTER;
     }
@@ -1008,11 +1025,12 @@ void Ui::clean_step() {
 }
 
 void Ui::key_options(const KeyPress& k) {
+    const int row = kOptionRows[option_row_];
     if (k.key == Key::Up) option_row_ = (option_row_ + kOptions - 1) % kOptions;
     else if (k.key == Key::Down) option_row_ = (option_row_ + 1) % kOptions;
-    else if (action_row(option_row_) && k.key == Key::Enter) option(option_row_, 1);
-    else if (!action_row(option_row_) && (k.key == Key::Right || k.key == Key::Enter)) option(option_row_, 1);
-    else if (!action_row(option_row_) && k.key == Key::Left) option(option_row_, -1);
+    else if (action_row(row) && k.key == Key::Enter) option(row, 1);
+    else if (!action_row(row) && (k.key == Key::Right || k.key == Key::Enter)) option(row, 1);
+    else if (!action_row(row) && k.key == Key::Left) option(row, -1);
     else if (k.key == Key::Char && (k.ch == 'o' || k.ch == 'O')) go(View::Explore);
 }
 
@@ -1450,7 +1468,7 @@ void Ui::draw_bands(Canvas& c) {
 }
 
 void Ui::draw_options(Canvas& c) {
-    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "Digital while watching", "Frequency correction", "Correct by itself", "Correct from a phone mast", "Correct from this station", "Voice cleaner", "Transmission log", "Follow TETRA calls", "Where you listen", "Welcome guide"};
+    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "Digital while watching", "Frequency correction", "Correct by itself", "Correct from a phone mast", "Correct from this station", "Voice cleaner", "Transmission log", "Follow TETRA calls", "Where you listen", "Welcome guide", "Screen, no key pressed", "Sound with screen off"};
     static const char* notes[kOptions] = {
         "WFM for radio stations, NFM for two-way radio, AM for aircraft, USB, LSB and CW for amateurs.",
         "Narrow cuts neighbours and noise, wide sounds fuller.",
@@ -1470,19 +1488,26 @@ void Ui::draw_options(Canvas& c) {
         "On a main channel, go along to where each call is, and come back after it. Tab E switches it too.",
         "Each place has its own bookmarks, scan list, history, busy hours and log. Enter opens the list of places.",
         "The short tour from the first start: keys, screens, Learn and your place.",
+        "While the radio runs: stay bright, go dim to save battery, or turn off after the time set on the Cardputer.",
+        "Also behind another app. Stops: the radio rests too, unless it is recording, keeping a log or scanning.",
     };
     title(c, "Options", snap_.connected ? snap_.device + (snap_.lost ? ", " + std::to_string(snap_.lost) + " gaps" : "") : "no receiver");
     constexpr int rows = 6, row_h = 17;
     const int top = scroll_to(option_row_, std::max(0, option_row_ - rows + 1), rows);
     for (int r = 0; r < rows && top + r < kOptions; ++r) {
-        const int i = top + r, y = 22 + r * row_h;
-        if (i == option_row_) c.round_rect(4, y, 312, row_h - 1, 6, kPanel);
+        const int i = kOptionRows[top + r], y = 22 + r * row_h;
+        const bool here = top + r == option_row_;
+        if (here) c.round_rect(4, y, 312, row_h - 1, 6, kPanel);
         c.text(font_body, 8, y, names[i], kText);
         const std::string v = option_value(i);
-        c.text_right(font_body, 312, y, i == option_row_ && !action_row(i) ? I_LEFT " " + v + " " I_RIGHT : v, kAmber);
+        c.text_right(font_body, 312, y, here && !action_row(i) ? I_LEFT " " + v + " " I_RIGHT : v, kAmber);
     }
     c.rect(0, 125, Canvas::W, 1, kLine);
-    c.paragraph(font_small, 8, 128, 306, 13, 2, notes[option_row_], kDim);
+    const int row = kOptionRows[option_row_];
+    const char* note = notes[row];
+    if (row == 18 && kScreenChoices[set_.screen].dim_after && !dims_) note = "This Cardputer can't dim the screen for an app yet, so it stays on. A newer SPKG Store may bring it.";
+    if (row == 19 && !linked_) note = "Your SPKG Store stops the sound whenever the screen turns off. Update it to 0.8 or later to choose.";
+    c.paragraph(font_small, 8, 128, 306, 13, 2, note, kDim);
     hints(c, I_UP I_DOWN " Choose|" I_LEFT I_RIGHT " Change|Esc Back");
 }
 

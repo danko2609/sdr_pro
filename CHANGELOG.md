@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.0
+
+- The sound no longer stops when the screen turns off. The radio plays on, also while you use another app, and your
+  recordings, log and deep scan go on with it. To close SDR Pro, hold Esc as before.
+- Two new rows in Options, below Volume. "Screen, no key pressed": it stays on, goes dim after 15 seconds, one minute or
+  five, or turns off. It starts at one minute; any key makes it bright again.
+  "Sound with screen off": it plays on or stops. With Stops the receiver rests too and saves battery, unless it is
+  recording, keeping a log or scanning.
+- The app now asks for the permission to run in the background. Choosing what happens to the sound, and dimming, need
+  SPKG Store 0.8 or later.
+
 ## 0.11.0
 
 - Labels for your bookmarks. In Bookmarks, press T on one and give it words of your own, such as Air or Work.

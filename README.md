@@ -62,6 +62,8 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 - **Places**: each town or spot you listen from has its own bookmarks, scan list, history, busy hours, Discover list and
   log, because the same frequency is something else elsewhere. Tab, then P, adds one by street or town, or goes to
   another; what belongs to it comes back as you left it, also what you were tuned to. Options, Learn and Morse are shared.
+- **Screen and sound**: in Options, choose whether the screen stays on, goes dim or turns off while no key is pressed, and
+  whether the radio plays on when the screen is off or another app is open.
 - **Last hours**: Tab, then T, shows the waterfall of the last four hours, so you can see what was on the air while you
   weren't looking, and tune to it. It is kept in memory and gone when the app closes.
 - **Statistics**: Tab, then B (busy), shows the busiest channels, the busiest hours and who talks most.

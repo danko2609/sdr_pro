@@ -33,7 +33,11 @@ public:
     bool update();
     void draw(Canvas& c);
     bool quit() const { return quit_; }
-    bool keep_awake() const { return snap_.connected; }
+    // What the screen may do now. Without a receiver there is nothing to watch, so it does as usual.
+    ScreenChoice screen() const { return snap_.connected ? kScreenChoices[set_.screen] : ScreenChoice{"", false, 0}; }
+    void behind(bool on);  // the screen is off or another app is in front
+    void launcher(bool linked, bool dims) { linked_ = linked, dims_ = dims; }  // what it can do for us
+    bool resting() const { return resting_; }  // behind, with nothing to do until it is over
     void finish();  // saves everything
 
 private:
@@ -383,7 +387,7 @@ private:
 
     Snapshot snap_;
     View view_{View::Explore};
-    bool quit_{false}, dirty_{true}, mute_{false};
+    bool quit_{false}, dirty_{true}, mute_{false}, behind_{false}, resting_{false}, linked_{false}, dims_{false};
     long settings_at_{0}, log_at_{0}, animate_at_{0}, quit_at_{0};
     float quit_hold_{0};  // 0..1 while Esc is held on the first screen
     std::string toast_;

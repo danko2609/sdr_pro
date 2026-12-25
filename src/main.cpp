@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <mutex>
 #include <sstream>
 #include <thread>
 
@@ -14,6 +15,7 @@
 #include "engine.h"
 #include "keep_awake.h"
 #include "platform.h"
+#include "shell.h"
 #include "store.h"
 #include "ui.h"
 
@@ -92,11 +94,37 @@ int main(int argc, char** argv) {
     engine.log_to(&clips);
     Canvas canvas;
     int result = 0;
+    bool in_front = true;
     {
         Ui ui(engine, store, clips);
 
         // Talking to the session bus can take a moment, so it has its own thread.
         std::atomic<bool> awake{false}, done{false};
+
+        // The launcher takes the screen and the keys away when the screen turns off or another app
+        // opens. What it then draws or reads is not ours, so both are only touched with this lock.
+        std::mutex stage;
+        std::atomic<bool> visible{true}, stage_wanted{false}, redraw{false};
+        Shell shell;
+        const bool linked = shell.open(
+            [&] {
+                stage_wanted = true;  // the loop below takes the lock again and again, so it has to be told
+                std::lock_guard<std::mutex> g(stage);
+                stage_wanted = false;
+                visible = false;
+                keyboard.close();
+            },
+            [&] {
+                std::string which;
+                stage_wanted = true;
+                std::lock_guard<std::mutex> g(stage);
+                stage_wanted = false;
+                keyboard.open(which);
+                visible = redraw = true;
+            });
+        note(linked ? "launcher: linked" : "launcher: no link, so it decides about the screen and stops the sound with it");
+        bool behind = false;
+
         std::thread keeper([&] {
             platform::KeepAwake k;
             std::string error;
@@ -113,7 +141,25 @@ int main(int argc, char** argv) {
         long step_at = 0, kept_at = millis();
 
         while (!ui.quit() && !stop_signal) {
-            for (const KeyPress& k : keyboard.read(15)) ui.key(k);
+            while (stage_wanted) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::vector<KeyPress> keys;
+            {
+                std::lock_guard<std::mutex> g(stage);
+                if (visible) keys = keyboard.read(15);
+            }
+            for (const KeyPress& k : keys) ui.key(k);
+            if (behind == visible) {
+                behind = !visible;
+                ui.behind(behind);
+                note(behind ? (ui.resting() ? "behind: resting" : "behind: going on") : "in front");
+            }
+            ui.launcher(linked, shell.can_dim());
+            if (behind) {
+                awake = false;  // the screen is not ours to keep on
+                if (shell.gone()) break;  // nobody can bring the app back
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                if (ui.resting()) continue;
+            }
             if (step < steps.size() && millis() >= step_at) {
                 std::istringstream s(steps[step++]);
                 std::string cmd, arg;
@@ -140,19 +186,26 @@ int main(int argc, char** argv) {
                     if (!canvas.save_png(arg)) result = 1;
                 }
             }
-            if (ui.update()) {
+            if ((ui.update() || redraw) && visible) {
+                redraw = false;
                 ui.draw(canvas);
-                screen.show(canvas);
+                std::lock_guard<std::mutex> g(stage);
+                if (visible) screen.show(canvas);
             }
-            awake = ui.keep_awake();
+            const ScreenChoice want = ui.screen();
+            shell.screen(want.bright, want.dim_after);
+            // Where the screen can't go dim it stays on: better than a radio nobody can see.
+            awake = !behind && (want.bright || (want.dim_after && !shell.can_dim()));
             if (millis() - kept_at > 30000) kept_at = millis(), dmr_memory::save(), tetra_memory::save();
         }
         ui.finish();
+        shell.close();
+        in_front = visible;
         done = true;
         keeper.join();
     }
     canvas.clear(0);
-    screen.show(canvas);
+    if (in_front) screen.show(canvas);
     note("bye");
     if (log) std::fclose(log);
     return result;

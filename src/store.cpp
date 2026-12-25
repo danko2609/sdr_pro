@@ -101,6 +101,8 @@ void Store::read_setting(const std::string& k, const std::string& v) {
     else if (k == "deep_known") settings.deep_known = i != 0;
     else if (k == "deep_off") settings.deep_off.push_back(v);
     else if (k == "follow") settings.follow = i != 0;
+    else if (k == "screen") settings.screen = std::clamp(i, 0, kScreenChoiceCount - 1);
+    else if (k == "sound_off") settings.sound_off = i != 0;
     else if (k == "guided") settings.guided = i != 0;
     else if (k == "gsm") settings.gsm = d >= 935e6 && d <= 948e6 ? d : 0;
 }
@@ -268,8 +270,8 @@ std::string Store::tuning() const {
 bool Store::save_settings() {
     if (!save_place()) return false;  // once options.ini exists, the place in an old settings.ini is not read
     char b[400];
-    std::snprintf(b, sizeof b, "volume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nlevel=%d\nskip_dmr=%d\nclean=%d\nchime=%d\nauto_ppm=%d\nwaterfall=%d\nguided=%d\nfollow=%d\n", settings.volume, settings.squelch,
-                  settings.palette, settings.zoom, settings.ppm, settings.peaks, settings.level, settings.skip_dmr, settings.clean, settings.chime, settings.auto_ppm, settings.waterfall, settings.guided, settings.follow);
+    std::snprintf(b, sizeof b, "volume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nlevel=%d\nskip_dmr=%d\nclean=%d\nchime=%d\nauto_ppm=%d\nwaterfall=%d\nguided=%d\nfollow=%d\nscreen=%d\nsound_off=%d\n", settings.volume, settings.squelch,
+                  settings.palette, settings.zoom, settings.ppm, settings.peaks, settings.level, settings.skip_dmr, settings.clean, settings.chime, settings.auto_ppm, settings.waterfall, settings.guided, settings.follow, settings.screen, settings.sound_off);
     std::string deep = "deep_time=" + std::to_string(settings.deep_time) + "\ndeep_keep=" + std::to_string(settings.deep_keep) + "\ndeep_known=" + std::to_string(settings.deep_known) + "\n";
     for (const std::string& name : settings.deep_off) deep += "deep_off=" + name + "\n";
     return replace_file(dir_ + "/options.ini", tuning() + b + deep);
