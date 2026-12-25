@@ -31,7 +31,8 @@ public:
 
 private:
     float match(long at, Slot::Kind* kind, cf* turn) const;
-    bool read(long at, float frac, Slot& s);
+    bool read(double at, Slot& s);
+    float slice(const cf* sym, Slot& s);
     void move(float hz);
     cf diff(long i) const { return buf_[static_cast<size_t>(i - n_)] * std::conj(buf_[static_cast<size_t>(i - n_ - 4)]); }
     Mixer mixer_;
@@ -43,7 +44,10 @@ private:
     int step_{0};
     bool locked_{false};
     long next_{0}, count_{0};
-    float drift_{0};
+    double place_{0};       // where the next slot begins, between samples
+    float drift_{0}, power_{0};
+    std::vector<cf> echo_;  // the filter that undoes echoes, learned as it goes
+    std::vector<cf> even_;
     int missed_{0}, seen_{0};
     float offset_{0};
 };

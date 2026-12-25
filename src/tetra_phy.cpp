@@ -10,6 +10,7 @@ namespace {
 
 constexpr int kSps = 4;  // samples a symbol after the matched filter: 72 kS/s
 constexpr long kSlot = kSlotSymbols * kSps;
+constexpr int kEcho = 7;  // the echo filter reaches this many half symbols to either side
 
 // Known patterns in every slot (clause 9.4.4.3). The third one runs over the border between slots.
 constexpr uint8_t kOne[22] = {1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 1, 0, 0};
@@ -71,7 +72,8 @@ void Receiver::reset(float offset) {
     scan_ = 2 * kSlot + 40;  // past the empty start, where one loud sample would fit any pattern
     locked_ = false;
     next_ = count_ = 0;
-    drift_ = 0;
+    drift_ = power_ = 0;
+    echo_.clear();
     missed_ = seen_ = 0;
 }
 
@@ -110,17 +112,8 @@ float Receiver::match(long at, Slot::Kind* kind, cf* turn) const {
     return best;
 }
 
-// Takes the 255 symbols of a slot that begins at at + frac.
-bool Receiver::read(long at, float f, Slot& s) {
-    const long i0 = at - n_ - kSps;
-    if (i0 < 1 || i0 + kSlot + kSps + 2 >= static_cast<long>(buf_.size())) return false;
-    // Cubic interpolation between samples.
-    const float w0 = -f * (f - 1) * (f - 2) / 6, w1 = (f + 1) * (f - 1) * (f - 2) / 2, w2 = -(f + 1) * f * (f - 2) / 2, w3 = (f + 1) * f * (f - 1) / 6;
-    cf sym[kSlotSymbols + 1];
-    for (int k = 0; k <= kSlotSymbols; ++k) {
-        const cf* b = &buf_[static_cast<size_t>(i0 + k * kSps - 1)];
-        sym[k] = b[0] * w0 + b[1] * w1 + b[2] * w2 + b[3] * w3;
-    }
+// Turns 256 symbols into the bits between them, and returns how far off they were on average.
+float Receiver::slice(const cf* sym, Slot& s) {
     points_.resize(kSlotSymbols);
     float size = 0;
     for (int k = 0; k < kSlotSymbols; ++k) points_[static_cast<size_t>(k)] = sym[k + 1] * std::conj(sym[k]), size += std::abs(points_[static_cast<size_t>(k)]);
@@ -143,6 +136,54 @@ bool Receiver::read(long at, float f, Slot& s) {
         miss += a / (kPi / 4);
     }
     s.miss = miss / kSlotSymbols;
+    return turn;
+}
+
+// Takes the 255 symbols of the slot that begins at `at`.
+bool Receiver::read(double at, Slot& s) {
+    const long whole = static_cast<long>(std::floor(at));
+    const float f = static_cast<float>(at - static_cast<double>(whole));
+    constexpr long kEdgeRoom = 2 * kEcho, kAll = (kSlotSymbols + 1) * kSps + 2 * kEdgeRoom;
+    const long i0 = whole - n_ - kSps - kEdgeRoom;
+    if (i0 < 1 || i0 + kAll + 2 >= static_cast<long>(buf_.size())) return false;
+    // Cubic interpolation, so that a sample falls on the middle of each symbol.
+    const float w0 = -f * (f - 1) * (f - 2) / 6, w1 = (f + 1) * (f - 1) * (f - 2) / 2, w2 = -(f + 1) * f * (f - 2) / 2, w3 = (f + 1) * f * (f - 1) / 6;
+    even_.resize(static_cast<size_t>(kAll));
+    float power = 0;
+    for (long k = 0; k < kAll; ++k) {
+        const cf* b = &buf_[static_cast<size_t>(i0 + k - 1)];
+        const cf v = b[0] * w0 + b[1] * w1 + b[2] * w2 + b[3] * w3;
+        even_[static_cast<size_t>(k)] = v;
+        power += std::norm(v);
+    }
+    power = power / static_cast<float>(kAll) + 1e-20f;
+    power_ = power_ > 0 ? power_ + 0.1f * (power - power_) : power;
+    cf plain[kSlotSymbols + 1], clear[kSlotSymbols + 1];
+    for (int k = 0; k <= kSlotSymbols; ++k) plain[k] = even_[static_cast<size_t>(kEdgeRoom + k * kSps)];
+
+    // Hills and houses send the signal round by longer ways, and the copies blur each symbol into
+    // the next. Every symbol should have the same size, whatever it says: a filter that is bent
+    // towards making it so takes the echoes out, without having to know the data.
+    if (echo_.empty()) echo_.assign(2 * kEcho + 1, cf{}), echo_[kEcho] = 1;
+    const float scale = 1 / std::sqrt(power_);
+    cf near[2 * kEcho + 1];
+    for (int k = 0; k <= kSlotSymbols; ++k) {
+        cf y{};
+        for (int j = 0; j <= 2 * kEcho; ++j) {
+            near[j] = even_[static_cast<size_t>(k * kSps + 2 * j)] * scale;
+            y += echo_[static_cast<size_t>(j)] * near[j];
+        }
+        clear[k] = y;
+        const float off = std::clamp(1 - std::norm(y), -1.5f, 1.f);
+        const cf step = 0.003f * off * y;
+        for (int j = 0; j <= 2 * kEcho; ++j) echo_[static_cast<size_t>(j)] += step * std::conj(near[j]);
+    }
+    float turn = slice(clear, s);
+    Slot other = s;
+    const std::vector<cf> points = points_;
+    if (const float t = slice(plain, other); other.miss <= s.miss) std::copy(other.bits, other.bits + kSlotBits, s.bits), s.miss = other.miss, turn = t;
+    else points_ = points;
+    if (!std::isfinite(std::norm(echo_[kEcho])) || s.miss > 0.45f) echo_.clear();  // lost its way: begin again
     if (std::fabs(turn) < 0.7f && s.miss < 0.35f) drift_ += 0.1f * (turn * 18000 / (2 * kPi) - drift_);
     return true;
 }
@@ -164,7 +205,7 @@ void Receiver::push(const cf* iq, size_t n, std::vector<Slot>& out) {
     // The step above moves one input per output, and one more every ninth.
     if (in_ > 4096) mid_.erase(mid_.begin(), mid_.begin() + static_cast<long>(in_)), in_ = 0;
 
-    const long end = n_ + static_cast<long>(buf_.size()) - kSlot - 4 * kSps;
+    const long end = n_ + static_cast<long>(buf_.size()) - kSlot - 6 * kSps;
     while (true) {
         if (!locked_) {
             if (scan_ >= end) break;
@@ -210,12 +251,17 @@ void Receiver::push(const cf* iq, size_t n, std::vector<Slot>& out) {
             match(at, &s.kind, &turn);
             const float a = match(at - 1, nullptr, nullptr), b = match(at + 1, nullptr, nullptr), den = a - 2 * top + b;
             const float frac = den < -1e-6f ? std::clamp((a - b) / (2 * den), -0.5f, 0.5f) : 0;
-            read(at, frac, s);
+            // The slots come like clockwork, so where one seems to begin only nudges the count.
+            const double here = static_cast<double>(at) + static_cast<double>(frac);
+            place_ = seen_ == 0 || std::fabs(here - place_) > 1.5 ? here : place_ + 0.15 * (here - place_);
+            read(place_, s);
             missed_ = 0;
-            next_ = at + kSlot;
+            place_ += kSlot;
+            next_ = std::lround(place_);
         } else {
             ++missed_;
             next_ += kSlot;
+            place_ += kSlot;
         }
         ++seen_;
         out.push_back(s);
@@ -224,7 +270,7 @@ void Receiver::push(const cf* iq, size_t n, std::vector<Slot>& out) {
         // follows was chance.
         if (missed_ > 140 || (seen_ <= 4 && missed_ >= 2)) locked_ = false, scan_ = next_;
     }
-    const long keep = (locked_ ? next_ : scan_) - 4 * kSps - n_;
+    const long keep = (locked_ ? next_ : scan_) - 6 * kSps - n_;
     if (keep > 4 * kSlot) buf_.erase(buf_.begin(), buf_.begin() + keep), n_ += keep;
 }
 
