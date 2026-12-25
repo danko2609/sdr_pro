@@ -37,6 +37,12 @@ const std::vector<Chapter>& chapters() {
                 {S::Reach, 1, "So height beats power. A hand radio at head height sees about 5 kilometres of flat land, one on a 100 metre hill about 40."},
                 {S::Reach, 2, "That is why repeaters stand on mountains, and why you hear an aircraft 300 kilometres away but not a radio in the next valley."}},
                 "What helps most to hear further?", {"More volume", "More height", "A longer cable"}, 1, "The higher the antenna, the further away its horizon is."},
+            {"places", "Every town is different", "place places town home city move travel bookmarks location me cabin", {
+                {S::Places, 1, "The same number is something else in each town. 92.4 MHz may be city radio at home and another station, or nothing, over the hill."},
+                {S::Places, 0, "So SDR Pro keeps a set of lists for each place: bookmarks, scan list, history, busy hours, what Discover found, and the log."},
+                {S::Places, 0, "Somewhere new? Press Tab, then P, then N. Type the town and give it a name. It starts empty, or with a copy of your bookmarks."},
+                {S::Places, 2, "Back home, press Tab, then P, and pick it: its lists return as you left them. Options, Learn and Morse are the same everywhere."}},
+                "You take the radio to another town. First", {"Delete your bookmarks", "Switch to another place", "Buy another antenna"}, 1, "Then new finds go to that town's lists, and those of home stay as they are."},
             {"antenna", "Antennas", "antenna aerial length whip polarisation vertical", {
                 {S::Antenna, 0, "An antenna works best when its length fits the wave. A common whip is a quarter wave: 75 cm for radio stations, 17 cm at 446 MHz."},
                 {S::Antenna, 1, "Most two-way radios send with the antenna upright. Hold yours upright too, since one lying flat can lose most of the signal."},

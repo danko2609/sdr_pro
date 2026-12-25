@@ -16,6 +16,7 @@ finds signals by itself, says what they probably are, and lets you listen.
 | ![A lesson](docs/screenshots/learn.png) | ![The Morse school](docs/screenshots/morse.png) |
 | ![NXDN](docs/screenshots/nxdn.png) | ![Ships](docs/screenshots/ships.png) |
 | ![The last hours](docs/screenshots/past.png) | ![Statistics](docs/screenshots/stats.png) |
+| ![Places](docs/screenshots/places.png) | ![Places in the welcome guide](docs/screenshots/places_guide.png) |
 | ![Two frequencies](docs/screenshots/dual.png) | ![The welcome guide](docs/screenshots/welcome.png) |
 | ![The scanner](docs/screenshots/scanner.png) | ![An alert](docs/screenshots/alert.png) |
 | ![Groups, radios and callsigns](docs/screenshots/alerts.png) | |
@@ -56,10 +57,13 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 - **Live map**: everybody who sends a position, with their track, and DMR callers at the town they are registered in.
   Whoever is on the air pulses. The map comes with the app, down to
   streets and houses in Bosnia and Herzegovina. Your own place can be typed in as a street, and it stays on the device.
+- **Places**: each town or spot you listen from has its own bookmarks, scan list, history, busy hours, Discover list and
+  log, because the same frequency is something else elsewhere. Tab, then P, adds one by street or town, or goes to
+  another; what belongs to it comes back as you left it, also what you were tuned to. Options, Learn and Morse are shared.
 - **Last hours**: Tab, then T, shows the waterfall of the last four hours, so you can see what was on the air while you
   weren't looking, and tune to it. It is kept in memory and gone when the app closes.
 - **Statistics**: Tab, then B (busy), shows the busiest channels, the busiest hours and who talks most.
-- **Learn**: 72 short animated lessons with questions, and a Morse school for listening and sending.
+- **Learn**: 73 short animated lessons with questions, and a Morse school for listening and sending.
 - **Welcome guide**: a short tour the first time the app opens: the main keys, the screens, Learn, and your street or town.
   Esc skips it, and the last row of Options opens it again.
 - **Two frequencies**: notices when only half of a conversation is heard, finds the frequency that answers and
@@ -67,8 +71,9 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 - **Transmission log**: keeps what is said while you are away, sorted by frequency. It is off until you turn it on with
   Tab, then X, and a red LOG mark shows whenever it is on.
 - **Tells speech from music**: a VOICE or MUSIC tag on what you are listening to, and on signals in the list.
-- **Backup**: with App backups on in SPKG Store, settings, bookmarks, the scan list, the alert list and your progress in Learn and the
-  Morse school are kept in your SPKG account and come back after a reinstall. Your own place, the log and recordings are not part of it.
+- **Backup**: with App backups on in SPKG Store, settings, your places with their names, bookmarks, scan
+  lists, history and busy hours, the alert list, and your progress in Learn and the Morse school are kept in your SPKG account and come
+  back after a reinstall. Where the places are on the map, messages and recordings are not part of it.
 - **Remembers** what a sweep found between sessions. It sweeps only while Discover is open, never while you listen.
 - **Bands**: what lives where in Europe, in plain words.
 - **Listen**: FM stereo with station names (RDS), narrow FM with CTCSS tones, AM, USB, LSB and CW. Record to WAV.
@@ -113,8 +118,9 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
 | Tab S | Scanner | Tab A | Alerts, and your list of groups |
 | Tab F | Find where a signal comes from | G | Live map |
 | Tab T | The last hours as a waterfall | Tab B | Busy times (statistics) |
+| Tab P | Places, each with its own lists | | |
 
-In Bookmarks: M scans them, P sets the priority channel, S leaves one out of the scan, and B shows its busy hours.
+In Bookmarks: M scans them, P sets the priority channel, S leaves one out of the scan, B shows its busy hours, and G opens the places.
 B shows busy hours in Discover and History too.
 
 Dual watch: tap U twice to turn it on, once to move between the two frequencies. On a repeater or

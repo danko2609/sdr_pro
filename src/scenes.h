@@ -3,7 +3,7 @@
 #include "gfx.h"
 
 enum class Scene {
-    Waves, Ruler, Spectrum, Strength, Reach, Antenna, Modulation, Chain,
+    Places, Waves, Ruler, Spectrum, Strength, Reach, Antenna, Modulation, Chain,
     Multiplex, Rds, Capture,
     Simplex, Repeater, Pair, Tone, Squelch, Channels, Spelling, Trunk, Finder, Narrow, Which, Nxdn, Dpmr, Past,
     Slots, Colour, Group, RadioId, Idle, Vocoder, Buzz, Frames, Lock, DmrData, Linked,

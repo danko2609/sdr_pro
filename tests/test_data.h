@@ -161,6 +161,10 @@ static void test_short_data() {
         CHECK(first && !name && !place && later && log.all().size() == 2 && log.all()[1].m.text.find("16.240 E, 21 km/h, named") != std::string::npos, "a ship fills one line in two minutes, and keeps its place (%zu)", log.all().size());
     }
     std::remove(path.c_str());
+    Stations sky;
+    sky.message({1000, 404.5e6, "Balloon", "DFM sonde", "45.820 N 16.032 E, 11873 m high"});
+    sky.message({1030, 404.5e6, "Balloon", "DFM 20099001", "45.830 N 16.050 E, 12029 m high"});
+    CHECK(sky.list(0, 0).size() == 1 && sky.list(0, 0)[0]->name == "DFM 20099001" && sky.list(0, 0)[0]->track.size() == 2, "a balloon that says its number late is still one balloon");
     CHECK(!read_climate("2.4 bar, 24 \x7F" "C in the tyre", k), "a warm tyre is not the weather");
 }
 

@@ -20,8 +20,17 @@
     "backup": {
         "include": [
             "options.ini",
+            "places.tsv",
+            "places/",
             "bookmarks.tsv",
             "scanlist.txt",
+            "log.csv",
+            "activity.csv",
+            "scan.csv",
+            "pairs.txt",
+            "dmr.tsv",
+            "tetra.tsv",
+            "tuned.ini",
             "wanted.tsv",
             "learned.txt",
             "morse.txt"

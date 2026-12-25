@@ -18,10 +18,19 @@ std::string call_of(const Message& m) {
 }
 }  // namespace
 
+static const std::string kNameless = "DFM sonde";
+
 void Stations::message(const Message& m) {
     Place p;
     const bool has = find_place(m.text, p);
     const std::string name = call_of(m);
+    // A DFM balloon says its number only now and then: what came before it is the same balloon's.
+    if (name.rfind("DFM ", 0) == 0 && name != kNameless)
+        if (const auto was = all_.find(kNameless); was != all_.end() && MessageLog::same(was->second.freq, m.freq)) {
+            Station s = was->second;
+            all_.erase(was);
+            all_.emplace(name, s);
+        }
     const auto old = all_.find(name);
     if (!has && old == all_.end()) return;
     Station& s = old == all_.end() ? all_[name] : old->second;

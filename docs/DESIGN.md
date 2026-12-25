@@ -114,6 +114,13 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
   that passes error correction in noise is not taken for a satellite.
 - The sound goes through PipeWire (`pw-cat`), falling back to `aplay`.
 
-Settings, bookmarks, history and recordings live in `$SPKG_DATA_DIR`. SPKG backs up the files listed under `backup` in
-`spkg.json`: settings, bookmarks, the scan list, the alert list, and progress in Learn and Morse. The person's own place is in `place.ini`, which is left out on
-purpose.
+- A place (`Site` in `store`) owns everything learned about frequencies: bookmarks, scan list, history, busy hours, last
+  sweep, known pairs, what DMR and TETRA channels said about themselves, messages, recordings, and what was tuned to.
+  Going to another place saves all of it, then loads the other's. Options, the alert list, Learn, Morse and directions taken on the map
+  are shared. `places_ui` holds the screens. A new kind of finding about a frequency belongs with the place too.
+
+Settings, bookmarks, history and recordings live in `$SPKG_DATA_DIR`. The first place keeps its files at the top, where
+they were before there were places; every other has a folder `places/N/`. `places.tsv` has the names and the present one.
+SPKG backs up the files listed under `backup` in `spkg.json`, and all of `places/`, so nothing private may go in there:
+where a place is, is in `place.ini` and `place-N.ini`, and its messages in `messages.tsv` and `messages-N.tsv`, all left out
+on purpose.
