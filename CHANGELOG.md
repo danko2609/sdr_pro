@@ -2,9 +2,6 @@
 
 ## 1.0.0
 
-- A welcome guide the first time the app opens. It shows the main keys, the Tab key that lists all the
-  others, the screens for each kind of signal with DMR and TETRA among them, and Learn, and helps you
-  set your place by street or town. Esc skips it. To see it again, open Options and pick the last row.
 - A scanner screen: Tab, then S. It goes round your bookmarks, stops where someone talks and lists who it
   stopped for. Enter stays on a channel, Right goes on, S leaves the channel out.
 - The scanner understands DMR and TETRA now. It passes over repeaters that only send filler, data or
@@ -27,6 +24,9 @@
 - Enter, then I explains everything a TETRA station says about itself, in plain words.
 - 12 new lessons in Learn about TETRA, with moving pictures and questions.
 - "DMR while watching" in Options is now "Digital while watching" and covers TETRA too.
+- A welcome guide the first time the app opens. It shows the main keys, the Tab key that lists all the
+  others, the screens for each kind of signal with DMR and TETRA among them, and Learn, and helps you
+  set your place by street or town. Esc skips it. To see it again, open Options and pick the last row.
 
 ## 0.8.0
 
