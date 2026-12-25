@@ -100,6 +100,8 @@ private:
     struct Timeslot {
         Lane lane;
         long at{-1000};      // the last slot with traffic
+        Lane kept;           // the call that has just paused here: it often goes on
+        long kept_at{-100000};
         int seen{0}, odd{0};      // speech frames, and those no radio would send
         std::vector<uint8_t> part;  // the start of a message that goes on in later slots
         int part_mode{0};
@@ -117,6 +119,7 @@ private:
     void short_data(Bits& r, uint32_t from, uint32_t to);
     void traffic(tetra::Slot& s, int ts, int marker);
     void leave(int ts);
+    void pause(int ts);
     void party(Lane& l, uint32_t ssi, bool group);  // somebody who takes part in the call of a lane
     void adopt(int ts);                             // what the main channel said about the call here
     void ask_many(const std::string& from, const char* what, uint32_t to);

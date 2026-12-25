@@ -14,7 +14,7 @@ finds signals by itself, says what they probably are, and lets you listen.
 | ![TETRA](docs/screenshots/tetra.png) | ![TETRA in Learn](docs/screenshots/tetra_learn.png) |
 | ![Your place, by street](docs/screenshots/streets.png) | ![Discover](docs/screenshots/discover.png) |
 | ![A lesson](docs/screenshots/learn.png) | ![The Morse school](docs/screenshots/morse.png) |
-| ![Two frequencies](docs/screenshots/dual.png) | |
+| ![Two frequencies](docs/screenshots/dual.png) | ![The welcome guide](docs/screenshots/welcome.png) |
 
 Screenshots are from the built-in simulator; the callsigns and stations in them are made up.
 
@@ -49,6 +49,8 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
   Whoever is on the air pulses. The map comes with the app, down to
   streets and houses in Bosnia and Herzegovina. Your own place can be typed in as a street, and it stays on the device.
 - **Learn**: 62 short animated lessons with questions, and a Morse school for listening and sending.
+- **Welcome guide**: a short tour the first time the app opens: the main keys, the screens, Learn, and your street or town.
+  Esc skips it, and the last row of Options opens it again.
 - **Two frequencies**: notices when only half of a conversation is heard, finds the frequency that answers and
   remembers it. On repeaters it says that both sides are heard already.
 - **Transmission log**: keeps what is said while you are away, sorted by frequency. It is off until you turn it on with

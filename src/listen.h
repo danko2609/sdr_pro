@@ -28,6 +28,7 @@ public:
     };
     // What is on a lane now. Called often; a gap of a second or less does not end an over.
     void feed(long now, int lane, bool talking, uint32_t who = 0, float level = 0, bool coded = false);
+    void forget(long since);  // what began after that was not a person
     const std::deque<Over>& list() const { return list_; }  // oldest first
     const Over* live(int lane) const;                       // null when nobody talks there
     const Over* last() const;                               // the one that ended most recently

@@ -52,6 +52,10 @@ void Overs::feed(long now, int lane, bool talking, uint32_t who, float level, bo
     }
 }
 
+void Overs::forget(long since) {
+    list_.erase(std::remove_if(list_.begin(), list_.end(), [&](const Over& x) { return x.from >= since; }), list_.end());
+}
+
 const Overs::Over* Overs::live(int lane) const {
     for (const Over& x : list_)
         if (x.lane == lane && x.live) return &x;

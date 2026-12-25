@@ -215,6 +215,27 @@ static void test_store() {
 }
 
 // The log is off until it is asked for, on one frequency at a time or on all.
+static void test_welcome_setting() {
+    const std::string dir = ".test-welcome";
+    std::remove((dir + "/settings.ini").c_str());
+    Store a(dir);
+    a.load();
+    CHECK(!a.settings.guided, "a new install shows the welcome");
+    a.save_settings();
+    Store b(dir);
+    b.load();
+    CHECK(!b.settings.guided, "and again when it was cut short");
+    b.settings.guided = true;
+    b.save_settings();
+    Store c(dir);
+    c.load();
+    CHECK(c.settings.guided, "but only until it was finished or skipped");
+    if (std::FILE* f = std::fopen((dir + "/settings.ini").c_str(), "w")) std::fputs("freq=446000000\n", f), std::fclose(f);
+    Store d(dir);
+    d.load();
+    CHECK(d.settings.guided, "someone updating from an older version is not shown it");
+}
+
 static void test_log_settings() {
     const std::string dir = ".test-log";
     (void)!std::system(("rm -rf " + dir).c_str());
@@ -1833,12 +1854,8 @@ static void test_tetra_places() {
     using Row = std::vector<uint8_t>;
     const auto put = [](Row& b, uint64_t v, int n) { for (int i = n; i-- > 0;) b.push_back(static_cast<uint8_t>(v >> i & 1)); };
     const uint32_t code = scramble_code(SimCell::kMcc, SimCell::kMnc, SimCell::kColour);
-    // One message from radio 99901 to radio 99902, in a slot of the main channel.
-    const auto message = [&](const Row& payload, uint32_t to = 99902) {
-        Row sdu;
-        put(sdu, 2, 4), put(sdu, 2, 3), put(sdu, 15, 5), put(sdu, 1, 2), put(sdu, 99901, 24), put(sdu, 3, 2), put(sdu, 8 + payload.size(), 11), put(sdu, 10, 8);
-        sdu.insert(sdu.end(), payload.begin(), payload.end());
-        sdu.push_back(0);
+    // One message in a slot of the main channel.
+    const auto send = [&](const Row& sdu, uint32_t to) {
         Row b;
         put(b, 1, 3), put(b, 0, 4), put(b, (43 + sdu.size() + 8) / 8, 6), put(b, 1, 3), put(b, to, 24), put(b, 0, 3);
         b.insert(b.end(), sdu.begin(), sdu.end());
@@ -1852,6 +1869,14 @@ static void test_tetra_places() {
         scramble(access.data(), 30, code);
         build_slot(Slot::One, one.data(), access.data(), one.data() + 216, out.data());
         return out;
+    };
+    // Data from radio 99901.
+    const auto message = [&](const Row& payload, uint32_t to = 99902) {
+        Row sdu;
+        put(sdu, 2, 4), put(sdu, 2, 3), put(sdu, 15, 5), put(sdu, 1, 2), put(sdu, 99901, 24), put(sdu, 3, 2), put(sdu, 8 + payload.size(), 11), put(sdu, 10, 8);
+        sdu.insert(sdu.end(), payload.begin(), payload.end());
+        sdu.push_back(0);
+        return send(sdu, to);
     };
     const auto spot = [&](Row& b, double lat, double lon) {
         put(b, static_cast<uint32_t>(std::lround(lon / 360 * (1 << 25))) & 0x1FFFFFF, 25), put(b, static_cast<uint32_t>(std::lround(lat / 180 * (1 << 24))) & 0xFFFFFF, 24);
@@ -1867,8 +1892,20 @@ static void test_tetra_places() {
     for (const Row* r : {&brief, &full, &lost}) cell[at] = message(*r), at += 8;
     cell[at] = message(ask), at += 8;
     for (uint32_t to : {99905u, 99902u, 99905u}) cell[at] = message(change, to), at += 8;
+    // A private call: 99901 calls 99902, who then answers.
+    Row setup, turn;
+    put(setup, 2, 4), put(setup, 2, 3), put(setup, 7, 5), put(setup, 501, 14), put(setup, 5, 4), put(setup, 0, 2), put(setup, 0, 8), put(setup, 3, 2), put(setup, 1, 1), put(setup, 0, 4);
+    put(setup, 1, 1), put(setup, 0, 2), put(setup, 1, 1), put(setup, 1, 2), put(setup, 99901, 24), put(setup, 0, 1);
+    put(turn, 2, 4), put(turn, 2, 3), put(turn, 11, 5), put(turn, 501, 14), put(turn, 3, 2), put(turn, 1, 1), put(turn, 0, 2);
+    put(turn, 1, 1), put(turn, 0, 1), put(turn, 1, 1), put(turn, 1, 2), put(turn, 99902, 24), put(turn, 0, 1);
+    cell[at] = send(setup, 99902), at += 8;
+    cell[at] = send(turn, 99901), at += 8;
     TetraHeard h;
     h.listen(tetra_air(cell, {0, 25}), SimCell::kMain);
+    std::set<std::string> calls;
+    for (const auto& n : h.notes)
+        if (n.call) calls.insert(n.from + ": " + n.text);
+    CHECK(calls.count("radio 99901: Private call to radio 99902") && calls.count("radio 99902: Private call to radio 99901"), "in a private call the two sides change places");
     CHECK(h.said("Position: 33.5000") && h.said("moving S at") && h.said("under 5 min old"), "a short position report, south and west too");
     CHECK(h.said("Position: 44.1250") && h.said("Does not know where it is"), "a long one, and one from a radio without a fix");
     CHECK(h.said("Asks for the position now to radio 99902") && h.said("Switches position reports on or off, sent to 2: 99902, 99905"), "and what a dispatcher asks of the radios");
@@ -2210,6 +2247,7 @@ int main(int argc, char** argv) {
     test_two_way();
     test_cleaner();
     test_log_settings();
+    test_welcome_setting();
     test_messages();
     test_faces();
     test_clips();
