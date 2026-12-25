@@ -81,6 +81,15 @@ struct ScanList {
     CallFilter::Stops stops{CallFilter::Stops::All};  // which DMR and TETRA calls it stops for
 };
 
+// What the screen may do while no key is pressed: stay on, go dim after a while, or turn off.
+struct ScreenChoice {
+    const char* name;
+    bool bright;
+    int dim_after;  // seconds, 0 for never
+};
+constexpr ScreenChoice kScreenChoices[] = {{"Stays on", true, 0}, {"Dims after 15 s", false, 15}, {"Dims after 1 min", false, 60}, {"Dims after 5 min", false, 300}, {"Turns off", false, 0}};
+constexpr int kScreenChoiceCount = static_cast<int>(sizeof kScreenChoices / sizeof kScreenChoices[0]);
+
 struct Settings {
     double freq{100e6};
     Mode mode{Mode::WFM};
@@ -113,6 +122,8 @@ struct Settings {
     bool deep_known{true};               // leave out what is bookmarked
     std::vector<std::string> deep_off;   // the bands it leaves out, by name
     bool follow{true};     // on a TETRA main channel, go along to where each call is
+    int screen{2};         // while no key is pressed, see kScreenChoices
+    bool sound_off{true};  // play on when the screen is off or another app is in front
     double gsm{0};         // the phone mast channel that worked last time, 0 for none
 };
 

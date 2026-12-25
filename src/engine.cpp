@@ -357,6 +357,21 @@ void Engine::play_alone(const Tuning& t) {
 
 void Engine::loop() {
     while (!quit_) {
+        bool rest;
+        {
+            std::lock_guard<std::mutex> g(m_);
+            rest = want_.rest;
+        }
+        if (rest) {
+            if (src_) {
+                src_.reset();
+                audio_.stop();
+                std::lock_guard<std::mutex> g(m_);
+                if (clips_) clips_->end(0), clips_->end(1);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            continue;
+        }
         if (!src_) {
             std::string error;
             src_ = opener_(error);

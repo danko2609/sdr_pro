@@ -1,4 +1,5 @@
 // Tests for the radio code. Run with: ./build.sh test
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -12,7 +13,9 @@
 #include <random>
 #include <set>
 #include <string>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <thread>
 #include <unistd.h>
 
@@ -22,6 +25,7 @@
 #include "cliplog.h"
 #include "deep.h"
 #include "decode.h"
+#include "shell.h"
 #include "sound.h"
 #include "audio.h"
 #include "calibrate.h"
@@ -207,6 +211,8 @@ static void test_store() {
     s.scan_list.skip = {96.5e6};
     s.scan_list.priority = 446.03125e6;
     s.settings.gsm = 942.4e6;
+    CHECK(kScreenChoices[s.settings.screen].dim_after > 0 && s.settings.sound_off, "at first the screen goes dim and the sound outlives it");
+    s.settings.screen = kScreenChoiceCount - 1, s.settings.sound_off = false;
     s.save_activity();
     s.save_scan_list();
     s.save_settings();
@@ -218,6 +224,62 @@ static void test_store() {
     CHECK(q.activity.size() == 1 && looks == 11 && busy == 4, "busy hours are counted and kept (%d looks, %d busy)", looks, busy);
     CHECK(q.skipped(96.5e6) && !q.skipped(446.03125e6) && q.scan_list.priority == 446.03125e6, "the scan list is kept");
     CHECK(q.settings.gsm == 942.4e6 && q.settings.auto_ppm, "the phone mast that worked is remembered");
+    CHECK(q.settings.screen == kScreenChoiceCount - 1 && !q.settings.sound_off, "and what the screen and the sound do");
+}
+
+// The launcher's side of the line is played by the test.
+static void test_shell() {
+    int s[2];
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, s) == 0, "a line to a launcher");
+    const timeval patience{2, 0};
+    setsockopt(s[0], SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof patience);
+    auto say = [&](const char* m) { (void)!send(s[0], m, std::strlen(m), 0); };
+    auto hear = [&]() -> std::string {
+        char b[200];
+        const ssize_t n = recv(s[0], b, sizeof b, 0);
+        return n > 0 ? std::string(b, static_cast<size_t>(n)) : "nothing";
+    };
+    unsetenv("GH0ST_SHELL_FD");
+    std::atomic<int> left{0}, back{0};
+    {
+        Shell none;
+        CHECK(!none.open([] {}, [] {}), "an older launcher has no line, and the app does without");
+    }
+    setenv("GH0ST_SHELL_FD", std::to_string(s[1]).c_str(), 1);
+    {
+        Shell sh;
+        CHECK(sh.open([&] { ++left; }, [&] { ++back; }) && hear() == "hello\t5", "the app says hello first");
+        sh.screen(false, 60);
+        say("hello\t5\tawake\tdim");
+        CHECK(hear() == "dim\t60" && sh.can_dim(), "asks to go dim once it knows that this works");
+        sh.screen(false, 60);
+        sh.screen(true, 0);
+        CHECK(hear() == "dim\t0" && hear() == "awake\t1", "says only what changed");
+        say("pause");
+        CHECK(hear() == "awake\t0" && hear() == "paused" && left == 1 && sh.behind(), "lets go of the screen when it goes behind");
+        sh.screen(false, 15);
+        say("resume");
+        CHECK(hear() == "dim\t15", "and asks again when it is back, for what was chosen meanwhile");
+        for (int i = 0; i < 200 && !back; ++i) usleep(5000);
+        CHECK(back == 1 && !sh.behind() && !sh.gone(), "in front again");
+        close(s[0]);
+        for (int i = 0; i < 200 && !sh.gone(); ++i) usleep(5000);
+        CHECK(sh.gone(), "notices when the launcher is gone");
+    }
+    // One that can't dim.
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, s) == 0, "another launcher");
+    setsockopt(s[0], SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof patience);
+    setenv("GH0ST_SHELL_FD", std::to_string(s[1]).c_str(), 1);
+    {
+        Shell sh;
+        sh.open([] {}, [] {});
+        hear();
+        sh.screen(false, 60);
+        say("hello\t5\tawake");
+        CHECK(hear() == "awake\t1" && !sh.can_dim(), "where the screen can't go dim it stays on");
+    }
+    close(s[0]);
+    unsetenv("GH0ST_SHELL_FD");
 }
 
 // options.ini is backed up to the person's SPKG account; where they live is not.
@@ -2698,6 +2760,7 @@ int main(int argc, char** argv) {
     test_fft();
     test_bandplan();
     test_store();
+    test_shell();
     test_flatten();
     test_comb();
     test_listen();

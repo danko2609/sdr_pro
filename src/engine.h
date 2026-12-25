@@ -39,6 +39,7 @@ struct Tuning {
     bool log{false};          // keep each transmission on `freq` in the log
     bool log_watch{false};    // and on `watch`
     bool quiet{false};        // only what is given to play() is heard, not the radio
+    bool rest{false};         // let go of the receiver and the sound until this is false again
     bool raw{false};          // DMR and TETRA: let the buzz itself be heard instead of the speech
     std::shared_ptr<const CallFilter> filter{};  // which DMR and TETRA calls are played; empty for all of them
 };
