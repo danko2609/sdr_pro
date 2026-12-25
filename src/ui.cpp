@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -95,14 +96,14 @@ void Ui::apply() {
     t.width = set_.width;
     const float v = static_cast<float>(set_.volume) / 10;
     t.gain = v * v * 1.4f;
-    t.mute = mute_ || deep_.running() || view_ == View::Welcome || where_for_guide_;  // reading in peace
+    t.mute = mute_ || deep_on() || view_ == View::Welcome || where_for_guide_;  // reading in peace
     // Going round the found channels, empty ones would be a string of chopped-up hiss. And with two
     // frequencies the receiver has to know when one falls silent, to look at the other.
     t.squelch = monitor_ || scanner_ || dual() ? std::max(set_.squelch, 2) : set_.squelch;
     t.ppm = set_.ppm;
     t.level = set_.level;
     t.clean = set_.clean;
-    t.log = !deep_.running() && (set_.logs(set_.freq) || (follow_main_ > 0 && set_.logs(follow_main_)));  // a call belongs to its main channel
+    t.log = deep_on() ? deep_records() : set_.logs(set_.freq) || (follow_main_ > 0 && set_.logs(follow_main_));  // a call belongs to its main channel
     t.log_watch = dual() && set_.logs(set_.watch);
     t.raw = raw_ && !dual();
     t.watch = set_.watch;
@@ -118,6 +119,7 @@ void Ui::apply() {
         t.meteor = true;
         t.squelch = 0;
     }
+    if (deep_held_ || deep_quiet_) t.quiet = true;  // only the recording is wanted, not what the receiver was tuned to before
     if (view_ == View::Learn && page_ >= Page::Hear) t.quiet = true, t.mute = false;
     if (view_ == View::Hunt) {
         t.hunt = hunt_sound_;
@@ -140,7 +142,11 @@ void Ui::go(View v) {
         save_scan();
         eng_.stop_scan();  // one tuner: it either sweeps or plays, never both
     }
-    if (view_ == View::Deep && v != View::Deep && deep_.running()) deep_end("");
+    // The deep scan goes on behind everything that can do without the receiver.
+    const bool needs = v == View::Discover || v == View::Hunt || v == View::Sky || v == View::Scan || v == View::Data;
+    if (needs && deep_on()) deep_pause(true);
+    const bool wake = deep_quiet_ && (needs || v == View::Explore);
+    if (wake) deep_quiet_ = false;
     if (view_ == View::Log && v != View::Log) stop_clip();
     if (view_ == View::Sky && v != View::Sky) sky_leave();
     const bool hunt = view_ == View::Hunt || v == View::Hunt || view_ == View::Learn;
@@ -153,7 +159,7 @@ void Ui::go(View v) {
     }
     view_ = v;
     dirty_ = true;
-    if (hunt || guide) apply();
+    if (hunt || guide || wake) apply();
 }
 
 void Ui::tune(double f, bool follow_band) {
@@ -161,6 +167,8 @@ void Ui::tune(double f, bool follow_band) {
         toast("This receiver covers 50 to 948 MHz");
         return;
     }
+    if (deep_on()) deep_pause(false);
+    deep_held_ = deep_quiet_ = false;
     if (follow_band && &band_at(f) != &band_at(focused())) {
         focused_mode() = band_at(f).mode;
         set_.step = std::min(band_at(f).step, 1e6);
@@ -277,6 +285,9 @@ void Ui::next_pair() {
 }
 
 bool Ui::dual() const { return set_.watch > 0; }
+
+// What the person listens to, also while the deep scan is moving the receiver about.
+double Ui::mine() const { return deep_on() ? deep_back_ : dual() && watch_focus_ ? set_.watch : set_.freq; }
 
 double& Ui::focused() { return dual() && watch_focus_ ? set_.watch : set_.freq; }
 
@@ -501,9 +512,11 @@ bool Ui::update() {
         // A call that is being followed is only a detour, so the next start begins on the main channel.
         const double here = set_.freq;
         if (follow_main_ > 0) set_.freq = follow_main_;
-        if (deep_.running()) set_.freq = deep_back_;
+        const Mode mode = set_.mode;
+        const int width = set_.width;
+        if (deep_on()) set_.freq = deep_back_, set_.mode = deep_back_mode_, set_.width = deep_back_width_;
         store_.save_settings();
-        set_.freq = here;
+        set_.freq = here, set_.mode = mode, set_.width = width;
     }
     if (now > log_at_) {
         log_at_ = now + 20000;
@@ -664,6 +677,15 @@ void Ui::key(const KeyPress& k) {
 
 void Ui::key_explore(const KeyPress& k) {
     const char ch = static_cast<char>(k.ch >= 'A' && k.ch <= 'Z' ? k.ch + 32 : k.ch);
+    if (deep_on()) {
+        // The receiver is taken. Nothing but Enter gives it back, so a key hit by accident does not end a long night.
+        if (k.key == Key::Enter && !k.repeat) {
+            deep_pause(true);
+            return toast("The deep scan waits. To go on: Tab, D, Enter.", 2600);
+        }
+        if (k.key != Key::Esc && (k.key != Key::Char || !std::strchr("gnljodifvb", ch))) return toast("Enter takes the receiver back", 2200);
+        if (ch == 'd' || ch == 'i' || ch == 'f') deep_pause(true);
+    }
     if (snap_.seeking && k.key != Key::None) {
         eng_.cancel_seek();
         snap_.seeking = false;
@@ -901,6 +923,7 @@ void Ui::key_bands(const KeyPress& k) {
 }
 
 void Ui::option(int row, int dir) {
+    if (deep_on() && (row < 3 || row == 11 || row == 12)) return toast("The deep scan has the receiver", 1800);
     switch (row) {
         case 0: set_.mode = static_cast<Mode>((static_cast<int>(set_.mode) + dir + 6) % 6), set_.width = 1; break;
         case 1: set_.width = std::clamp(set_.width + dir, 0, 2); break;
@@ -943,8 +966,8 @@ void Ui::option(int row, int dir) {
             break;
         case 13: set_.clean = std::clamp(set_.clean + dir, 0, Cleaner::kLevels - 1); break;
         case 14: {  // off, this frequency, every frequency
-            const int at = ((set_.log_all ? 2 : set_.logs(set_.freq) ? 1 : 0) + dir + 3) % 3;
-            set_.set_log(set_.freq, at == 1);
+            const int at = ((set_.log_all ? 2 : set_.logs(mine()) ? 1 : 0) + dir + 3) % 3;
+            set_.set_log(mine(), at == 1);
             set_.log_all = at == 2;
             break;
         }
@@ -954,6 +977,7 @@ void Ui::option(int row, int dir) {
 }
 
 std::string Ui::option_value(int row) const {
+    if (deep_on() && row < 2) return "deep scan";
     switch (row) {
         case 0: return mode_name(set_.mode);
         case 1: return std::string(kWidthNames[set_.width]) + ", " + hertz(mode_bandwidth(set_.mode, set_.width));
@@ -968,7 +992,7 @@ std::string Ui::option_value(int row) const {
         case 10: return set_.auto_ppm ? "On" : "Off";
         case 11: return snap_.calibrating ? "measuring" : "press " I_ENTER;
         case 13: return kCleanNames[set_.clean];
-        case 14: return set_.log_all ? "Every frequency" : set_.logs(set_.freq) ? "This frequency" : "Off";
+        case 14: return set_.log_all ? "Every frequency" : set_.logs(mine()) ? "This frequency" : "Off";
         case 15: return set_.follow ? "On" : "Off";
         case 16: return store_.here().name;
         default: return "press " I_ENTER;
@@ -1095,7 +1119,10 @@ void Ui::draw(Canvas& c) {
     c.unclip();
     c.clear(kInk);
     switch (view_) {
-        case View::Explore: draw_explore(c); break;
+        case View::Explore:
+            if (deep_on()) draw_deep_card(c);
+            else draw_explore(c);
+            break;
         case View::Discover: draw_discover(c); break;
         case View::Bands: draw_bands(c); break;
         case View::Saved: draw_saved(c); break;
@@ -1117,6 +1144,7 @@ void Ui::draw(Canvas& c) {
         case View::Hunt: draw_hunt(c); break;
         case View::Sky: draw_sky(c); break;
     }
+    if (deep_on() && view_ != View::Deep && view_ != View::Explore) c.rect(0, 0, std::max(4, static_cast<int>(Canvas::W * deep_.progress(millis()))), 2, deep_save_ == DeepKeep::Nothing ? kAmber : kRose);
     if (view_ != View::Explore && view_ != View::Log && view_ != View::Learn && view_ != View::Map && view_ != View::Welcome) log_mark(c, Canvas::W - 6);
     if (snap_.calibrating && snap_.connected && (view_ == View::Explore || view_ == View::Hunt)) {
         c.round_rect(60, 52, 200, 32, 5, kPanel);
@@ -1746,10 +1774,10 @@ void Ui::check_tuning(long now) {
     }
     // Quiet: the squelch has kept everything out for a minute, and nothing else is going on.
     const bool quiet = set_.squelch > 0 && !snap_.open && !dual() && !monitor_ && rec_path_.empty() && !identifying_ && !snap_.seeking && !clip_playing_ && snap_.playing == 0 &&
-                       view_ != View::Hunt && view_ != View::Sky && !(view_ == View::Discover && snap_.scanning) && !deep_.running() && !follow_main_;
+                       view_ != View::Hunt && view_ != View::Sky && !(view_ == View::Discover && snap_.scanning) && !deep_on() && !follow_main_;
     if (!quiet) cal_quiet_ = now;
     if (!set_.auto_ppm || !snap_.connected || snap_.calibrating || now < cal_next_) return;
-    const bool sweeping = (view_ == View::Discover || deep_.running()) && snap_.scanning;
+    const bool sweeping = (view_ == View::Discover || deep_on()) && snap_.scanning;
     if (sweeping || (quiet && now - cal_quiet_ > 60000)) {
         eng_.calibrate(set_.gsm);
         snap_.calibrating = true;
@@ -1868,7 +1896,7 @@ void Ui::note_activity(long now) {
     } else if (view_ != View::Discover) {
         seen_pass_ = -1;
     }
-    const bool plain = view_ != View::Discover && !deep_.running() && !follow_main_ && view_ != View::Hunt && view_ != View::Sky && !scanner_ && !monitor_ && !dual() && snap_.connected && !snap_.seeking && !snap_.calibrating;
+    const bool plain = view_ != View::Discover && !deep_on() && !follow_main_ && view_ != View::Hunt && view_ != View::Sky && !scanner_ && !monitor_ && !dual() && snap_.connected && !snap_.seeking && !snap_.calibrating;
     if (!plain || set_.freq != minute_freq_) {
         minute_freq_ = plain ? set_.freq : 0;
         minute_at_ = now;

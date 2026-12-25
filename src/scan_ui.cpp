@@ -133,7 +133,7 @@ void Ui::alert_channels(long now) {
 
 void Ui::alert_tick(long now, bool fresh) {
     if (banner_until_ && now > banner_until_) banner_until_ = 0, dirty_ = true;
-    if (!fresh || !snap_.connected || view_ == View::Discover || deep_.running()) return;
+    if (!fresh || !snap_.connected || view_ == View::Discover || deep_on()) return;
     alert_channels(now);
     for (const Party& p : parties()) alert_see(now, p, call_text(p));
     // A TETRA main channel also tells of calls on the network's other frequencies.
@@ -216,6 +216,8 @@ void Ui::draw_banner(Canvas& c) {
 CallFilter Ui::scan_filter() const { return {store_.scan_list.stops, store_.wanted}; }
 
 bool Ui::scanner_start() {
+    if (deep_on()) deep_pause(true);
+    deep_held_ = false;
     if (!store_.exists(store_.scan_list.what)) store_.scan_list.what = {};
     if (store_.channels(store_.scan_list.what).empty()) {
         toast(store_.bookmarks.empty() ? "Save some bookmarks first, with K" : store_.scan_list.what.kind != ScanChoice::Kind::All ? "Nothing to scan in " + store_.scan_list.what.name + ". Tab, S picks." : "Every bookmark is left out. S puts one back.", 2600);
@@ -306,7 +308,7 @@ const TetraDecoder::Call* Ui::call_elsewhere(const CallFilter& f, long now) {
 // Only while the person simply listens: not over a clip, a recording, the raw sound or anything else
 // that needs the receiver to stay where it is.
 bool Ui::may_follow() const {
-    return !scanner_ && !monitor_ && !dual() && !raw_ && !identifying_ && !detail_ && !clip_playing_ && !snap_.seeking && !snap_.calibrating && rec_path_.empty() && !deep_.running() && !where_for_guide_ &&
+    return !scanner_ && !monitor_ && !dual() && !raw_ && !identifying_ && !detail_ && !clip_playing_ && !snap_.seeking && !snap_.calibrating && rec_path_.empty() && !deep_on() && !where_for_guide_ &&
            view_ != View::Discover && view_ != View::Hunt && view_ != View::Sky && view_ != View::Welcome && view_ != View::Data && !(view_ == View::Learn && page_ >= Page::Hear);
 }
 
@@ -378,7 +380,7 @@ ScanStay::Look Ui::scan_look() const {
 // few hops and first thing after each transmission ends, but never while something is heard:
 // leaving a voice mid-sentence would be a cutout.
 void Ui::scanner_step(long now) {
-    if (view_ == View::Discover || view_ == View::Hunt || view_ == View::Sky || deep_.running() || dual()) return scanner_stop();
+    if (view_ == View::Discover || view_ == View::Hunt || view_ == View::Sky || deep_on() || dual()) return scanner_stop();
     const std::vector<size_t> list = store_.channels(store_.scan_list.what);
     if (list.empty()) {
         scanner_stop();

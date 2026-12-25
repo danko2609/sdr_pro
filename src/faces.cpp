@@ -910,6 +910,7 @@ void Ui::key_sheet(const KeyPress& k) {
 }
 
 void Ui::raw_toggle() {
+    if (deep_on()) return toast("The deep scan has the receiver", 1800);
     if (!raw_ && (dual() || (face() != Face::Dmr && face() != Face::Tetra && face() != Face::Fdma))) return toast("The raw buzz is for digital voice channels", 2000);
     raw_ = !raw_;
     if (view_ != View::Explore) go(View::Explore);
@@ -923,10 +924,10 @@ void Ui::log_toggle() {
         set_.log_on.clear();
         toast("Log off: nothing is saved", 2000);
     } else {
-        const bool on = !set_.logs(focused());
-        set_.set_log(focused(), on);
-        if (view_ == View::Log) log_freq_ = focused();
-        toast(on ? "Log on for " + mhz(focused()) : "Log off for " + mhz(focused()), 2000);
+        const bool on = !set_.logs(mine());
+        set_.set_log(mine(), on);
+        if (view_ == View::Log) log_freq_ = mine();
+        toast(on ? "Log on for " + mhz(mine()) : "Log off for " + mhz(mine()), 2000);
     }
     apply();
 }
@@ -941,7 +942,7 @@ void Ui::hunt_here() {
 void Ui::draw_sheet(Canvas& c) {
     c.unclip();
     c.clear(kInk);
-    title(c, store_.sites().size() > 1 ? "Keys, at " + Canvas::fit(font_title, store_.here().name, 96) : "Keys", mhz(set_.freq) + " MHz, " + (face() == Face::Dmr ? "DMR" : face() == Face::Tetra ? "TETRA" : face() == Face::Fdma ? snap_.fdma.nxdn ? "NXDN" : "dPMR" : mode_name(set_.mode)));
+    title(c, store_.sites().size() > 1 ? "Keys, at " + Canvas::fit(font_title, store_.here().name, 96) : "Keys", deep_on() ? "deep scan, " + std::to_string(static_cast<int>(100 * deep_.progress(millis()))) + "%" : mhz(set_.freq) + " MHz, " + (face() == Face::Dmr ? "DMR" : face() == Face::Tetra ? "TETRA" : face() == Face::Fdma ? snap_.fdma.nxdn ? "NXDN" : "dPMR" : mode_name(set_.mode)));
     log_mark(c, Canvas::W - 6);
     static const char* sections[] = {"Listen", "Map", "Discover", "Log", "Learn"};
     for (int i = 0; i < 5; ++i) {
@@ -960,7 +961,7 @@ void Ui::draw_sheet(Canvas& c) {
     c.text(font_tiny, 8, 43, "After Tab, these letters do more than tune", kDim);
     const std::string more[][2] = {{"S", "Scanner"}, {"D", "Deep scan"}, {"A", "Alerts"}, {"P", "Places"},
                                    {"T", "Past hours"}, {"B", "Busy"}, {"F", "Find it"}, {"W", "Waveform"},
-                                   {"E", set_.follow ? "Follow: on" : "Follow: off"}, {"X", set_.logs(focused()) ? "Log: on" : "Log: off"}, {"C", "Cleaner"}, {"Z", raw_ ? "Speech" : "Raw"}};
+                                   {"E", set_.follow ? "Follow: on" : "Follow: off"}, {"X", set_.logs(mine()) ? "Log: on" : "Log: off"}, {"C", "Cleaner"}, {"Z", raw_ ? "Speech" : "Raw"}};
     for (int i = 0; i < 12; ++i) key(8 + i % 4 * 78, 55 + i / 4 * 16, more[i][0].c_str(), more[i][1], true);
     c.rect(8, 104, 304, 1, kLine);
     static const char* keys[][2] = {{"Y", "View"}, {"U", "Dual"}, {"G", "Map"}, {"N", "Bands"}, {"J", "Messages"}, {"R", "Record"}, {"K", "Save"}, {"M", "Mode"}, {"L", "Saved"}, {"Q", "Squelch"}, {"O", "Options"}, {"H", "Learn"}};

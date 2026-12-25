@@ -370,7 +370,9 @@ static void test_labels() {
 static void test_deep() {
     using What = DeepScan::Stop::What;
     DeepScan d;
-    d.start(87e6, 440e6, 100, 0, 1790000000);
+    DeepScan::Plan plan;
+    plan.ranges = {{87e6, 440e6}}, plan.seconds = 100;
+    d.start(plan, 0, 1790000000);
     CHECK(d.running() && d.next(0).what == What::Sweep, "a deep scan begins with a sweep");
     const auto hit = [](double f, float best, bool wide = false) {
         ScanHit h;
@@ -415,9 +417,100 @@ static void test_deep() {
     DeepScan e;
     e.load(file);
     CHECK(e.finds().size() == d.finds().size() && e.known() == d.known() && e.labels() == d.labels() && e.when() == 1790000000 && e.finds()[0].mode == Mode::WFM && !e.running(), "and what it found is kept (%zu)", e.finds().size());
+    // With a log to fill, what is known is gone to as well.
+    DeepScan l;
+    plan.ranges = {{140e6, 160e6}}, plan.listen = true;
+    l.start(plan, 0, 1790000000);
+    l.next(0);
+    l.found({hit(145.65e6, 20), hit(150e6, 30)});
+    DeepAnswer talk;
+    talk.label = "Ham", talk.name = "Repeater", talk.sure = 80;
+    l.answer(145.65e6, true, talk), l.answer(150e6, true, talk), l.answer(150e6, true, talk);
+    std::string went;
+    for (DeepScan::Stop at = l.next(1000); at.what != What::Sweep; at = l.next(1000)) went += at.what == What::Listen ? "L" : at.what == What::Spot ? "S" : "?";
+    CHECK(went == "SS" || went == "S", "found() plans the round, so a new signal is listened to from the next one on (%s)", went.c_str());
+    l.found({});
+    std::vector<double> order;
+    for (DeepScan::Stop at = l.next(2000); at.what != What::Sweep; at = l.next(2000))
+        if (at.what == What::Listen) order.push_back(at.freq);
+    CHECK((order == std::vector<double>{145.65e6, 150e6}), "those gone to least come first (%zu)", order.size());
+    l.enough(145.65e6);
+    l.found({});
+    order.clear();
+    for (DeepScan::Stop at = l.next(3000); at.what != What::Sweep; at = l.next(3000))
+        if (at.what == What::Listen) order.push_back(at.freq);
+    CHECK(order == std::vector<double>{150e6}, "and one that gave plenty is left alone");
     std::remove(file.c_str());
     e.load(file);
     CHECK(e.finds().empty() && e.when() == 0, "nothing where there was none");
+
+    // Only where it is wanted.
+    const auto covers = [](const std::vector<std::pair<double, double>>& r, double f) { return std::any_of(r.begin(), r.end(), [&](const auto& x) { return f >= x.first && f < x.second; }); };
+    auto all = deep_ranges({});
+    CHECK(all.size() == 1 && all[0].first == Source::kMin && all[0].second == Source::kMax, "with every band ticked it is one sweep");
+    auto some = deep_ranges({"FM radio"});
+    CHECK(!covers(some, 96.5e6) && covers(some, 87e6) && covers(some, 118.1e6), "a band that is not ticked is not swept");
+    some = deep_ranges({"FM radio", kBetween});
+    CHECK(!covers(some, 96.5e6) && some.size() > 1 && covers(some, 145.5e6), "nor what lies between the bands");
+    std::vector<std::string> names{kBetween};
+    for (const Band& b : bands()) names.push_back(b.name);
+    CHECK(deep_ranges(names).empty(), "nothing ticked, nothing swept");
+    names.erase(std::find(names.begin(), names.end(), std::string("AIS ships")));
+    some = deep_ranges(names);
+    CHECK(covers(some, 161.975e6) && !covers(some, 156.8e6), "a band inside another can be had alone");
+
+    const std::string dir = ".test-deep";
+    (void)!std::system(("rm -rf " + dir + " && mkdir " + dir).c_str());
+    DeepScan::Plan p;
+    p.ranges = {{118e6, 137e6}, {144e6, 146e6}}, p.seconds = 100, p.skip = {118.1e6};
+    DeepScan r;
+    r.start(p, 0, 1790000000);
+    s = r.next(0);
+    CHECK(s.what == What::Sweep && s.lo == 118e6 && s.hi == 137e6, "the first stretch is swept");
+    r.found({hit(118.1005e6, 25), hit(121e6, 25), hit(140e6, 25)});
+    CHECK(r.finds().size() == 1 && r.finds()[0].freq == 121e6, "what is left out, or outside, is not listed");
+    s = r.next(1000);
+    CHECK(s.what == What::Sweep && s.lo == 144e6, "then the second");
+    r.found({hit(145.6e6, 25)});
+    s = r.next(2000);
+    CHECK(s.what == What::Signal && r.sweeps() == 1, "and then the signals of both");
+    r.pause(10000);
+    CHECK(r.paused() && r.left(60000) == 90, "the time stands still while it waits");
+    r.resume(60000);
+    CHECK(!r.paused() && r.left(60000) == 90 && r.next(60000).what == What::Signal, "and goes on afterwards");
+    r.stop(70000);
+    CHECK(r.seconds() == 20 && r.span() == 70, "waiting is not counted as scanning");
+    CHECK(r.save(dir + "/deep2.tsv"), "it is saved");
+    r.load(dir + "/deep2.tsv");
+    CHECK(r.seconds() == 20 && r.span() == 70 && !r.from_channels(), "with both times");
+
+    // Round the bookmarks: no sweep, and it ends once every one is known.
+    DeepScan::Plan q;
+    q.channels = {{145.6e6, Mode::NFM, "Hill"}, {118.1e6, Mode::AM, "Tower"}}, q.seconds = 100;
+    DeepScan m;
+    m.start(q, 0, 1790000000);
+    DeepAnswer yes;
+    yes.label = "Air", yes.name = "Voice", yes.sure = 80;
+    int gone = 0;
+    for (s = m.next(1000); s.what != What::Finished && gone < 20; s = m.next(1000 + gone * 1000)) {
+        ++gone;
+        CHECK(s.what == What::Signal, "no sweeping");
+        m.answer(s.freq, gone > 1, yes);  // the first one is silent the first time
+    }
+    CHECK(gone == 3 && !m.running() && m.known() == 2, "a silent one gets another visit, then it is done");
+    q.skip = {145.6e6, 118.1e6};
+    m.start(q, 0, 1790000000);
+    CHECK(m.next(0).what == What::Finished, "with all of them left out there is nothing to do");
+    Store kept(dir);
+    kept.settings.deep_off = {"FM radio", kBetween}, kept.settings.deep_keep = 2, kept.settings.deep_known = false;
+    kept.scan_list.deep_skip = {173.3e6};
+    kept.save_settings();
+    kept.save_scan_list();
+    Store again(dir);
+    again.load();
+    CHECK((again.settings.deep_off == std::vector<std::string>{"FM radio", kBetween}) && again.settings.deep_keep == 2 && !again.settings.deep_known, "what was chosen is remembered");
+    CHECK(again.scan_list.deep_skip == std::vector<double>{173.3e6} && again.scan_list.skip.empty(), "and what is skipped, apart from the scanner's");
+    (void)!std::system(("rm -rf " + dir).c_str());
 }
 
 static void test_welcome_setting() {

@@ -54,7 +54,7 @@ std::string shown(const Station& s) { return !s.title.empty() ? s.title : s.kind
 
 // ---------------------------------------------------------------- what is on it
 
-double Ui::map_freq() const { return map_all_ ? 0 : set_.freq; }
+double Ui::map_freq() const { return map_all_ || deep_on() ? 0 : set_.freq; }
 bool Ui::has_home() const { return set_.home_lat != 0 || set_.home_lon != 0; }
 
 std::vector<const Station*> Ui::map_list() const {
@@ -235,6 +235,7 @@ void Ui::key_map(const KeyPress& k) {
     const Station* pick = map_pick_.empty() ? nullptr : stations_.find(map_pick_);
     switch (ch) {
         case 'a':
+            if (deep_on()) return toast("Everybody, while the deep scan runs", 1600);
             map_all_ = !map_all_, map_pick_.clear(), map_km_ = 0, map_page_ = MapPage::Live;
             return toast(map_all_ ? "Everybody, on every frequency" : "Only " + mhz(set_.freq), 1600);
         case 'p':
@@ -372,7 +373,7 @@ void Ui::draw_map(Canvas& c) {
 
     draw_marks(c, map_shown_, list);
     c.rect(0, 0, Canvas::W, 20, kInk, 215);
-    if (map_all_) {
+    if (map_all_ || deep_on()) {  // the deep scan is everywhere
         const int x = pill(c, 6, 5, "MAP", kSky, kInk) + 8;
         c.text(font_small, x, 5, "Every frequency, last 24 hours", kDim);
         log_mark(c, Canvas::W - 6);

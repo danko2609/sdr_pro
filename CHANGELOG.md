@@ -10,6 +10,11 @@
 - Alerts for a frequency. A on a bookmark, and the app plays two notes when something comes on the air there.
 - Deep scan: Tab, then D. Say how long it may run and where, and leave it alone. It finds what is on the air,
   works out what each signal is, and can save all of it as bookmarks, each with a label of its kind.
+  Under "Where", tick the bands you want, or choose your bookmarks, a label or a scan list. What you have saved
+  already is left out unless you say otherwise, and S in the results skips a signal for good.
+  Press Esc and it goes on while you use bookmarks, the log, the map or Learn. It waits while you listen yourself.
+  Under "Keep in the log" it can also save the messages it reads and record who is talking. In the results, Enter
+  on a signal opens what was kept there.
 - On a TETRA main channel the app now goes along to where each open call is, tells you, and comes back when it
   is over. Esc goes back sooner. Tab, then E, switches it off.
 - Learn SDR Pro, a new tile in Learn: the tour from the first start, all the keys, and six lessons on places,
