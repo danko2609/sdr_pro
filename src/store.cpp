@@ -67,6 +67,7 @@ void Store::read_setting(const std::string& k, const std::string& v) {
     else if (k == "skip_dmr") settings.skip_dmr = i != 0;
     else if (k == "watch" && (d == 0 || (d >= 50e6 && d <= 948e6))) settings.watch = d;
     else if (k == "watch_mode") mode_from_name(v, settings.watch_mode);
+    else if (k == "chime") settings.chime = i != 0;
     else if (k == "auto_ppm") settings.auto_ppm = i != 0;
     else if (k == "guided") settings.guided = i != 0;
     else if (k == "gsm") settings.gsm = d >= 935e6 && d <= 948e6 ? d : 0;
@@ -113,6 +114,9 @@ void Store::load() {
             if (split()) read_spot(x);
     }
     settings.home_lat = here().lat, settings.home_lon = here().lon, settings.home_name = here().town;
+    std::ifstream wn(dir_ + "/wanted.tsv");  // whom to alert on is the same everywhere
+    for (Wanted w; std::getline(wn, line);)
+        if (Wanted::read(line, w)) wanted.push_back(w);
     load_site();
 }
 
@@ -174,6 +178,8 @@ void Store::load_site() {
     }
     std::ifstream sl(at + "/scanlist.txt");
     while (std::getline(sl, line)) {
+        if (line == "digital list") scan_list.stops = CallFilter::Stops::List;
+        if (line == "digital none") scan_list.stops = CallFilter::Stops::None;
         const size_t sp = line.find(' ');
         if (sp == std::string::npos) continue;
         const double f = std::atof(line.c_str() + sp + 1);
@@ -225,8 +231,8 @@ std::string Store::tuning() const {
 bool Store::save_settings() {
     if (!save_place()) return false;  // once options.ini exists, the place in an old settings.ini is not read
     char b[400];
-    std::snprintf(b, sizeof b, "volume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nlevel=%d\nskip_dmr=%d\nclean=%d\nauto_ppm=%d\nwaterfall=%d\nguided=%d\n", settings.volume, settings.squelch,
-                  settings.palette, settings.zoom, settings.ppm, settings.peaks, settings.level, settings.skip_dmr, settings.clean, settings.auto_ppm, settings.waterfall, settings.guided);
+    std::snprintf(b, sizeof b, "volume=%d\nsquelch=%d\npalette=%d\nzoom=%d\nppm=%.1f\npeaks=%d\nlevel=%d\nskip_dmr=%d\nclean=%d\nchime=%d\nauto_ppm=%d\nwaterfall=%d\nguided=%d\n", settings.volume, settings.squelch,
+                  settings.palette, settings.zoom, settings.ppm, settings.peaks, settings.level, settings.skip_dmr, settings.clean, settings.chime, settings.auto_ppm, settings.waterfall, settings.guided);
     return replace_file(dir_ + "/options.ini", tuning() + b);
 }
 
@@ -447,7 +453,14 @@ bool Store::save_scan_list() const {
     char b[48];
     for (double f : scan_list.skip) std::snprintf(b, sizeof b, "skip %.0f\n", f), out += b;
     if (scan_list.priority > 0) std::snprintf(b, sizeof b, "priority %.0f\n", scan_list.priority), out += b;
+    if (scan_list.stops != CallFilter::Stops::All) out += scan_list.stops == CallFilter::Stops::List ? "digital list\n" : "digital none\n";
     return replace_file(site_file("scanlist.txt"), out);
+}
+
+bool Store::save_wanted() const {
+    std::string out;
+    for (const Wanted& w : wanted) out += w.line();
+    return replace_file(dir_ + "/wanted.tsv", out);
 }
 
 int Store::find_bookmark(double f, double tol) const {

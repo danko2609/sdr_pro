@@ -19,6 +19,7 @@
 #include "dsp.h"
 #include "meteor.h"
 #include "source.h"
+#include "wanted.h"
 
 struct Tuning {
     double freq{100e6};
@@ -39,6 +40,7 @@ struct Tuning {
     bool log_watch{false};    // and on `watch`
     bool quiet{false};        // only what is given to play() is heard, not the radio
     bool raw{false};          // DMR and TETRA: let the buzz itself be heard instead of the speech
+    std::shared_ptr<const CallFilter> filter{};  // which DMR and TETRA calls are played; empty for all of them
 };
 constexpr int kSquelchSteps = 6;
 extern const float kSquelchDb[kSquelchSteps];
@@ -207,6 +209,7 @@ public:
     // sounds made by the app, which are played exactly as they are.
     void play(long id, std::vector<int16_t> pcm);
     void stop_playing();
+    void chime() { chime_wanted_ = true; }  // two soft notes over the radio, for an alert
 
 private:
     enum class Job { Listen, Scan, Seek };
@@ -233,6 +236,10 @@ private:
     bool measure_fcch(double freq, double centre, float ppm, float& offset, int& bursts);
     void hunt_tone(std::vector<float>& l, std::vector<float>& r, float snr);
     double beep_phase_{0}, beep_clock_{0};
+    void ring(std::vector<float>& l, std::vector<float>& r);
+    std::atomic<bool> chime_wanted_{false};
+    long chime_at_{-1};     // samples into the chime, -1 when it is over
+    float chime_duck_{1};   // the radio steps back while it sounds
     DeafCheck deaf_;
     bool average(double centre, float ppm, int blocks, std::vector<float>& out);
     void power_spectrum(const cf* x, int n, const Fft& fft, const std::vector<float>& win, std::vector<float>& acc, std::vector<cf>& scratch);

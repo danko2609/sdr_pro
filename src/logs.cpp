@@ -51,6 +51,7 @@ void Ui::take_messages() {
         }
         const bool fresh = messages_.add(m, set_.logs(m.freq));
         stations_.message(m);
+        alert_message(m);
         if (!fresh || m.kind == "DMR" || m.kind == "TETRA") continue;  // who calls whom is on the listening screen already
         const Face f = face();
         const bool shown = (view_ == View::Explore && here && !set_.waterfall && !dual() && (f == Face::AirData || f == Face::Balloon || f == Face::Sensors || f == Face::Reports || f == Face::Dmr || f == Face::Tetra)) || view_ == View::Log;

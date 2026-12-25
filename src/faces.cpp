@@ -841,6 +841,8 @@ void Ui::key_sheet(const KeyPress& k) {
         case 'f': return hunt_here();
         case 'w': return go(View::Data);
         case 'p': return open_places();
+        case 's': return open_scan();
+        case 'a': return open_alerts(0);
         case 'h': return open_learn();
         default: break;
     }
@@ -897,16 +899,18 @@ void Ui::draw_sheet(Canvas& c) {
         c.text_centre(font_small, x + 8, y + 1, k, lit ? kInk : kText);
         c.text(font_small, x + 19, y + 1, what, kText);
     };
-    c.text(font_tiny, 8, 51, "After Tab, these letters do more than tune", kDim);
+    c.text(font_tiny, 8, 49, "After Tab, these letters do more than tune", kDim);
     const bool logs = set_.logs(focused());
-    key(8, 64, "P", "Places: other towns, other lists", true);
-    key(216, 64, "F", "Find", true);
-    key(264, 64, "W", "Wave", true);
-    key(8, 81, "Z", raw_ ? "Speech" : "Raw buzz", true);
-    key(84, 81, "X", logs ? "Log off" : "Log on", true);
-    key(149, 81, "C", "Cleaner", true);
-    c.rect(8, 99, 304, 1, kLine);
+    key(8, 62, "S", "Scanner", true);
+    key(86, 62, "A", "Alerts", true);
+    key(164, 62, "F", "Find", true);
+    key(242, 62, "W", "Wave", true);
+    key(8, 79, "Z", raw_ ? "Speech" : "Raw buzz", true);
+    key(86, 79, "X", logs ? "Log off" : "Log on", true);
+    key(164, 79, "C", "Cleaner", true);
+    key(242, 79, "P", "Places", true);
+    c.rect(8, 97, 304, 1, kLine);
     static const char* keys[][2] = {{"Y", "View"}, {"U", "Dual"}, {"G", "Map"}, {"N", "Bands"}, {"J", "Messages"}, {"R", "Record"}, {"K", "Save"}, {"M", "Mode"}, {"L", "Saved"}, {"Q", "Squelch"}, {"O", "Options"}, {"H", "Learn"}};
-    for (int i = 0; i < 12; ++i) key(8 + i % 4 * 78, 103 + i / 4 * 17, keys[i][0], keys[i][1], false);
+    for (int i = 0; i < 12; ++i) key(8 + i % 4 * 78, 102 + i / 4 * 17, keys[i][0], keys[i][1], false);
     hints(c, I_LEFT I_RIGHT " Pick|" I_ENTER " Open|Tab Close");
 }

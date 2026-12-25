@@ -2,10 +2,12 @@
 // the clear, and hands the speech of unencrypted calls to DmrVoice.
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "dsp.h"
+#include "wanted.h"
 
 // What a DMR call says about itself in the clear. None of this is the content of an encrypted call.
 struct DmrCall {
@@ -125,6 +127,7 @@ public:
     void expect(const DmrKnown& k);
     void learned(DmrKnown& k) const;
     bool take_offset(float& hz);  // how far off the middle the last bursts were, once there are enough
+    std::shared_ptr<const CallFilter> filter;  // which calls are played; empty for all
     bool heard() const { return syncs_ > 0 || voice_n_ + data_n_ + idle_n_ > 0; }
     float quality() const { return quality_; }  // 0..1, how cleanly the symbols arrive
 
@@ -174,6 +177,7 @@ private:
     void start_voice(Slot& s);
     void end_voice(Slot& s);
     void speak(int slot, const Symbols* s);
+    CallFilter::Verdict verdict(const Slot& s) const;
     void look_back(int slot, long at);
     void cach(Slot& s, const Symbols& sym);
     void saw_colour(int c);

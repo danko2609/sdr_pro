@@ -397,6 +397,14 @@ void TetraDecoder::pause(int i) {
 }
 
 // A slot that belongs to a call: speech, or signalling that took its place for a moment.
+// Whether this is one of the calls to be played.
+CallFilter::Verdict TetraDecoder::verdict(const Lane& l) const {
+    if (!filter) return CallFilter::Verdict::Yes;
+    Party p;
+    p.net = Net::Tetra, p.from = l.from, p.to = l.to, p.group = l.group, p.other = l.other;
+    return filter->judge(p);
+}
+
 void TetraDecoder::traffic(Slot& s, int ts, int marker) {
     Timeslot& t = ts_[ts];
     Lane& l = t.lane;
@@ -451,17 +459,21 @@ void TetraDecoder::traffic(Slot& s, int ts, int marker) {
         if (t.odd >= 3 && t.odd * 40 > t.seen) l.encrypted = 1, l.guess = true;
         else if (l.encrypted < 0 && t.seen >= 40 && t.odd == 0) l.encrypted = 0, l.guess = true;
     }
-    if (l.encrypted == 1 || l.end_to_end) {
+    using V = CallFilter::Verdict;
+    const V wanted = verdict(l);
+    if (l.encrypted == 1 || l.end_to_end || wanted == V::No) {
         t.held.clear();
         if (heard_ == ts) heard_ = -1;
         return;
     }
-    if (l.encrypted < 0) {
+    if (l.encrypted < 0 || (wanted == V::Unknown && filter->stops == CallFilter::Stops::List)) {
         t.held.push_back(std::move(soft));
         if (t.held.size() > 40) t.held.erase(t.held.begin());
         return;
     }
-    // One voice at a time: the first to talk keeps the loudspeaker.
+    // One voice at a time: the first to talk keeps the loudspeaker, unless it is only a call that has
+    // not said who it is for, and this one is known to be wanted.
+    if (heard_ >= 0 && heard_ != ts && wanted == V::Yes && verdict(ts_[heard_].lane) == V::Unknown) heard_ = -1;
     if (heard_ < 0 || (heard_ != ts && clock_ - heard_at_ > 40)) heard_ = ts, voice_.restart();
     if (heard_ != ts) return t.held.clear();
     heard_at_ = clock_;

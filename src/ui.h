@@ -20,6 +20,7 @@
 #include "platform.h"
 #include "stations.h"
 #include "store.h"
+#include "wanted.h"
 
 class Ui {
 public:
@@ -37,8 +38,8 @@ private:
     Store& store_;
     ClipLog& log_;
     Settings& set_;
-    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map, Welcome, Places };
-    enum class Entry { None, Frequency, Name, Pair, Town, PlaceName, PlaceCopy, PlaceFar };
+    enum class View { Explore, Discover, Bands, Saved, Options, Help, Data, About, Hunt, Sky, Log, Learn, Map, Welcome, Scan, Alerts, Places };
+    enum class Entry { None, Frequency, Name, Pair, Town, Who, WhoName, PlaceName, PlaceCopy, PlaceFar };
     enum class Sort { Strength, Frequency, New, Activity, Count };
 
     void apply();
@@ -416,16 +417,60 @@ private:
     long cal_quiet_{0};      // since when nothing has been heard
     long cal_at_{0};         // when the last one worked
 
-    // Going round the bookmarks, and noting what each channel does at each hour
+    // The scanner, in scan_ui.cpp: goes round the bookmarks and stops where somebody talks
     bool scanner_{false};
     size_t scanner_at_{0};
-    long scanner_until_{0};
     int scanner_hops_{0};
     bool on_priority_{false};
-    double visit_freq_{0};  // the channel the scan or watch is sitting on
-    bool visit_busy_{false};
+    ScanStay stay_;
+    bool scan_held_{false};           // stay here until told to go on
+    double scan_left_{0};             // where the scan was before this
+    long scan_left_at_{0};
+    double scan_followed_{0};         // the TETRA main channel that sent us to where a call is
+    std::vector<std::pair<uint64_t, long>> scan_tried_;  // calls followed lately, and when
+    std::map<long, long> scan_heard_, scan_quiet_;  // by kHz: when a call was heard there, and when nothing was noted
+    struct Stop {
+        long time;        // unix time it began
+        double freq;
+        Mode mode;
+        std::string who, to;
+        long from, until;  // ms
+        Party party;
+    };
+    std::deque<Stop> stops_;          // newest first
+    CallFilter scan_filter() const;
+    bool scanner_start();
     void scanner_step(long now);
     void scanner_stop();
+    void scan_go(double freq, Mode m, long now, bool followed);
+    bool scan_follow(long now);
+    bool plainly_quiet(double freq, Mode m) const;
+    void open_scan();
+    void key_scan(const KeyPress& k);
+    void draw_scan(Canvas& c);
+    double visit_freq_{0};  // the channel the scan or watch is sitting on
+    bool visit_busy_{false};
+
+    // Alerts, and the list of groups, radios and callsigns, also in scan_ui.cpp
+    AlertBook book_;
+    HeardList heard_;
+    long banner_until_{0};
+    int alerts_tab_{0};     // 0 the list, 1 heard lately, 2 alerts so far
+    int alerts_row_{0}, alerts_top_{0};
+    int who_kind_{0}, who_at_{-1};
+    void alert_tick(long now, bool fresh);
+    void alert_message(const Message& m);
+    void alert_see(long now, const Party& p, const std::string& text);
+    std::vector<Party> parties() const;  // everybody talking on the channel received now
+    bool key_banner(const KeyPress& k);  // true when it took the key
+    void draw_banner(Canvas& c);
+    void open_alerts(int tab);
+    void key_alerts(const KeyPress& k);
+    void draw_alerts(Canvas& c);
+    void key_who(const KeyPress& k);
+    void draw_who(Canvas& c);
+    int wanted_at(const Wanted& w) const;  // its row in the list, -1 when it is not there
+    void go_to_alert(const AlertBook::Hit& h);
     void note_visit(double next);
     int seen_pass_{-1};
     long minute_at_{0};

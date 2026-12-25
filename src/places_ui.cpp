@@ -76,6 +76,8 @@ void Ui::go_to_place(int id) {
     recent_.clear();
     history_ = false, saved_row_ = saved_top_ = 0;
     picked_ = 0, raw_ = false;
+    stops_.clear(), scan_heard_.clear(), scan_quiet_.clear(), scan_tried_.clear();
+    scanner_at_ = 0;
     minute_freq_ = 0, minute_heard_ = false;
     seen_pass_ = -1;
     take_scan();

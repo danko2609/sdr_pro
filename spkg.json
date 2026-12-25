@@ -31,6 +31,7 @@
             "dmr.tsv",
             "tetra.tsv",
             "tuned.ini",
+            "wanted.tsv",
             "learned.txt",
             "morse.txt"
         ],
