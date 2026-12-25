@@ -102,7 +102,7 @@ void Ui::apply() {
     t.ppm = set_.ppm;
     t.level = set_.level;
     t.clean = set_.clean;
-    t.log = !deep_.running() && (set_.logs(set_.freq) || (follow_main_ > 0 && set_.logs(follow_main_)));  // a call belongs to its main channel
+    t.log = deep_.running() ? deep_records() : set_.logs(set_.freq) || (follow_main_ > 0 && set_.logs(follow_main_));  // a call belongs to its main channel
     t.log_watch = dual() && set_.logs(set_.watch);
     t.raw = raw_ && !dual();
     t.watch = set_.watch;

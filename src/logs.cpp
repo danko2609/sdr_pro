@@ -51,7 +51,7 @@ void Ui::take_messages() {
             if (flight_.size() > 600)  // a long flight: every other point will do
                 for (size_t i = flight_.size() - 2; i > 1; i -= std::min<size_t>(i, 2)) flight_.erase(flight_.begin() + static_cast<long>(i));
         }
-        const bool fresh = messages_.add(m, set_.logs(m.freq));
+        const bool fresh = messages_.add(m, set_.logs(m.freq) || deep_saves(m));
         stations_.message(m);
         alert_message(m);
         deep_message(m);
@@ -137,7 +137,7 @@ void Ui::open_log(int tab) {
     go(View::Log);
     log_freq_ = focused();
     log_show_ = LogShow::Here;
-    log_from_groups_ = false;
+    log_from_groups_ = log_from_deep_ = false;
     reading_ = false;
     log_row_ = log_top_ = 0;
     log_tab_ = tab;
@@ -148,6 +148,7 @@ void Ui::open_log(int tab) {
 
 bool Ui::log_back() {
     if (reading_) return reading_ = false, true;
+    if (log_show_ == LogShow::Here && log_from_deep_) return stop_clip(), go(View::Deep), true;
     if (log_show_ == LogShow::Here && log_from_groups_) {
         log_show_ = LogShow::Groups;
         log_from_groups_ = false;
@@ -247,7 +248,7 @@ void Ui::key_log(const KeyPress& k) {
         return;
     }
     if (ch == 'a') {
-        reading_ = log_from_groups_ = false;
+        reading_ = log_from_groups_ = log_from_deep_ = false;
         log_row_ = log_top_ = 0;
         delete_until_ = 0;
         if (log_show_ == LogShow::Here) log_show_ = LogShow::Groups;

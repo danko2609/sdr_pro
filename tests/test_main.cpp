@@ -415,6 +415,28 @@ static void test_deep() {
     DeepScan e;
     e.load(file);
     CHECK(e.finds().size() == d.finds().size() && e.known() == d.known() && e.labels() == d.labels() && e.when() == 1790000000 && e.finds()[0].mode == Mode::WFM && !e.running(), "and what it found is kept (%zu)", e.finds().size());
+    // With a log to fill, what is known is gone to as well.
+    DeepScan l;
+    l.start(140e6, 160e6, 100, 0, 1790000000, true);
+    l.next(0);
+    l.found({hit(145.65e6, 20), hit(150e6, 30)});
+    DeepAnswer talk;
+    talk.label = "Ham", talk.name = "Repeater", talk.sure = 80;
+    l.answer(145.65e6, true, talk), l.answer(150e6, true, talk), l.answer(150e6, true, talk);
+    std::string went;
+    for (DeepScan::Stop at = l.next(1000); at.what != What::Sweep; at = l.next(1000)) went += at.what == What::Listen ? "L" : at.what == What::Spot ? "S" : "?";
+    CHECK(went == "SS" || went == "S", "found() plans the round, so a new signal is listened to from the next one on (%s)", went.c_str());
+    l.found({});
+    std::vector<double> order;
+    for (DeepScan::Stop at = l.next(2000); at.what != What::Sweep; at = l.next(2000))
+        if (at.what == What::Listen) order.push_back(at.freq);
+    CHECK((order == std::vector<double>{145.65e6, 150e6}), "those gone to least come first (%zu)", order.size());
+    l.enough(145.65e6);
+    l.found({});
+    order.clear();
+    for (DeepScan::Stop at = l.next(3000); at.what != What::Sweep; at = l.next(3000))
+        if (at.what == What::Listen) order.push_back(at.freq);
+    CHECK(order == std::vector<double>{150e6}, "and one that gave plenty is left alone");
     std::remove(file.c_str());
     e.load(file);
     CHECK(e.finds().empty() && e.when() == 0, "nothing where there was none");

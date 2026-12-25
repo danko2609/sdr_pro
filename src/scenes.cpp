@@ -2184,6 +2184,7 @@ void app_deep(Draw& d, int v) {
         const bool seen = v ? static_cast<int>(p / 1.4f) >= i : at > sig[i].x;
         d.curve(static_cast<int>(sig[i].x) - 14, static_cast<int>(sig[i].x) + 14, seen ? v ? sig[i].ink : kText : kLine, [&](float x) { const float u = (x - sig[i].x) / 5; return 80 - sig[i].h * std::exp(-u * u); }, 2);
         if (v && seen) d.label(sig[i].x, 82, sig[i].name, sig[i].ink, font_small);
+        if (v == 3 && seen) pill(c, static_cast<int>(sig[i].x) + 12, 44, std::to_string(i % 3 * 2 + 1), kRose, kInk);
     }
     c.rect(10, 81, 300, 1, kLine);
     if (v) c.ring(at, 58, 16 + 2 * std::sin(d.t * 6), 2, kAmber), c.line(at + 11, 69, at + 19, 78, 3, kAmber);

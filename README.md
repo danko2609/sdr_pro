@@ -84,7 +84,8 @@ Screenshots are from the built-in simulator; the callsigns and stations in them 
   the top of Bookmarks. Next to them is the history of everything the app found.
 - **Deep scan**: Tab, then D. Say how long it may run (5 minutes to 12 hours) and where. It sweeps, goes to each signal, works
   out what it is, and comes back to what it could not tell. K saves a find as a bookmark, A saves all it recognised, with a
-  label for each kind.
+  label for each kind. It can also keep what it hears: decoded messages, or messages and voices, go into the log and are listed
+  with each signal in the results. That is off until you choose it.
 - **Alerts**: put a talkgroup, a radio number or a callsign on a list (Tab, then A), and the app plays two notes and shows
   who it is when it comes on the air on a channel being received. Callsigns work for APRS, ships, aircraft and DMR.
   A on a bookmark does the same for a frequency.

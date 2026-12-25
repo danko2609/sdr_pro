@@ -12,6 +12,13 @@ namespace {
 constexpr int kTimes[] = {5, 15, 30, 60, 120, 240, 480, 720};  // minutes
 constexpr int kTimeCount = static_cast<int>(sizeof kTimes / sizeof kTimes[0]);
 constexpr long kQuiet = 1600;     // ms on a silent channel before going on
+constexpr long kNotice = 2500;    // to notice that somebody talks and begin a recording
+constexpr long kDigital = 5000;   // the same on a digital network, which first has to say whether a call is open
+constexpr long kTalk = 45000;     // with one that goes on and on, when all there is to do is listen
+constexpr long kFirstTalk = 20000;  // and before everything else has had its turn
+constexpr long kUnsure = 8000;    // or when it does not sound like a voice
+constexpr int kClips = 5, kNotes = 20;           // kept from one signal, so that a busy one leaves room
+constexpr int kAllClips = 200, kAllNotes = 500;  // and from one scan
 constexpr long kPlain = 4500;     // on one that no decoder has anything to read from
 
 std::string time_name(int minutes) { return minutes < 60 ? std::to_string(minutes) + " minutes" : minutes == 60 ? "1 hour" : std::to_string(minutes / 60) + " hours"; }
@@ -20,6 +27,11 @@ std::string time_left(long s) {
     if (s < 60) return std::to_string(s) + " s left";
     if (s < 3600) return std::to_string(s / 60 + 1) + " min left";
     return std::to_string(s / 3600) + " h " + std::to_string(s % 3600 / 60) + " min left";
+}
+
+std::string kept_words(int clips, int notes) {
+    const std::string a = std::to_string(clips) + (clips == 1 ? " recording" : " recordings"), b = std::to_string(notes) + (notes == 1 ? " message" : " messages");
+    return !notes ? a : !clips ? b : a + ", " + b;
 }
 
 std::string signals(int n) { return std::to_string(n) + (n == 1 ? " signal" : " signals"); }
@@ -47,7 +59,7 @@ void Ui::deep_start() {
     if (!rec_path_.empty()) toggle_record();
     eng_.cancel_seek();
     deep_back_ = set_.freq, deep_back_mode_ = set_.mode;
-    deep_.start(b ? b->lo : Source::kMin, b ? b->hi : Source::kMax, kTimes[deep_time_] * 60, millis(), static_cast<long>(std::time(nullptr)));
+    deep_.start(b ? b->lo : Source::kMin, b ? b->hi : Source::kMax, kTimes[deep_time_] * 60, millis(), static_cast<long>(std::time(nullptr)), deep_save_ != DeepKeep::Nothing);
     deep_page_ = DeepPage::Running;
     deep_stop_ = {};
     deep_tab_ = deep_row_ = deep_top_ = 0;
@@ -68,6 +80,7 @@ void Ui::deep_sweep() {
 // Finished, or stopped by the person: what was found so far is kept.
 void Ui::deep_end(const std::string& why) {
     const bool was = deep_.running();
+    if (was) deep_tidy();
     deep_.stop(millis());
     eng_.stop_scan();
     if (deep_work_.valid()) deep_work_.wait(), deep_work_ = {};
@@ -82,7 +95,17 @@ void Ui::deep_end(const std::string& why) {
     apply();
 }
 
+// A recording begun before the signal turned out to be data holds only its buzz.
+void Ui::deep_tidy() {
+    if (deep_save_ != DeepKeep::Voices) return;
+    for (const Clip& x : clips_)
+        if (x.when >= deep_.when() && x.tag == Tag::None && x.who.empty() &&
+            std::any_of(messages_.all().begin(), messages_.all().end(), [&](const MessageLog::Entry& e) { return e.saved && e.m.time >= deep_.when() && MessageLog::same(e.m.freq, x.freq); }))
+            log_.remove(x.id);
+}
+
 void Ui::deep_next(long now) {
+    deep_tidy();
     deep_stop_ = deep_.next(now);
     using What = DeepScan::Stop::What;
     if (deep_stop_.what == What::Finished) return deep_end("Deep scan finished: " + signals(static_cast<int>(deep_.finds().size())));
@@ -97,10 +120,63 @@ void Ui::deep_next(long now) {
     eng_.request_capture();  // forgets one that may be waiting from the last channel
 }
 
+// Whether a message that just came goes into the log.
+bool Ui::deep_saves(const Message& m) const {
+    if (!deep_.running() || deep_save_ == DeepKeep::Nothing || deep_stop_.what == DeepScan::Stop::What::Sweep || std::fabs(m.freq - deep_look_.freq) > 30e3) return false;
+    int here = 0, all = 0;
+    for (const MessageLog::Entry& e : messages_.all())
+        if (e.saved && e.m.time >= deep_.when()) ++all, here += MessageLog::same(e.m.freq, m.freq);
+    return here < kNotes && all < kAllNotes;
+}
+
+// Whether what is said on the present channel is recorded.
+bool Ui::deep_records() const {
+    using What = DeepScan::Stop::What;
+    // Where bursts of data are waited for, and where a message was read, there is only a buzz to record.
+    if (deep_save_ != DeepKeep::Voices || deep_stop_.what == What::Sweep || deep_stop_.what == What::Spot || !deep_look_.message.empty()) return false;
+    int here = 0, all = 0;
+    for (const Clip& x : clips_)
+        if (x.when >= deep_.when()) ++all, here += MessageLog::same(x.freq, set_.freq);
+    return here < kClips && all < kAllClips;
+}
+
+const std::vector<Ui::Kept>& Ui::deep_kept() {
+    const auto& finds = deep_.finds();
+    const std::string key = std::to_string(clips_version_) + " " + std::to_string(messages_.version()) + " " + std::to_string(deep_.when()) + " " + std::to_string(finds.size()) + " " + std::to_string(deep_.seconds());
+    if (key == deep_kept_key_) return deep_kept_;
+    deep_kept_key_ = key;
+    deep_kept_.assign(finds.size(), {});
+    const auto at = [&](double f, long when) -> Kept* {
+        if (when < deep_.when() || when > deep_.when() + deep_.seconds() + 5) return nullptr;
+        size_t best = finds.size();
+        for (size_t i = 0; i < finds.size(); ++i)
+            if (!finds[i].wide && std::fabs(finds[i].freq - f) < (best < finds.size() ? std::fabs(finds[best].freq - f) : 5e3)) best = i;
+        if (best == finds.size()) return nullptr;
+        deep_kept_[best].freq = f;
+        return &deep_kept_[best];
+    };
+    for (const MessageLog::Entry& e : messages_.all())
+        if (Kept* k = e.saved ? at(e.m.freq, e.m.time) : nullptr) ++k->messages;
+    for (const Clip& x : clips_)
+        if (Kept* k = at(x.freq, x.when)) ++k->clips;
+    return deep_kept_;
+}
+
+std::vector<Ui::DeepTab> Ui::deep_tabs() {
+    std::vector<DeepTab> v{{DeepTab::All, "", static_cast<int>(deep_.finds().size())}};
+    const auto& kept = deep_kept();
+    if (const auto n = std::count_if(kept.begin(), kept.end(), [](const Kept& k) { return k.any(); })) v.push_back({DeepTab::Kept, "", static_cast<int>(n)});
+    for (const auto& [label, n] : deep_.labels()) v.push_back({DeepTab::Label, label, n});
+    return v;
+}
+
 void Ui::deep_message(const Message& m) {
     if (!deep_.running() || deep_stop_.what == DeepScan::Stop::What::Sweep || std::fabs(m.freq - deep_look_.freq) > 30e3) return;
-    if (m.kind == "DMR" || m.kind == "TETRA" || m.kind == "NXDN" || m.kind == "dPMR") return;
+    for (const char* net : {"DMR", "TETRA", "NXDN", "dPMR"})  // "TETRA data" as well: people talk there too
+        if (m.kind.rfind(net, 0) == 0) return;
+    const bool first = deep_look_.message.empty();
     deep_look_.message = m.kind, deep_look_.from = m.from;
+    if (first && deep_save_ == DeepKeep::Voices) apply();  // it is data, so the recording ends
 }
 
 void Ui::deep_tick(long now, bool fresh) {
@@ -177,20 +253,36 @@ void Ui::deep_tick(long now, bool fresh) {
     const bool spot = deep_stop_.what == What::Spot;
     const long most = spot || digital || shape == Kind::None ? deep_stop_.most : std::min(deep_stop_.most, kPlain);
     const bool silent = !spot && !k.signal && here > kQuiet;
-    if ((a.done && a.sure >= 60 && k.signal) || silent || here > most) {
+    bool leave = (a.done && a.sure >= 60 && k.signal) || silent || here > most;
+    if (deep_stop_.what == What::Listen) leave = now - std::max(deep_heard_, deep_fresh_) > kQuiet || here > most;
+    // A voice that is being recorded is heard to its end, within reason.
+    const bool voice = k.now.tag == Tag::Voice || k.now.tag == Tag::Music || k.now.tetra.here || k.now.live.here || k.now.fdma.here;
+    const long talk = !voice ? kUnsure : deep_stop_.what == What::Listen ? kTalk : kFirstTalk;
+    if (k.signal && here < talk && deep_records()) leave &= here > (k.now.tetra.here || k.now.live.here || k.now.fdma.here ? kDigital : kNotice) && log_.writing() < 0;
+    if (leave) {
         if (deep_work_.valid()) return;  // a moment longer
         deep_.answer(set_.freq, k.signal, a);
+        if (deep_save_ != DeepKeep::Nothing) {
+            int notes = 0;
+            for (const MessageLog::Entry& e : messages_.all()) notes += e.saved && e.m.time >= deep_.when() && MessageLog::same(e.m.freq, set_.freq);
+            int clips = 0;
+            for (const Clip& x : clips_) clips += x.when >= deep_.when() && MessageLog::same(x.freq, set_.freq);
+            const bool data = deep_save_ == DeepKeep::Messages || !k.message.empty();
+            if (clips >= kClips || (data && notes >= kNotes)) deep_.enough(set_.freq);
+        }
         deep_next(now);
     }
 }
 
 // The finds under the chosen tab.
-std::vector<int> Ui::deep_rows() const {
+std::vector<int> Ui::deep_rows() {
     std::vector<int> v;
-    const auto tabs = deep_.labels();
-    const std::string only = deep_tab_ > 0 && deep_tab_ <= static_cast<int>(tabs.size()) ? tabs[static_cast<size_t>(deep_tab_ - 1)].first : "";
+    const auto tabs = deep_tabs();
+    deep_tab_ = std::clamp(deep_tab_, 0, static_cast<int>(tabs.size()) - 1);
+    const DeepTab& t = tabs[static_cast<size_t>(deep_tab_)];
+    const auto& kept = deep_kept();
     for (size_t i = 0; i < deep_.finds().size(); ++i)
-        if (only.empty() || deep_.finds()[i].label == only) v.push_back(static_cast<int>(i));
+        if (t.what == DeepTab::All || (t.what == DeepTab::Kept ? kept[i].any() : deep_.finds()[i].label == t.label)) v.push_back(static_cast<int>(i));
     return v;
 }
 
@@ -230,17 +322,18 @@ void Ui::key_deep(const KeyPress& k) {
     if (deep_page_ == DeepPage::Setup) {
         if (back) return deep_.when() ? void(deep_page_ = DeepPage::Results) : go(View::Explore);
         const int n = static_cast<int>(bands().size()) + 1;
-        if (k.key == Key::Up || k.key == Key::Down) deep_row_ = 1 - std::clamp(deep_row_, 0, 1);
+        if (k.key == Key::Up || k.key == Key::Down) deep_row_ = (std::clamp(deep_row_, 0, 2) + (k.key == Key::Down ? 1 : 2)) % 3;
         else if (k.key == Key::Left || k.key == Key::Right) {
             const int d = k.key == Key::Right ? 1 : -1;
             if (deep_row_ == 0) deep_time_ = std::clamp(deep_time_ + d, 0, kTimeCount - 1);
-            else deep_band_ = (deep_band_ + d + n) % n;
+            else if (deep_row_ == 1) deep_band_ = (deep_band_ + d + n) % n;
+            else deep_save_ = static_cast<DeepKeep>((static_cast<int>(deep_save_) + d + 3) % 3);
         } else if (k.key == Key::Enter) deep_start();
         return;
     }
     if (back) return go(View::Explore);
     if (ch == 'n' || ch == 'r') return void((deep_page_ = DeepPage::Setup, deep_row_ = 0));
-    const int tabs = static_cast<int>(deep_.labels().size()) + 1;
+    const int tabs = static_cast<int>(deep_tabs().size());
     if (k.key == Key::Left || k.key == Key::Right) {
         deep_tab_ = (deep_tab_ + (k.key == Key::Right ? 1 : tabs - 1)) % tabs;
         deep_row_ = deep_top_ = 0;
@@ -251,10 +344,16 @@ void Ui::key_deep(const KeyPress& k) {
     if (rows.empty()) return;
     deep_row_ = std::clamp(deep_row_, 0, static_cast<int>(rows.size()) - 1);
     const DeepFind f = deep_.finds()[static_cast<size_t>(rows[static_cast<size_t>(deep_row_)])];
+    const Kept kept = deep_kept()[static_cast<size_t>(rows[static_cast<size_t>(deep_row_)])];
     if (k.key == Key::Up) deep_row_ = std::max(0, deep_row_ - 1);
     else if (k.key == Key::Down) deep_row_ = std::min(static_cast<int>(rows.size()) - 1, deep_row_ + 1);
     else if (k.repeat) return;
-    else if (k.key == Key::Enter) {
+    else if (k.key == Key::Enter && kept.any()) {  // what was kept there, and Esc comes back
+        open_log(kept.clips ? 0 : 1);
+        log_freq_ = kept.freq;
+        log_tab_ = kept.clips ? 0 : 1;
+        log_from_deep_ = true;
+    } else if (k.key == Key::Enter || ch == 't') {
         go(View::Explore);
         set_.mode = f.mode, set_.width = 1;
         set_.step = std::min(band_at(f.freq).step, 1e6);
@@ -283,11 +382,12 @@ void Ui::draw_deep(Canvas& c) {
         title(c, "Deep scan", "at " + Canvas::fit(font_small, store_.here().name, 90));
         c.paragraph(font_small, 8, 23, 304, 13, 3, "Leave it running. It sweeps, goes to each signal, works out what it is, and gives you a list you can save with labels.", kText);
         const Band* b = deep_band_ ? &bands()[static_cast<size_t>(deep_band_ - 1)] : nullptr;
-        const std::string value[] = {time_name(kTimes[deep_time_]), b ? b->name : "Everything, 50 to 948 MHz"};
-        static const char* names[] = {"How long", "Where"};
-        deep_row_ = std::clamp(deep_row_, 0, 1);
-        for (int i = 0; i < 2; ++i) {
-            const int y = 68 + i * 23;
+        static const char* keeps[] = {"Nothing", "Messages", "Messages and voices"};
+        const std::string value[] = {time_name(kTimes[deep_time_]), b ? b->name : "Everything, 50 to 948 MHz", keeps[static_cast<int>(deep_save_)]};
+        static const char* names[] = {"How long", "Where", "Keep in the log"};
+        deep_row_ = std::clamp(deep_row_, 0, 2);
+        for (int i = 0; i < 3; ++i) {
+            const int y = 53 + i * 22;
             const bool on = i == deep_row_;
             c.round_rect(8, y, 304, 20, 6, on ? 0x1D2748 : kPanel);
             c.text(font_body, 16, y + 2, names[i], kText);
@@ -295,7 +395,11 @@ void Ui::draw_deep(Canvas& c) {
         }
         const double span = b ? b->hi - b->lo : Source::kMax - Source::kMin;
         const bool tight = span > 200e6 && kTimes[deep_time_] < 15;
-        c.paragraph(font_small, 8, 118, 304, 13, 2, tight ? "Everything in 5 minutes is only a first look. 30 minutes or more finds much more." : kTimes[deep_time_] >= 60 ? "The longer it runs, the more it catches of what only talks now and then. Keep the Cardputer plugged in." : "The longer it runs, the more it catches of what only talks now and then.", tight ? kAmber : kDim);
+        if (deep_row_ == 2) {
+            static const char* notes[] = {"Only what each signal is. Nothing that is said or sent there is saved.", "What can be read is saved: sensors, ships, pagers, who calls whom. It is listed with each signal.",
+                                          "Talking is recorded too, up to 5 times on each signal. When the log is full, the oldest make room."};
+            c.paragraph(font_small, 8, 123, 304, 13, 2, notes[static_cast<int>(deep_save_)], kDim);
+        } else c.paragraph(font_small, 8, 123, 304, 13, 2, tight ? "Everything in 5 minutes is only a first look. 30 minutes or more finds much more." : kTimes[deep_time_] >= 60 ? "The longer it runs, the more it catches of what only talks now and then. Keep the Cardputer plugged in." : "The longer it runs, the more it catches of what only talks now and then.", tight ? kAmber : kDim);
         return hints(c, I_ENTER " Start|" I_UP I_DOWN " Choose|" I_LEFT I_RIGHT " Change|Esc Back");
     }
     const auto kinds = deep_.labels();
@@ -320,13 +424,19 @@ void Ui::draw_deep(Canvas& c) {
         } else {
             const int x = c.text(font_dial, 16, 35, mhz(set_.freq), kAmber) + 8;
             const bool heard = deep_look_.signal;
-            c.text(font_small, x, 38, deep_stop_.what == What::Spot ? "Waiting for short bursts" : heard ? "What is this?" : "Listening", kDim);
+            c.text(font_small, x, 38, log_.writing() >= 0 ? "Recording" : deep_stop_.what == What::Spot ? "Waiting for short bursts" : deep_stop_.what == What::Listen ? "Anything new here?" : heard ? "What is this?" : "Listening", kDim);
             const DeepAnswer a = deep_answer(deep_look_);
             c.text(font_small, 16, 53, Canvas::fit(font_small, !heard ? "Nothing at the moment" : a.name + (a.detail.empty() ? "" : ", " + a.detail), 236), heard ? a.sure >= 60 ? kMint : kText : kDim);
             meter(c, 262, 57, 42, 4, snap_.snr);
         }
         if (count) c.text(font_small, 8, 73, signals(count) + ", " + std::to_string(deep_.known()) + " recognised", kText);
-        else c.text(font_small, 8, 73, "The first signals are gone to after two sweeps", kDim);
+        if (deep_save_ != DeepKeep::Nothing) {
+            int clips = 0, notes = 0;
+            for (const Kept& k : deep_kept()) clips += k.clips, notes += k.messages;
+            const std::string s = "LOG " + std::to_string(clips + notes);
+            pill(c, 312 - pill_width(s), 73, s, kRose, kInk);
+        }
+        if (!count) c.text(font_small, 8, 73, "The first signals are gone to after two sweeps", kDim);
         int x = 8, y = 90;
         for (const auto& [label, n] : kinds) {
             const std::string s = label + " " + std::to_string(n);
@@ -337,8 +447,8 @@ void Ui::draw_deep(Canvas& c) {
         return hints(c, I_ENTER " Finish now");
     }
     title(c, "Deep scan", std::to_string(deep_.known()) + " of " + signals(count) + " recognised");
-    std::vector<std::pair<std::string, Rgb>> tabs{{"All " + std::to_string(count), kAmber}};
-    for (const auto& [label, n] : kinds) tabs.push_back({label + " " + std::to_string(n), label_ink(label)});
+    std::vector<std::pair<std::string, Rgb>> tabs;
+    for (const DeepTab& t : deep_tabs()) tabs.push_back({(t.what == DeepTab::All ? "All" : t.what == DeepTab::Kept ? "In the log" : t.label) + " " + std::to_string(t.count), t.what == DeepTab::All ? kAmber : t.what == DeepTab::Kept ? kRose : label_ink(t.label)});
     deep_tab_ = std::clamp(deep_tab_, 0, static_cast<int>(tabs.size()) - 1);
     tab_row(c, 22, tabs, deep_tab_);
     const std::vector<int> rows = deep_rows();
@@ -351,14 +461,16 @@ void Ui::draw_deep(Canvas& c) {
     const int n = static_cast<int>(rows.size());
     deep_row_ = std::clamp(deep_row_, 0, n - 1);
     deep_top_ = scroll_to(deep_row_, deep_top_, shown);
+    const std::vector<Kept>& kept = deep_kept();
     for (int r = 0; r < shown && deep_top_ + r < n; ++r) {
         const DeepFind& f = deep_.finds()[static_cast<size_t>(rows[static_cast<size_t>(deep_top_ + r)])];
         const int y = 39 + r * row_h;
         if (deep_top_ + r == deep_row_) c.round_rect(4, y, 312, row_h - 1, 6, kPanel);
         c.text_right(font_mono, 78, y + 2, fmt(f.wide ? "%.0f" : "%.4f", f.freq / 1e6), kAmber);
         const bool saved = store_.find_bookmark(f.freq, 2e3) >= 0;
-        const std::string tail = saved ? "saved" : f.sure >= 90 ? "certain" : f.sure >= 60 ? "likely" : f.heard ? "not sure" : "was gone";
-        c.text_right(font_small, 312, y + 2, tail, saved ? kSky : f.sure >= 90 ? kMint : kDim);
+        const Kept& in = kept[static_cast<size_t>(rows[static_cast<size_t>(deep_top_ + r)])];
+        const std::string tail = in.any() ? std::to_string(in.clips + in.messages) + " kept" : saved ? "saved" : f.sure >= 90 ? "certain" : f.sure >= 60 ? "likely" : f.heard ? "not sure" : f.visits ? "was gone" : "not gone to";
+        c.text_right(font_small, 312, y + 2, tail, in.any() ? kRose : saved ? kSky : f.sure >= 90 ? kMint : kDim);
         c.disc(90, static_cast<float>(y) + 8.5f, 3, label_ink(f.label));
         c.text(font_body, 99, y, Canvas::fit(font_body, f.name, 206 - Canvas::width(font_small, tail)), f.known() ? kText : kDim);
     }
@@ -367,8 +479,11 @@ void Ui::draw_deep(Canvas& c) {
     c.rect(8, 131, 304, 1, kLine);
     std::string about = f.detail.empty() ? band_at(f.freq).name : f.detail;
     if (!f.heard && f.visits) about = "Seen by the sweep, but silent each time it was gone to";
-    c.text(font_small, 8, 136, Canvas::fit(font_small, about, 200), kDim);
+    const Kept& in = kept[static_cast<size_t>(rows[static_cast<size_t>(deep_row_)])];
+    if (in.any()) about = kept_words(in.clips, in.messages);
+    c.text(font_small, 8, 136, Canvas::fit(font_small, about, 200), in.any() ? kText : kDim);
     const long age = static_cast<long>(std::time(nullptr)) - deep_.when();
     c.text_right(font_small, 312, 136, (deep_.seconds() < 60 ? std::to_string(deep_.seconds()) + " s, " : std::to_string(deep_.seconds() / 60) + " min, ") + ago(age), kDim);
+    if (in.any()) return hints(c, I_ENTER " Open|T Tune|A Save all|K Save one|" I_LEFT I_RIGHT " Kind|Esc Back");
     hints(c, I_ENTER " Listen|A Save all|K Save one|" I_LEFT I_RIGHT " Kind|N New scan|Esc Back");
 }

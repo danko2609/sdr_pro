@@ -44,14 +44,17 @@ const char* label_for(double freq);
 class DeepScan {
 public:
     struct Stop {
-        enum class What { Sweep, Signal, Spot, Finished } what{What::Finished};
+        enum class What { Sweep, Signal, Spot, Listen, Finished } what{What::Finished};
         double freq{0};
         Mode mode{Mode::NFM};
         long most{0};  // ms to stay
     };
     static constexpr size_t kMost = 400;
+    static constexpr size_t kRound = 12;  // known signals listened to between two sweeps
 
-    void start(double lo, double hi, int seconds, long now, long unix_time);
+    // listen: what is said and sent is being kept, so signals already known are gone to as well.
+    void start(double lo, double hi, int seconds, long now, long unix_time, bool listen = false);
+    void enough(double freq);  // plenty was kept there: no more visits only to listen
     bool running() const { return running_; }
     void stop(long now);
     // Where to go next. After a sweep, give found() what it found first.
@@ -78,10 +81,12 @@ private:
     DeepFind* at(double freq, double reach);
     std::vector<DeepFind> finds_;
     std::vector<double> queue_;
+    std::vector<double> again_;  // known ones to listen to in this round
+    std::vector<double> full_;
     std::vector<double> spots_;
     size_t spot_{0};
     double lo_{0}, hi_{0};
     int seconds_{0}, sweeps_{0};
     long when_{0}, began_{0}, ended_{0};
-    bool running_{false};
+    bool running_{false}, listen_{false};
 };

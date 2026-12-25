@@ -114,7 +114,9 @@ The screen is 320x170. Frequencies use DejaVu Sans Mono so digits do not jump; e
   labels rather than their bookmarks, so whatever gets a label later is in the list too.
 - `deep` plans a deep scan and says what an answer is worth, without touching the receiver; `deep_ui` moves it and gathers what
   the decoders say. What a decoder has read outweighs any guess from the shape. Only kinds and names are kept in
-  `deepscan.tsv`, never what was said or who sent it, because the file is backed up.
+  `deepscan.tsv`, never what was said or who sent it, because the file is backed up. What the person chose to keep goes into the
+  ordinary log, and the results find it there by frequency and time. Then signals already known are visited as well, those
+  gone to least first, and each gives at most 5 recordings and 20 messages, so a busy one leaves room for the others.
 - `scan_ui` draws the scanner, the list and the alert that comes up over other screens.
 - `meteor` feeds the 240 kS/s channel to dbdexter's meteor_demod and meteor_decode (src/meteor, MIT) on a thread
   of their own: offset QPSK at 72k (or 80k interleaved), differential decoding, Viterbi, Reed-Solomon and the

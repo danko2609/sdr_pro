@@ -426,6 +426,7 @@ const std::vector<Chapter>& chapters() {
             {"appdeep", "Deep scan", "deep scan identify everything automatic discover find", {
                 {S::AppDeep, 0, "Tab, then D. Say how long and where, and leave it alone. First it sweeps to see what is on the air."},
                 {S::AppDeep, 1, "Then it goes to each signal and works out what it is. Unclear ones get another visit in the next round."},
+                {S::AppDeep, 3, "It can keep what it hears as well. Under Keep in the log, choose messages, or voices too. Enter on a signal opens them."},
                 {S::AppDeep, 2, "At the end A saves all it recognised as bookmarks, each with a label of its kind, ready to be scanned."}},
                 "Why give a deep scan more time?", {"It plays louder", "It saves power", "Some talk only rarely"}, 2, "A radio that talks once an hour is only found by somebody still listening."}}},
     };

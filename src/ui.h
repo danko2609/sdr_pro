@@ -241,7 +241,7 @@ private:
     std::string place_name(double f) const;
     void play_new();
     LogShow log_show_{LogShow::Here};
-    bool log_from_groups_{false};
+    bool log_from_groups_{false}, log_from_deep_{false};
     int log_tab_{0};         // 0 recordings, 1 messages
     double log_freq_{0};
     int log_row_{0}, log_top_{0};
@@ -466,7 +466,28 @@ private:
     void deep_end(const std::string& why);  // empty when the person stopped it
     void deep_tick(long now, bool fresh);
     void deep_message(const Message& m);
-    std::vector<int> deep_rows() const;
+    // What was kept from each find while the scan ran, in the order of the finds.
+    struct Kept {
+        int clips{0}, messages{0};
+        double freq{0};  // the channel it is under in the log
+        bool any() const { return clips || messages; }
+    };
+    const std::vector<Kept>& deep_kept();
+    bool deep_saves(const Message& m) const;
+    bool deep_records() const;
+    void deep_tidy();
+    // The tabs of the results: all, those with something kept, and one for each kind.
+    struct DeepTab {
+        enum { All, Kept, Label } what{All};
+        std::string label{};
+        int count{0};
+    };
+    std::vector<DeepTab> deep_tabs();
+    std::vector<int> deep_rows();
+    enum class DeepKeep { Nothing, Messages, Voices };  // Voices: both
+    DeepKeep deep_save_{DeepKeep::Nothing};
+    std::vector<Kept> deep_kept_;
+    std::string deep_kept_key_;
     bool deep_keep(const DeepFind& f);
     void key_deep(const KeyPress& k);
     void draw_deep(Canvas& c);
