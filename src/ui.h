@@ -338,7 +338,7 @@ private:
     int detail_row_{0};
     void draw_entry(Canvas& c);
     void draw_missing(Canvas& c);
-    void title(Canvas& c, const std::string& left, const std::string& right);
+    int title(Canvas& c, const std::string& left, const std::string& right);  // returns the x where the right one starts
     // "Key What it does" pairs separated by |; ~ is a space inside the key. keys adds Tab at the end.
     void hints(Canvas& c, const std::string& s, bool keys = false);
     void add_waterfall_row();

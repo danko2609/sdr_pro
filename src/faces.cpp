@@ -138,11 +138,13 @@ void Ui::listen_tick(long now) {
 
 // ---------------------------------------------------------------- shared pieces
 
-void Ui::title(Canvas& c, const std::string& left, const std::string& right) {
+int Ui::title(Canvas& c, const std::string& left, const std::string& right) {
     const int x = c.text(font_title, 8, 2, left, kText);
     int edge = Canvas::W - 8;
     if (set_.logging()) edge -= pill_width(log_.writing() >= 0 ? "LOG " + clock_of(log_.writing()) : "LOG") + 6;
-    c.text_right(font_small, edge, 5, Canvas::fit(font_small, right, edge - x - 10), kDim);
+    const std::string s = Canvas::fit(font_small, right, edge - x - 10);
+    c.text_right(font_small, edge, 5, s, kDim);
+    return edge - Canvas::width(font_small, s);
 }
 
 void Ui::hints(Canvas& c, const std::string& s, bool keys) {

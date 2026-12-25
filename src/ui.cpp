@@ -1465,9 +1465,9 @@ void Ui::draw_bands(Canvas& c) {
 void Ui::draw_saved(Canvas& c) {
     const int n = static_cast<int>(history_ ? recent_.size() : store_.bookmarks.size());
     // The place these belong to, with the key that leads to the others.
-    const std::string whose = Canvas::fit(font_small, store_.here().name, 110) + ": " + std::to_string(n) + (history_ ? " heard" : " saved");
-    title(c, history_ ? "History" : "Bookmarks", whose);
-    c.text_right(font_small, 306 - Canvas::width(font_small, whose), 5, "G", kAmber);
+    const std::string whose = Canvas::fit(font_small, store_.here().name, set_.logging() ? 62 : 110) + ": " + std::to_string(n) + (history_ ? " heard" : " saved");
+    const int x = title(c, history_ ? "History" : "Bookmarks", whose);
+    c.text_right(font_small, x - 5, 5, "G", kAmber);
     constexpr int rows = 7, row_h = 19;
     saved_row_ = std::clamp(saved_row_, 0, std::max(0, n - 1));
     saved_top_ = scroll_to(saved_row_, saved_top_, rows);
