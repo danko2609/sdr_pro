@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0
+## 0.10.0
 
 - Places. Another town has other signals, so each place you listen from now has its own bookmarks,
   scan list, history, busy hours, Discover list and log. Press Tab, then P: N adds a place by street or
