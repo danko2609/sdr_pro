@@ -175,8 +175,11 @@ TetraDecoder::TetraDecoder() = default;
 
 void TetraDecoder::reset() {
     const double f = freq;
+    auto before = std::move(before_);
+    if (sure_ && !calls_.empty()) before = {mcc_, mnc_, std::move(calls_)};
     *this = TetraDecoder{};
     freq = f;
+    before_ = std::move(before);
 }
 
 void TetraDecoder::expect(const TetraKnown& k) {
@@ -244,6 +247,7 @@ bool TetraDecoder::take_note(Note& out) {
 
 void TetraDecoder::slot(Slot& s) {
     ++clock_;
+    tell_asked();
     if (s.fresh) base_ = -1;
     if (s.kind == Slot::Lost) {
         for (int i = 0; i < 4; ++i) leave(i);
@@ -319,6 +323,63 @@ void TetraDecoder::slot(Slot& s) {
     }
 }
 
+// A private call has two sides, and each gets messages of its own. Whoever is not talking is
+// the one being called.
+void TetraDecoder::party(Lane& l, uint32_t ssi, bool group) {
+    if (!ssi || ssi == 0xFFFFFF) return;
+    if (group) {
+        l.to = ssi, l.group = true, l.other = 0;
+        return;
+    }
+    if (l.to && l.group) return;  // one radio of a group call
+    l.group = false;
+    if (!l.to) l.to = ssi;
+    else if (l.to != ssi) l.other = ssi;
+    if (l.from && l.to == l.from) l.to = l.other, l.other = l.from;
+}
+
+void TetraDecoder::adopt(int ts) {
+    Lane& l = ts_[ts].lane;
+    const Call* best = nullptr;
+    for (const Call& c : calls_)
+        if (!c.over && c.slot == ts + 1 && std::fabs(c.freq - freq) < 9e3 && now_s() - c.at < 30 && (!best || c.at > best->at)) best = &c;
+    if (!best || l.call) return;
+    l.call = best->id;
+    l.emergency = best->emergency;
+    if (best->group) party(l, best->to, true);
+    else party(l, best->to, false), party(l, best->from, false);
+}
+
+void TetraDecoder::ask_many(const std::string& from, const char* what, uint32_t to) {
+    if (asked_.from != from || asked_.what != what) asked_.last = 0, tell_asked(), asked_ = {from, what, {}, clock_, clock_};
+    asked_.last = clock_;
+    if (std::find(asked_.to.begin(), asked_.to.end(), to) == asked_.to.end()) asked_.to.push_back(to);
+}
+
+void TetraDecoder::tell_asked() {
+    if (asked_.to.empty() || (clock_ - asked_.last < 70 * 6 && asked_.to.size() < 60)) return;
+    std::sort(asked_.to.begin(), asked_.to.end());
+    std::string text = asked_.what;
+    if (asked_.to.size() == 1) {
+        text += " to " + who(asked_.to[0], marked_group(asked_.to[0]));
+    } else {
+        text += ", sent to " + std::to_string(asked_.to.size()) + ": ";
+        for (size_t i = 0; i < asked_.to.size(); ++i) text += (i ? ", " : "") + std::to_string(asked_.to[i]);
+    }
+    note(false, asked_.from, text);
+    asked_ = {};
+}
+
+std::string TetraDecoder::time_text() const {
+    if (!network_time_) return "";
+    const std::time_t t = network_time_ + (clock_ - timed_at_) * 17 / 1200;  // a slot is 85/6 ms
+    std::tm out{};
+    gmtime_r(&t, &out);
+    char text[40];
+    std::strftime(text, sizeof text, "%d %b %Y, %H:%M", &out);
+    return text;
+}
+
 // A lane that has gone quiet.
 void TetraDecoder::leave(int i) {
     Timeslot& t = ts_[i];
@@ -344,6 +405,7 @@ void TetraDecoder::traffic(Slot& s, int ts, int marker) {
         t.seen = t.odd = 0;
         if (services_ >= 0 && !(services_ >> 1 & 1) && l.encrypted < 0) l.encrypted = 0;  // no encryption on this network's air
         if (heard_ == ts) voice_.restart();
+        adopt(ts);
     }
     t.at = clock_;
     ++good_;
@@ -419,6 +481,10 @@ void TetraDecoder::sync(const uint8_t* b) {
         for (Timeslot& t : ts_) t = {};
         heard_ = -1;
     }
+    if (!sure_ && before_.mcc == mcc && before_.mnc == mnc)
+        for (const Call& c : before_.calls)
+            if (!c.over && now_s() - c.at < 600) calls_.push_back(c);
+    if (!sure_) before_ = {};
     mcc_ = mcc, mnc_ = mnc, colour_ = colour;
     system_ = system;
     sharing_ = sharing;
@@ -537,13 +603,13 @@ void TetraDecoder::block(const uint8_t* b, int n, int ts, bool stolen, bool* mor
             Lane& l = slot.lane;
             if (mode) l.encrypted = 1, l.guess = false;
             else if (l.encrypted != 1 || l.guess) l.encrypted = 0, l.guess = false;
-            if (!l.to && to) l.to = to, l.group = kind != 1 || marked_group(to);
+            if (!l.to || !l.group) party(l, to, marked_group(to));
         }
         if (alloc_marker_ >= 4 && alloc_slot_ && std::fabs(alloc_freq_ - freq) < 9e3) {
             // The call will be on this channel, under this marker.
             Lane& l = ts_[alloc_slot_ - 1].lane;
             if (l.use != Use::Voice || l.marker != alloc_marker_) l = {}, l.use = Use::Data, l.marker = alloc_marker_;
-            l.to = to;
+            party(l, to, marked_group(to));
             l.encrypted = mode ? 1 : 0;
             l.guess = false;
         }
@@ -620,7 +686,7 @@ void TetraDecoder::circuit(Bits& r, uint32_t to, int ts, double where, int where
     if (type == 6 || type == 4) {  // the end
         const uint32_t cause = r.get(5);
         if (Call* c = call_for(id, false)) {
-            if (!c->over && cause >= 2 && cause < std::size(kReleased) && *kReleased[cause]) note(true, c->from ? who(c->from, false) : who(c->to, c->group), std::string("Call ended: ") + kReleased[cause]);
+            if (!c->over && cause >= 2 && cause < std::size(kReleased) && *kReleased[cause]) note(true, c->from ? who(c->from, false) : c->to ? who(c->to, c->group) : "someone", std::string("Call ended: ") + kReleased[cause]);
             c->over = true, c->at = now_s();
         }
         if (on && on->call == id) on->from = 0;
@@ -692,7 +758,8 @@ void TetraDecoder::circuit(Bits& r, uint32_t to, int ts, double where, int where
         on->call = id;
         if (from) on->from = from;
         else if (c.from && !on->from) on->from = c.from;
-        if (c.to) on->to = c.to, on->group = c.group;
+        if (c.group) party(*on, c.to, true);
+        else party(*on, c.to, false), party(*on, c.from, false);
         on->emergency = c.emergency;
         if (told) on->end_to_end = sealed;
     }
@@ -721,11 +788,7 @@ void TetraDecoder::broadcast(Bits& r) {
             std::tm y{};
             y.tm_year = 100 + year, y.tm_mday = 1;
             const std::time_t t = timegm(&y) + 2 * static_cast<std::time_t>(two) + (minus ? -900 : 900) * quarter;
-            std::tm out{};
-            gmtime_r(&t, &out);
-            char text[40];
-            std::strftime(text, sizeof text, "%d %b %Y, %H:%M", &out);
-            network_time_ = text;
+            network_time_ = static_cast<long>(t), timed_at_ = clock_;
         }
     }
     if (!r.there()) return;
@@ -857,7 +920,7 @@ void TetraDecoder::short_data(Bits& r, uint32_t from, uint32_t to) {
             }
             static const char* about[] = {nullptr, "Asks for the position now", nullptr, "Position report", "Position received", "Settings for position reports", "Sets when to report the position", "Ends a rule for position reports",
                                           "Rules for position reports", "Settings for position reports", "Switches position reports on or off", "Changes position reports for a while", "Asks for stored positions", nullptr, nullptr, nullptr};
-            if (about[kind]) return note(false, sender, about[kind] + towards);
+            if (about[kind]) return ask_many(sender, about[kind], to);
         }
         return note(false, sender, "Message about positions" + towards);
     }
@@ -877,7 +940,7 @@ TetraDecoder::Live TetraDecoder::live() const {
     l.heard = heard_;
     l.quality = quality_;
     l.cipher = services_ < 0 ? -1 : services_ >> 1 & 1;
-    l.clock = network_time_;
+    l.clock = time_text();
     for (int i = 0; i < 4; ++i) l.lane[i] = ts_[i].lane;
     l.calls = calls_;
     std::sort(l.calls.begin(), l.calls.end(), [](const Call& a, const Call& b) { return a.at > b.at; });
@@ -951,7 +1014,7 @@ std::vector<TetraDecoder::Fact> TetraDecoder::lesson() const {
         for (const Neighbour& c : neighbours_) text += (text.empty() ? "" : ", ") + mhz(c.freq);
         out.push_back({std::to_string(neighbours_.size()) + " neighbour stations", text + " MHz. A radio on the move switches between them by itself. You can tune to them too."});
     }
-    if (!network_time_.empty()) out.push_back({"The network's clock", network_time_ + ". Radios set their own clock by it."});
+    if (network_time_) out.push_back({"The network's clock", time_text() + ". Radios set their own clock by it."});
     char head[48];
     std::snprintf(head, sizeof head, "Reception %.0f%%", static_cast<double>(100 * quality_));
     out.push_back({head, quality_ > 0.7f ? "The symbols arrive clean: each one is a turn of the wave by 45 or 135 degrees, left or right." : quality_ > 0.4f ? "Some symbols arrive blurred. Extra bits repair most of the damage." : "Many symbols arrive wrong. Try moving the antenna."});

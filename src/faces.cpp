@@ -552,7 +552,7 @@ void Ui::face_tetra(Canvas& c) {
             const std::string name = now->who ? std::to_string(now->who) : "Someone";
             const Font& f = big(name, 168, false);
             c.text(f, 8, 36 - Canvas::height(f) / 2, Canvas::fit(f, name, 168), col);
-            c.text(font_body, 8, 53, Canvas::fit(font_body, call.encrypted < 0 ? "Checking if the call is open" : to.empty() ? "Waiting for the call to say who" : (call.group ? "to " : "private call to ") + to, 170), kText);
+            c.text(font_body, 8, 53, Canvas::fit(font_body, call.encrypted < 0 ? "Checking if the call is open" : to.empty() ? l.is_main || l.main <= 0 ? "Waiting for the call to say who" : "Named on " + mhz(l.main) + " only" : (call.group ? "to " : "private call to ") + to, 170), kText);
             if (call.emergency) pill(c, 112, 24, "EMERGENCY", kRose, kInk);
             voice_bars(c, 182, 44, 95, 34, col, at == l.heard);
             c.text_right(font_mono, 312, 38, time, kDim);
@@ -562,7 +562,11 @@ void Ui::face_tetra(Canvas& c) {
     for (int i = 0; i < 4; ++i) {
         const int y = 71 + i * 14;
         lane(c, y, i, 13);
-        if (l.here && !o.live(i)) c.text_right(font_tiny, 308, y + 1, uses[static_cast<int>(l.lane[i].use)], l.lane[i].use == Use::Control ? kSky : kDim);
+        if (!l.here || o.live(i)) continue;
+        const char* use = uses[static_cast<int>(l.lane[i].use)];
+        const int w = Canvas::width(font_tiny, use);
+        if (w) c.round_rect(304 - w, y, w + 8, 13, 4, kPanel);  // readable over the end of a call
+        c.text_right(font_tiny, 308, y + 1, use, l.lane[i].use == Use::Control ? kSky : kDim);
     }
     if (!l.here) return hints(c, "Y View|H Learn|" I_UP I_DOWN " Seek" + log_hint, true);
 
@@ -606,7 +610,7 @@ void Ui::face_symbols(Canvas& c) {
     size /= static_cast<float>(std::max<size_t>(1, snap_.tetra.points.size()));
     if (size > 0)
         for (const cf& p : snap_.tetra.points) c.disc(cx + std::clamp(p.real() / size * r, -52.f, 52.f), cy - std::clamp(p.imag() / size * r, -52.f, 52.f), 1.2f, kAmber, 150);
-    c.text(font_tiny, 108, 54, "00", kDim), c.text(font_tiny, 26, 54, "01", kDim), c.text(font_tiny, 26, 128, "11", kDim), c.text(font_tiny, 108, 128, "10", kDim);
+    c.text(font_tiny, 108, 54, "00", kDim), c.text(font_tiny, 26, 54, "01", kDim), c.text(font_tiny, 26, 128, "11", kDim), c.text(font_tiny, 118, 128, "10", kDim);
     c.paragraph(font_small, 146, 52, 166, 13, 4, snap_.tetra.here ? "Each dot is one symbol: how far the wave turned since the one before. Four turns, two bits each." : "Nothing received at the moment.", kText);
     c.paragraph(font_small, 146, 108, 166, 13, 3, snap_.tetra.quality > 0.7f ? "Four tight clouds: the signal is clean." : "The more the clouds spread, the more bits have to be repaired.", kDim);
     hints(c, "Tab~Z Back|V~B Volume|H Learn|Y View", true);

@@ -43,6 +43,7 @@ public:
         bool end_to_end{false};
         bool group{true}, emergency{false};
         uint32_t from{0}, to{0};  // 0 until the call has said
+        uint32_t other{0};        // the second radio of a private call, when neither is known to talk
         int call{0};              // the network's number for the call
         int marker{0};
     };
@@ -116,6 +117,10 @@ private:
     void short_data(Bits& r, uint32_t from, uint32_t to);
     void traffic(tetra::Slot& s, int ts, int marker);
     void leave(int ts);
+    void party(Lane& l, uint32_t ssi, bool group);  // somebody who takes part in the call of a lane
+    void adopt(int ts);                             // what the main channel said about the call here
+    void ask_many(const std::string& from, const char* what, uint32_t to);
+    void tell_asked();
     Call* call_for(int id, bool make);
     double carrier(int number, int band, int offset) const;
     void note(bool call, const std::string& from, const std::string& text);
@@ -137,8 +142,14 @@ private:
     int band_{0}, offset_{0};
     double main_{0}, uplink_{0};
     std::vector<Neighbour> neighbours_;
-    std::string network_time_;
+    long network_time_{0}, timed_at_{0};  // the network's own time, and the slot it came in
+    std::string time_text() const;
     std::vector<Call> calls_;
+    // Calls are announced on the main channel, so what was heard there is kept when changing to
+    // another channel of the same network.
+    struct { int mcc{0}, mnc{0}; std::vector<Call> calls; } before_;
+    // The same request sent to one radio after another is told once, with all of them.
+    struct { std::string from, what; std::vector<uint32_t> to; long since{0}, last{0}; } asked_;
     std::vector<uint32_t> groups_;
     std::vector<Note> notes_;
     std::vector<std::pair<std::string, long>> lately_;  // so a repeated message is told once

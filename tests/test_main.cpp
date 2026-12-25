@@ -1799,6 +1799,16 @@ static void test_tetra() {
     second.listen(tetra_air(tetra_cell(4000, 700, true), {-900, 25}), SimCell::kSecond);
     CHECK(second.d.live().here && second.d.live().lane[1].encrypted == 1 && second.seconds == 0, "a channel with only encrypted calls stays silent (%.1f s)", static_cast<double>(second.seconds));
 
+    // From the main channel to the one it sends calls to: who takes part stays known.
+    TetraHeard both;
+    both.listen(tetra_air(tetra_cell(4000, 700, false), {0, 25}), SimCell::kMain);
+    const auto told = both.d.live().calls;
+    both.d.freq = SimCell::kMain;
+    both.d.reset();
+    CHECK(!both.d.live().here, "a new channel starts from nothing");
+    both.listen(tetra_air(tetra_cell(4700, 40, false), {0, 25}), SimCell::kMain);
+    CHECK(!told.empty() && both.d.live().calls.size() >= told.size() && both.d.live().lane[1].to == 4001 && both.d.live().lane[1].group, "but calls announced on the main channel are remembered");
+
     TetraHeard hills;
     hills.listen(tetra_air(tetra_cell(4000, 900, false), {1000, 25, 0.7f, 25e-6}), SimCell::kMain);
     CHECK(hills.seconds > 6 && hills.d.voice().bad() * 50 < hills.d.voice().frames(), "a strong echo is taken out (%.1f s, %ld of %ld bad)", static_cast<double>(hills.seconds), hills.d.voice().bad(), hills.d.voice().frames());
@@ -1822,13 +1832,13 @@ static void test_tetra_places() {
     const auto put = [](Row& b, uint64_t v, int n) { for (int i = n; i-- > 0;) b.push_back(static_cast<uint8_t>(v >> i & 1)); };
     const uint32_t code = scramble_code(SimCell::kMcc, SimCell::kMnc, SimCell::kColour);
     // One message from radio 99901 to radio 99902, in a slot of the main channel.
-    const auto message = [&](const Row& payload) {
+    const auto message = [&](const Row& payload, uint32_t to = 99902) {
         Row sdu;
         put(sdu, 2, 4), put(sdu, 2, 3), put(sdu, 15, 5), put(sdu, 1, 2), put(sdu, 99901, 24), put(sdu, 3, 2), put(sdu, 8 + payload.size(), 11), put(sdu, 10, 8);
         sdu.insert(sdu.end(), payload.begin(), payload.end());
         sdu.push_back(0);
         Row b;
-        put(b, 1, 3), put(b, 0, 4), put(b, (43 + sdu.size() + 8) / 8, 6), put(b, 1, 3), put(b, 99902, 24), put(b, 0, 3);
+        put(b, 1, 3), put(b, 0, 4), put(b, (43 + sdu.size() + 8) / 8, 6), put(b, 1, 3), put(b, to, 24), put(b, 0, 3);
         b.insert(b.end(), sdu.begin(), sdu.end());
         b.push_back(1);
         b.resize(268, 0);
@@ -1850,14 +1860,16 @@ static void test_tetra_places() {
     put(lost, 1, 2), put(lost, 3, 4), put(lost, 0, 2), put(lost, 0, 4), put(lost, 0, 5);
     put(ask, 1, 2), put(ask, 1, 4), put(ask, 0, 1), put(ask, 0, 2);
     put(change, 1, 2), put(change, 10, 4), put(change, 1, 2), put(change, 1, 8);
-    auto cell = tetra_cell(4000, 700, false);
+    auto cell = tetra_cell(4000, 1300, false);
     size_t at = 480;  // slot 1 of a round, well after the network is known
-    for (const Row* r : {&brief, &full, &lost, &ask, &change}) cell[at] = message(*r), at += 8;
+    for (const Row* r : {&brief, &full, &lost}) cell[at] = message(*r), at += 8;
+    cell[at] = message(ask), at += 8;
+    for (uint32_t to : {99905u, 99902u, 99905u}) cell[at] = message(change, to), at += 8;
     TetraHeard h;
     h.listen(tetra_air(cell, {0, 25}), SimCell::kMain);
     CHECK(h.said("Position: 33.5000") && h.said("moving S at") && h.said("under 5 min old"), "a short position report, south and west too");
     CHECK(h.said("Position: 44.1250") && h.said("Does not know where it is"), "a long one, and one from a radio without a fix");
-    CHECK(h.said("Asks for the position now") && h.said("Switches position reports on or off"), "and what a dispatcher asks of the radios");
+    CHECK(h.said("Asks for the position now to radio 99902") && h.said("Switches position reports on or off, sent to 2: 99902, 99905"), "and what a dispatcher asks of the radios");
 }
 
 // Every lesson has to fit the small screen, draw something that moves, and ask a fair question.
