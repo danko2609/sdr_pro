@@ -28,35 +28,42 @@ const Band kEverything = {"Whole range", "Everything", Source::kMin, Source::kMa
 const char* kSortNames[] = {"strongest first", "by frequency", "new first", "busiest first"};
 const char* kSquelchNames[] = {"Off", "1", "2", "3", "4", "5"};
 const char* kWidthNames[] = {"Narrow", "Normal", "Wide"};
-constexpr int kOptions = 16;
+constexpr int kOptions = 17;
 // Rows of Options that do something when Enter is pressed, rather than hold a value.
-bool action_row(int row) { return row == 11 || row == 12 || row == 15; }
+bool action_row(int row) { return row == 11 || row == 12 || row >= 15; }
 
 }  // namespace
 
-Ui::Ui(Engine& e, Store& s, ClipLog& l) : eng_(e), store_(s), log_(l), set_(s.settings), progress_(s.dir() + "/learned.txt"), course_(s.dir() + "/morse.txt"), bearings_(s.dir() + "/bearings.txt"), known_(s.dir() + "/pairs.txt"), messages_(s.dir() + "/messages.tsv") {
+Ui::Ui(Engine& e, Store& s, ClipLog& l) : eng_(e), store_(s), log_(l), set_(s.settings), progress_(s.dir() + "/learned.txt"), course_(s.dir() + "/morse.txt"), bearings_(s.dir() + "/bearings.txt"), known_(s.site_file("pairs.txt")), messages_(s.messages_file()) {
     map_.open_beside_program();
     streets_.open_all(s.dir());
-    // Pick up the last sweep, so Discover opens with what was already found.
-    if (!store_.scan.hits.empty()) {
-        std::vector<ScanHit> hits;
-        int id = 1;
-        for (const SavedHit& h : store_.scan.hits) hits.push_back({id++, h.freq, h.bandwidth, h.best, h.best, h.seen, h.tag, 0, 0, h.bandwidth > 600e3f});
-        for (const Band& b : bands())
-            if (std::fabs(b.lo - store_.scan.lo) < 1 && std::fabs(b.hi - store_.scan.hi) < 1) scan_band_ = &b;
-        hits_ = hits;
-        scanned_ = true;
-        scan_pass_base_ = store_.scan.passes;
-        eng_.load_scan(store_.scan.lo, store_.scan.hi, std::move(hits));
-    }
+    if (!store_.scan.hits.empty()) take_scan();
     for (int i = 0; i < static_cast<int>(bands().size()); ++i)
         if (&bands()[i] == &band_at(set_.freq)) band_row_ = i + 1;
     if (!set_.guided) view_ = View::Welcome, guide_at_ = millis();
+    else if (store_.sites().size() > 1) toast("You are at " + store_.here().name + ". Elsewhere? Tab, then P", 4000);
     apply();
     // The first thing the receiver does, before there is any sound to interrupt.
     if (set_.auto_ppm) eng_.calibrate(set_.gsm);
     cal_next_ = cal_quiet_ = millis();
     cal_next_ += 10 * 60000L;
+}
+
+// Pick up the last sweep, so Discover opens with what was already found.
+void Ui::take_scan() {
+    std::vector<ScanHit> hits;
+    int id = 1;
+    for (const SavedHit& h : store_.scan.hits) hits.push_back({id++, h.freq, h.bandwidth, h.best, h.best, h.seen, h.tag, 0, 0, h.bandwidth > 600e3f});
+    scan_band_ = nullptr;
+    for (const Band& b : bands())
+        if (std::fabs(b.lo - store_.scan.lo) < 1 && std::fabs(b.hi - store_.scan.hi) < 1) scan_band_ = &b;
+    hits_ = hits;
+    is_new_.clear();
+    hit_id_ = hit_top_ = 0;
+    moved_ = false;
+    scanned_ = !hits.empty();
+    scan_pass_base_ = store_.scan.passes;
+    eng_.load_scan(store_.scan.lo, store_.scan.hi, std::move(hits));
 }
 
 void Ui::save_scan() {
@@ -388,6 +395,7 @@ bool Ui::update() {
     if (log_.version() != clips_version_) {
         clips_version_ = log_.version();
         clips_ = log_.list();
+        clips_.erase(std::remove_if(clips_.begin(), clips_.end(), [&](const Clip& c) { return c.place != store_.here().id; }), clips_.end());
         clips_new_ = static_cast<int>(std::count_if(clips_.begin(), clips_.end(), [](const Clip& c) { return !c.heard; }));
         dirty_ = true;
     }
@@ -563,6 +571,7 @@ void Ui::key(const KeyPress& k) {
     if (view_ == View::Learn) return key_learn(k);
     if (view_ == View::Map) return key_map(k);
     if (view_ == View::Welcome) return key_welcome(k);
+    if (view_ == View::Places) return key_places(k);
     if (view_ == View::Explore) {
         if (key_pair_card(k)) return;
         if (dual() && k.key == Key::Esc) return esc_home_ = false, dual_off();
@@ -613,7 +622,7 @@ void Ui::key(const KeyPress& k) {
             break;
         case View::Help:
             if (k.key == Key::Left || k.key == Key::Up) help_page_ = std::max(0, help_page_ - 1);
-            else if (k.key == Key::Right || k.key == Key::Down) help_page_ = std::min(6, help_page_ + 1);
+            else if (k.key == Key::Right || k.key == Key::Down) help_page_ = std::min(7, help_page_ + 1);
             else open_learn();
             break;
         case View::Learn:
@@ -873,6 +882,7 @@ void Ui::key_saved(const KeyPress& k) {
         }
         return;
     }
+    if (ch == 'g') return open_places();
     if (!n) return;
     saved_row_ = std::clamp(saved_row_, 0, n - 1);
     if (k.key == Key::Up) saved_row_ = std::max(0, saved_row_ - 1);
@@ -966,7 +976,8 @@ void Ui::option(int row, int dir) {
         case 8: set_.skip_dmr = !set_.skip_dmr; break;
         case 9: set_.ppm = std::clamp(set_.ppm + static_cast<float>(dir), -200.f, 200.f); break;
         case 10: set_.auto_ppm = !set_.auto_ppm; break;
-        case 15: return open_welcome();
+        case 15: return open_places();
+        case 16: return open_welcome();
         case 11:
             if (!snap_.connected) return toast("No receiver");
             if (snap_.calibrating) return toast("Already measuring");
@@ -1013,6 +1024,7 @@ std::string Ui::option_value(int row) const {
         case 11: return snap_.calibrating ? "measuring" : "press " I_ENTER;
         case 13: return kCleanNames[set_.clean];
         case 14: return set_.log_all ? "Every frequency" : set_.logs(set_.freq) ? "This frequency" : "Off";
+        case 15: return store_.here().name;
         default: return "press " I_ENTER;
     }
 }
@@ -1036,6 +1048,7 @@ void Ui::key_options(const KeyPress& k) {
 
 void Ui::key_entry(const KeyPress& k) {
     if (entry_ == Entry::Town) return key_town(k);
+    if (entry_ >= Entry::PlaceName) return key_place_entry(k);
     if (entry_ == Entry::Who || entry_ == Entry::WhoName) return key_who(k);
     if (entry_ == Entry::Pair) {
         if (k.key == Key::Esc) entry_ = Entry::None;
@@ -1144,6 +1157,7 @@ void Ui::draw(Canvas& c) {
         case View::Learn: draw_learn(c); break;
         case View::Map: draw_map(c); break;
         case View::Welcome: draw_welcome(c); break;
+        case View::Places: draw_places(c); break;
         case View::Hunt: draw_hunt(c); break;
         case View::Sky: draw_sky(c); break;
     }
@@ -1450,13 +1464,16 @@ void Ui::draw_bands(Canvas& c) {
 
 void Ui::draw_saved(Canvas& c) {
     const int n = static_cast<int>(history_ ? recent_.size() : store_.bookmarks.size());
-    title(c, history_ ? "History" : "Bookmarks", std::to_string(n) + (history_ ? " frequencies heard" : " saved"));
+    // The place these belong to, with the key that leads to the others.
+    const std::string whose = Canvas::fit(font_small, store_.here().name, set_.logging() ? 62 : 110) + ": " + std::to_string(n) + (history_ ? " heard" : " saved");
+    const int x = title(c, history_ ? "History" : "Bookmarks", whose);
+    c.text_right(font_small, x - 5, 5, "G", kAmber);
     constexpr int rows = 7, row_h = 19;
     saved_row_ = std::clamp(saved_row_, 0, std::max(0, n - 1));
     saved_top_ = scroll_to(saved_row_, saved_top_, rows);
     if (!n) {
         c.text(font_body, 10, 60, history_ ? "Nothing heard yet" : "No bookmarks yet", kText);
-        c.paragraph(font_small, 10, 78, 300, 13, 3, history_ ? "Signals found with Discover and Seek are remembered here." : "Press K while listening, or on a signal in Discover, to save it here.", kDim);
+        c.paragraph(font_small, 10, 78, 300, 13, 3, history_ ? std::string("Signals found with Discover and Seek are remembered here.") : "Press K while listening, or on a signal in Discover, to save it. Each place has a list of its own; this one is for " + store_.here().name + ".", kDim);
     }
     for (int r = 0; r < rows && saved_top_ + r < n; ++r) {
         const int i = saved_top_ + r, y = 23 + r * row_h;
@@ -1481,11 +1498,11 @@ void Ui::draw_saved(Canvas& c) {
         }
     }
     if (history_) hints(c, I_ENTER " Listen|K Save|B Busy hours|" I_LEFT I_RIGHT " Bookmarks|Esc Back");
-    else hints(c, std::string(scanner_ ? "M Stop" : "M Scan") + "|P Priority|S Skip|B Busy hours|R Rename|D Delete|Esc Back");
+    else hints(c, std::string(scanner_ ? "M Stop" : "M Scan") + "|P First|S Skip|B Busy|R Name|D Delete|Esc");
 }
 
 void Ui::draw_options(Canvas& c) {
-    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "Digital while watching", "Frequency correction", "Correct by itself", "Correct from a phone mast", "Correct from this station", "Voice cleaner", "Transmission log", "Welcome guide"};
+    static const char* names[kOptions] = {"Mode", "Filter width", "Tuning step", "Squelch", "Volume", "Colours", "Peak hold", "Even out loudness", "Digital while watching", "Frequency correction", "Correct by itself", "Correct from a phone mast", "Correct from this station", "Voice cleaner", "Transmission log", "Where you listen", "Welcome guide"};
     static const char* notes[kOptions] = {
         "WFM for radio stations, NFM for two-way radio, AM for aircraft, USB, LSB and CW for amateurs.",
         "Narrow cuts neighbours and noise, wide sounds fuller.",
@@ -1502,6 +1519,7 @@ void Ui::draw_options(Canvas& c) {
         "Measures the error on a strong FM radio station and corrects it.",
         "Takes hiss, clicks and steady whistles out of NFM, AM and SSB. C changes it while listening.",
         "Off until you turn it on. Keeps what is said and sent, on this frequency or on every one you listen to. Tab X switches it too.",
+        "Each place has its own bookmarks, scan list, history, busy hours and log. Enter opens the list of places.",
         "The short tour from the first start: keys, screens, Learn and your place.",
     };
     title(c, "Options", snap_.connected ? snap_.device + (snap_.lost ? ", " + std::to_string(snap_.lost) + " gaps" : "") : "no receiver");
@@ -1520,7 +1538,7 @@ void Ui::draw_options(Canvas& c) {
 }
 
 void Ui::draw_help(Canvas& c) {
-    static const char* pages[7][9][2] = {
+    static const char* pages[8][9][2] = {
         {{I_LEFT " " I_RIGHT, "Tune by one step"}, {I_UP " " I_DOWN, "Seek the next signal"}, {"0-9", "Type a frequency in MHz"}, {"Enter", "Identify this signal"},
          {"Tab", "All keys, and the four below"}, {"Tab Z", "Raw buzz of DMR and TETRA"}, {"Tab X", "Log on or off here"}, {"Tab C", "Voice cleaner: off to strong"}, {"Tab F", "Find where a signal comes from"}},
         {{"Y", "Listening screen or waterfall"}, {"M", "Mode: WFM NFM AM USB LSB CW"}, {"A", "Filter width"}, {"S", "Tuning step"}, {"V B", "Volume down, up"}, {"Space", "Mute"},
@@ -1529,6 +1547,8 @@ void Ui::draw_help(Canvas& c) {
          {"Tab W", "Wave, eye and symbols of data"}, {"O", "Options"}, {"Esc", "Hold it to close the app"}},
         {{"Tab 4", "Open the log"}, {"J", "Its messages"}, {"Enter", "Play, or read"}, {"A", "This frequency, or all of them"}, {"P", "Play everything new"},
          {"T", "Tune to where it was"}, {"D", "Delete"}, {"LOG", "The log is on here"}, {"LOG 0:06", "Writing to the card right now"}},
+        {{"Tab P", "The places you listen from"}, {"Enter", "Go there: its lists come up"}, {"N", "A new place, for another town"}, {"M", "Set its spot on the map"}, {"R", "Another name for it"},
+         {"D", "Delete it with its lists"}, {"Its own", "Bookmarks, scan list, history,"}, {"", "busy hours, Discover list, log"}, {"Shared", "Options, Learn, the Morse school"}},
         {{"Tab S", "Scan your bookmarks"}, {"T", "Which DMR and TETRA calls"}, {"Enter", "Stay here, or go on"}, {"G", "Leave this group out"}, {"Tab A", "Alerts and groups"},
          {"N", "Add a number or callsign"}, {"Enter", "Alert on or off"}, {"S", "Scan: stop for it, or not"}, {I_LEFT " " I_RIGHT, "List, heard lately, alerts"}},
         {{"433.92", "Weather sensors and remotes"}, {"144.800", "Amateur positions (APRS)"}, {"162.025", "Ships (AIS)"}, {"403", "Weather balloons"}, {"466", "Pagers with text"},
@@ -1536,8 +1556,8 @@ void Ui::draw_help(Canvas& c) {
         {{"Blue", "Mark above a signal found"}, {"Green", "Mark below: your bookmark"}, {"Amber", "The slice you hear"}, {"NEW", "Never heard before here"}, {"75%", "How often sweeps found it"},
          {"VOICE", "Someone is talking"}, {"MUSIC", "Music is playing"}, {"CODED", "Digital, readable with a decoder"}, {"ENCRYPTED", "Needs a key: nobody can listen"}},
     };
-    static const char* heads[7] = {"Tune, and the Tab key", "Listen", "Find and save", "The log", "Scanner and alerts", "Places to try", "What things mean"};
-    title(c, heads[help_page_], "page " + std::to_string(help_page_ + 1) + " of 7");
+    static const char* heads[8] = {"Tune, and the Tab key", "Listen", "Find and save", "The log", "Places", "Scanner and alerts", "Places to try", "What things mean"};
+    title(c, heads[help_page_], "page " + std::to_string(help_page_ + 1) + " of 8");
     int keys = 0;
     for (int i = 0; i < 9; ++i) keys = std::max(keys, Canvas::width(font_body, pages[help_page_][i][0]));
     const int col = std::min(132, 10 + keys + 10);
@@ -1731,6 +1751,7 @@ void Ui::draw_identify(Canvas& c) {
 
 void Ui::draw_entry(Canvas& c) {
     if (entry_ == Entry::Town) return draw_town(c);
+    if (entry_ >= Entry::PlaceName) return draw_place_entry(c);
     if (entry_ == Entry::Who || entry_ == Entry::WhoName) return draw_who(c);
     c.rect(0, 0, Canvas::W, Canvas::H, kInk, 150);
     c.round_rect(19, 44, 282, 80, 7, kLine);

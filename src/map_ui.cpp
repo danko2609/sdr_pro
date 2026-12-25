@@ -130,6 +130,7 @@ void Ui::map_tick(long now) {
 
 void Ui::open_map() {
     where_for_guide_ = false;
+    where_site_ = -1;
     map_page_ = MapPage::Live;
     map_pick_.clear();
     map_km_ = 0;
@@ -230,12 +231,9 @@ void Ui::key_map(const KeyPress& k) {
             map_all_ = !map_all_, map_pick_.clear(), map_km_ = 0, map_page_ = MapPage::Live;
             return toast(map_all_ ? "Everybody, on every frequency" : "Only " + mhz(set_.freq), 1600);
         case 'p':
-            where_for_turn_ = where_for_level_ = false;
-            where_ = has_home() ? Place{set_.home_lat, set_.home_lon} : map_wanted().middle;
-            where_km_ = !has_home() ? 600 : streets_.covers(where_) ? 1.5 : 40;
-            map_page_ = MapPage::Where;
-            if (!has_home()) ask_town();
-            return;
+            if (has_home() || store_.sites().size() > 1) return open_places();
+            places_from_ = View::Map;
+            return set_spot(store_.here().id);
         case 's': return find_source();
         case 'm': return find_source(true);
         case 't':
@@ -377,12 +375,12 @@ void Ui::draw_map(Canvas& c) {
     };
     if (list.empty()) {
         // Looking at streets needs no word about radios, and it would cover them.
-        if (map_shown_.km < 30) return hints(c, "P My place|S Find a source|M Strength|W~E Zoom|Esc Listen");
+        if (map_shown_.km < 30) return hints(c, "P Places|S Find a source|M Strength|W~E Zoom|Esc Listen");
         panel(c, 20, 96, 280, 52);
         c.text_centre(font_body, 160, 100, "Nobody on the map yet", kText);
         c.text_centre(font_small, 160, 117, has_home() ? "They appear when they talk or send a position." : "First tell the map where you are: press P.", kDim);
         c.text_centre(font_small, 160, 131, "Good places: 144.800, 131.725, a DMR repeater", kDim);
-        return hints(c, std::string("P My place|S Find a source|") + (map_all_ ? "A Only here" : "A Everybody") + "|Esc Listen");
+        return hints(c, std::string("P Places|S Find a source|") + (map_all_ ? "A Only here" : "A Everybody") + "|Esc Listen");
     }
     panel(c, 224, 25, 91, 125);
     if (map_page_ == MapPage::Station && pick) {
@@ -429,7 +427,7 @@ void Ui::draw_map(Canvas& c) {
     if (std::any_of(list.begin(), list.end(), [](const Station* s) { return s->placed && !s->home && s->kind != "Source"; })) c.disc(232, 134, 2.6f, kDim), c.text(font_tiny, 238, 128, "sent its place", kDim);
     if (homes) c.ring(232, 144, 2.6f, 1.2f, kDim), c.text(font_tiny, 238, 138, "its home town", kDim);
     if (!homes && std::any_of(list.begin(), list.end(), [](const Station* s) { return !s->placed; })) c.text(font_tiny, 230, 138, "?", kDim), c.text(font_tiny, 238, 138, "no place sent", kDim);
-    hints(c, std::string(I_UP I_DOWN " Pick|") + (pick ? I_ENTER " Open|" : "") + "W~E Zoom|" + (map_all_ ? "A Only here" : "A Everybody") + "|P Me|S Find");
+    hints(c, std::string(I_UP I_DOWN " Pick|") + (pick ? I_ENTER " Open|" : "") + "W~E Zoom|" + (map_all_ ? "A Only here" : "A Everybody") + "|P Place|S Find");
 }
 
 // ---------------------------------------------------------------- where the person is
@@ -446,6 +444,7 @@ void Ui::key_town(const KeyPress& k) {
     if (k.key == Key::Esc || (k.key == Key::Backspace && text_.empty())) {
         entry_ = Entry::None;
         if (where_for_guide_ && !has_home() && where_km_ > 500) guide_back();  // nothing chosen yet
+        else if (where_site_ > 0 && !store_.site(where_site_)->placed() && where_km_ > 500) places_back();
         return;
     }
     if ((k.key == Key::Up || k.key == Key::Down) && !k.ch) return void(town_row_ = std::clamp(town_row_ + (k.key == Key::Down ? 1 : -1), 0, std::max(0, n - 1)));
@@ -480,7 +479,7 @@ void Ui::key_town(const KeyPress& k) {
 void Ui::draw_town(Canvas& c) {
     c.rect(0, 0, Canvas::W, Canvas::H, kInk, 190);
     c.round_rect(19, 24, 282, 126, 8, kLine), c.round_rect(20, 25, 280, 124, 7, kPanel);
-    c.text(font_small, 32, 30, where_for_turn_ || where_for_level_ ? "Which street or town are you in?" : "Your street or town?", kDim);
+    c.text(font_small, 32, 30, where_for_turn_ || where_for_level_ ? "Which street or town are you in?" : !where_site_ ? "Street or town of the new place?" : "Your street or town?", kDim);
     if (towns_.empty()) c.text(font_tiny, 32, 116, streets_.ready() ? "Streets: (c) OpenStreetMap contributors, Overture" : "Towns: GeoNames, CC BY 4.0. Map: Natural Earth", kDim);
     const int x = c.text(font_title, 32, 43, Canvas::fit(font_title, text_, 240), kAmber);
     if (millis() / 400 % 2) c.rect(x + 2, 44, 2, 17, kText);
@@ -515,6 +514,7 @@ void Ui::key_where(const KeyPress& k) {
         case Key::Esc:
         case Key::Backspace:
             if (where_for_guide_) return guide_back();
+            if (where_site_ >= 0 && !where_for_turn_ && !where_for_level_) return places_back();
             map_page_ = (where_for_turn_ || where_for_level_) && !bearings_.on(set_.freq).empty() ? MapPage::Source : MapPage::Live;
             return;
         case Key::Enter:
@@ -525,20 +525,17 @@ void Ui::key_where(const KeyPress& k) {
                 turn_way_ = 0, turning_since_ = 0;
                 map_page_ = MapPage::Turn;
             } else {
-                Town t;
-                set_.home_lat = where_.lat, set_.home_lon = where_.lon;
-                set_.home_name = map_.nearest(where_, 60, t) ? t.name : "";
-                settings_at_ = millis() + 500;
-                map_page_ = MapPage::Live, map_km_ = 0;
-                const std::string on = street_text(where_, 80);
-                if (where_for_guide_) return guide_back();
-                toast(!on.empty() ? "Your place: " + on : set_.home_name.empty() ? "Your place is set" : "Your place: near " + set_.home_name, 2000);
+                spot_chosen();
             }
             return;
         default: break;
     }
     if (ch == 'e' || ch == 'w') where_km_ = std::clamp(where_km_ * (ch == 'e' ? 0.5 : 2), 0.25, 5000.);
     if (ch == 't') ask_town();
+    if (ch == 's' && !where_site_) {  // a new place does without a spot too
+        draft_ = Site();
+        return go(View::Places), name_place(0, "");
+    }
     if (ch == 'm' && where_for_turn_) where_for_turn_ = false, where_for_level_ = true;  // only how strong it is
 }
 
@@ -550,7 +547,7 @@ void Ui::draw_where(Canvas& c) {
         c.line(x + 5 * a, y, x + 15 * a, y, 1.6f, kAmber), c.line(x, y + 5 * a, x, y + 15 * a, 1.6f, kAmber);
     }
     c.rect(0, 0, Canvas::W, 20, kInk, 215);
-    c.text(font_body, 8, 2, where_for_turn_ || where_for_level_ ? "Where are you standing now?" : "Where do you listen from?", kText);
+    c.text(font_body, 8, 2, where_for_turn_ || where_for_level_ ? "Where are you standing now?" : !where_site_ ? "Where is the new place?" : "Where is " + Canvas::fit(font_body, store_.here().id == where_site_ || where_site_ < 0 ? store_.here().name : store_.site(where_site_)->name, 150) + "?", kText);
     c.text_right(font_small, 312, 4, far(where_km_) + " across", kDim);
     panel(c, 8, 128, 232, 20);
     Town t;
@@ -566,7 +563,7 @@ void Ui::draw_where(Canvas& c) {
         c.round_rect(50, 56, 220, 6, 3, kLine), c.round_rect(50, 56, std::max(6, static_cast<int>(220 * p)), 6, 3, kMint);
         return hints(c, "Esc Stop");
     }
-    hints(c, std::string(I_ENTER) + (where_for_level_ ? " Measure|" : where_for_turn_ ? " Here|M Strength only|" : " Here|") + "T Street|Arrows Move|W~E Zoom|Esc Back");
+    hints(c, std::string(I_ENTER) + (where_for_level_ ? " Measure|" : where_for_turn_ ? " Here|M Strength only|" : " Here|") + (!where_site_ ? "T Street|S No spot|W~E Zoom|Esc Back" : "T Street|Arrows Move|W~E Zoom|Esc Back"));
 }
 
 // ---------------------------------------------------------------- finding a source
@@ -597,6 +594,7 @@ void Ui::find_source(bool level) {
         map_page_ = MapPage::Source, map_km_ = 0;
         return;
     }
+    where_site_ = -1;
     where_for_turn_ = !level, where_for_level_ = level, level_since_ = 0;
     where_ = !have.empty() ? have.back().from : has_home() ? Place{set_.home_lat, set_.home_lon} : map_wanted().middle;
     where_km_ = have.empty() && !has_home() ? 600 : streets_.covers(where_) ? 1.5 : 20;

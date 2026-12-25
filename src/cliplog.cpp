@@ -146,6 +146,7 @@ void ClipLog::feed(int which, const Channel& c, const std::vector<float>& audio)
             if (!t.opened) {
                 t.opened = true;
                 t.clip.id = next_id_++;
+                t.clip.place = place_;
                 push({Job::Open, which, t.clip, {}});
             }
             t.written += static_cast<long>(t.wait.size());
@@ -295,7 +296,7 @@ bool ClipLog::save_index() {
         char b[200];
         std::snprintf(b, sizeof b, "%ld,%ld,%.0f,%s,%.2f,%.1f,%.1f,%d,%d,%d,", c.id, c.when, c.freq, mode_name(c.mode), static_cast<double>(c.seconds), static_cast<double>(c.snr),
                       static_cast<double>(c.tone), c.dcs, static_cast<int>(c.tag), c.heard);
-        out += b + field(c.who) + "," + field(c.to) + "," + c.shape + "\n";
+        out += b + field(c.who) + "," + field(c.to) + "," + c.shape + "," + std::to_string(c.place) + "\n";
     }
     const std::string at = dir_ + "/clips.csv", tmp = at + ".tmp";
     std::FILE* f = std::fopen(tmp.c_str(), "w");
@@ -318,7 +319,9 @@ void ClipLog::read_index() {
         std::istringstream more(line.substr(std::min(line.size(), static_cast<size_t>(rest) + 1)));
         std::getline(more, c.who, ',');
         std::getline(more, c.to, ',');
-        std::getline(more, c.shape);
+        std::getline(more, c.shape, ',');
+        std::string place;  // missing in lists from when there was only one
+        if (std::getline(more, place)) c.place = std::max(1, std::atoi(place.c_str()));
         if (c.shape.size() != 24) c.shape.clear();
         clips_.push_back(c);
         next_id_ = std::max(next_id_, c.id + 1);
@@ -397,6 +400,18 @@ void ClipLog::clear() {
         std::lock_guard<std::mutex> g(m_);
         for (const Clip& c : clips_) doomed_.push_back(c.id);
         clips_.clear();
+        dirty_ = true;
+        ++version_;
+    }
+    cv_.notify_one();
+}
+
+void ClipLog::remove_place(int id) {
+    {
+        std::lock_guard<std::mutex> g(m_);
+        for (const Clip& c : clips_)
+            if (c.place == id) doomed_.push_back(c.id);
+        clips_.erase(std::remove_if(clips_.begin(), clips_.end(), [&](const Clip& c) { return c.place == id; }), clips_.end());
         dirty_ = true;
         ++version_;
     }

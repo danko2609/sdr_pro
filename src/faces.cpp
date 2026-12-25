@@ -138,11 +138,13 @@ void Ui::listen_tick(long now) {
 
 // ---------------------------------------------------------------- shared pieces
 
-void Ui::title(Canvas& c, const std::string& left, const std::string& right) {
+int Ui::title(Canvas& c, const std::string& left, const std::string& right) {
     const int x = c.text(font_title, 8, 2, left, kText);
     int edge = Canvas::W - 8;
     if (set_.logging()) edge -= pill_width(log_.writing() >= 0 ? "LOG " + clock_of(log_.writing()) : "LOG") + 6;
-    c.text_right(font_small, edge, 5, Canvas::fit(font_small, right, edge - x - 10), kDim);
+    const std::string s = Canvas::fit(font_small, right, edge - x - 10);
+    c.text_right(font_small, edge, 5, s, kDim);
+    return edge - Canvas::width(font_small, s);
 }
 
 void Ui::hints(Canvas& c, const std::string& s, bool keys) {
@@ -840,6 +842,7 @@ void Ui::key_sheet(const KeyPress& k) {
         case 'c': return clean_step();
         case 'f': return hunt_here();
         case 'w': return go(View::Data);
+        case 'p': return open_places();
         case 's': return open_scan();
         case 'a': return open_alerts(0);
         case 'h': return open_learn();
@@ -882,7 +885,7 @@ void Ui::hunt_here() {
 void Ui::draw_sheet(Canvas& c) {
     c.unclip();
     c.clear(kInk);
-    title(c, "Keys", mhz(set_.freq) + " MHz, " + (face() == Face::Dmr ? "DMR" : face() == Face::Tetra ? "TETRA" : mode_name(set_.mode)));
+    title(c, store_.sites().size() > 1 ? "Keys, at " + Canvas::fit(font_title, store_.here().name, 96) : "Keys", mhz(set_.freq) + " MHz, " + (face() == Face::Dmr ? "DMR" : face() == Face::Tetra ? "TETRA" : mode_name(set_.mode)));
     log_mark(c, Canvas::W - 6);
     static const char* sections[] = {"Listen", "Map", "Discover", "Log", "Learn"};
     for (int i = 0; i < 5; ++i) {
@@ -907,6 +910,7 @@ void Ui::draw_sheet(Canvas& c) {
     key(8, 79, "Z", raw_ ? "Speech" : "Raw buzz", true);
     key(86, 79, "X", logs ? "Log off" : "Log on", true);
     key(164, 79, "C", "Cleaner", true);
+    key(242, 79, "P", "Places", true);
     c.rect(8, 97, 304, 1, kLine);
     static const char* keys[][2] = {{"Y", "View"}, {"U", "Dual"}, {"G", "Map"}, {"N", "Bands"}, {"J", "Messages"}, {"R", "Record"}, {"K", "Save"}, {"M", "Mode"}, {"L", "Saved"}, {"Q", "Squelch"}, {"O", "Options"}, {"H", "Learn"}};
     for (int i = 0; i < 12; ++i) key(8 + i % 4 * 78, 102 + i / 4 * 17, keys[i][0], keys[i][1], false);

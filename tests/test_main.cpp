@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <fstream>
+#include <iterator>
 #include <poll.h>
 #include <random>
 #include <set>
@@ -246,6 +248,73 @@ static void test_place_stays_here() {
 }
 
 // The log is off until it is asked for, on one frequency at a time or on all.
+// Each place has lists of its own, and what is backed up never says where a place is.
+static void test_sites() {
+    const std::string dir = ".test-sites";
+    (void)!std::system(("rm -rf " + dir + " && mkdir " + dir).c_str());
+    auto put = [&](const char* name, const char* text) {
+        if (std::FILE* f = std::fopen((dir + "/" + name).c_str(), "w")) std::fputs(text, f), std::fclose(f);
+    };
+    // As version 0.9.0 left it.
+    put("options.ini", "freq=446000000\nmode=NFM\nvolume=7\nlog=446000000\nguided=1\n");
+    put("bookmarks.tsv", "446006250\tNFM\tPMR 1\n145500000\tNFM\tS20\n");
+    put("place.ini", "home_lat=43.85630\nhome_lon=18.41310\nhome_name=Sarajevo\n");
+    int cabin = 0;
+    {
+        Store s(dir);
+        s.load();
+        CHECK(s.sites().size() == 1 && s.here().name == "Home" && s.here().town == "Sarajevo" && s.bookmarks.size() == 2, "an update turns what was there into the first place");
+        s.note(446e6, 12e3f, 20);
+        s.note_activity(446.00625e6, true);
+        s.scan_list.priority = 145.5e6;
+        s.save_scan_list();
+        Site x;
+        x.name = "Cabin\tby the sea", x.lat = 43.3438, x.lon = 17.8078, x.town = "Mostar";
+        cabin = s.add_site(x, false);
+        CHECK(cabin > 1 && s.here().id == 1 && s.bookmarks.size() == 2, "a new place changes nothing here");
+        CHECK(s.go_to_site(cabin) && s.bookmarks.empty() && s.log.empty() && s.activity.empty() && s.scan_list.priority == 0, "it begins empty");
+        CHECK(!s.settings.logging() && s.settings.volume == 7 && s.settings.home_name == "Mostar", "with the log off, the same options and its own spot");
+        s.bookmarks = {{156.8e6, Mode::NFM, "Harbour"}};
+        s.save_bookmarks();
+        s.settings.freq = 156.8e6;
+        s.settings.volume = 3;
+        s.save_settings();
+    }
+    Store s(dir);
+    s.load();
+    CHECK(s.here().id == cabin && s.here().name == "Cabin by the sea" && s.bookmarks.size() == 1 && s.settings.freq == 156.8e6, "a restart stays at the same place");
+    CHECK(s.bookmarks_at(1) == 2 && s.bookmarks_at(cabin) == 1, "the list of places counts the bookmarks of each");
+    CHECK(s.go_to_site(1) && s.bookmarks.size() == 2 && s.log.size() == 1 && s.activity.size() == 1 && s.scan_list.priority == 145.5e6, "going home brings its lists back");
+    CHECK(s.settings.freq == 446e6 && s.settings.logs(446e6) && s.settings.volume == 3 && s.settings.home_name == "Sarajevo", "and what it was tuned to, while options are shared");
+    Site y;
+    y.name = "Work";
+    const int work = s.add_site(y, true);
+    CHECK(s.bookmarks_at(work) == 2 && s.go_to_site(work) && s.scan_list.priority == 145.5e6 && s.settings.home_lat == 0, "a copy takes the bookmarks and scan list along");
+    s.bookmarks.clear();
+    s.save_bookmarks();
+    CHECK(s.go_to_site(1) && s.bookmarks.size() == 2, "and is a list of its own from then on");
+    CHECK(!s.remove_site(1) && s.remove_site(work) && s.sites().size() == 2 && access((dir + "/places/" + std::to_string(work)).c_str(), F_OK) != 0, "a place can be deleted, but not the present one");
+    CHECK(s.move_site(cabin, 43.35, 17.81, "Mostar") && s.rename_site(cabin, "Cabin"), "another can be moved and renamed from here");
+    // What spkg.json lists, restored on another Cardputer.
+    const std::string other = ".test-sites-restored";
+    std::ifstream app("../spkg.json");
+    std::string json((std::istreambuf_iterator<char>(app)), {}), copy = "rm -rf " + other + " && mkdir " + other + " && cd " + dir;
+    const size_t from = json.find("\"include\""), to = json.find(']', from);
+    int listed = 0;
+    for (size_t at = json.find('[', from); (at = json.find('"', at + 1)) < to; ++listed) {
+        const size_t end = json.find('"', at + 1);
+        copy += "; cp -r " + json.substr(at + 1, end - at - 1) + " ../" + other + "/ 2>/dev/null";
+        at = end;
+    }
+    (void)!std::system(copy.c_str());
+    CHECK(listed > 5 && std::system(("grep -rqE 'home_|Sarajevo|Mostar|43\\.|18\\.4' " + other).c_str()) != 0, "a backup says nothing about where the places are");
+    Store r(other);
+    r.load();
+    CHECK(r.sites().size() == 2 && r.bookmarks.size() == 2 && r.log.size() == 1 && r.activity.size() == 1 && !r.here().placed(), "but has their names and lists");
+    CHECK(r.go_to_site(cabin) && r.bookmarks.size() == 1 && r.here().name == "Cabin" && r.settings.freq == 156.8e6, "of every place");
+    (void)!std::system(("rm -rf " + dir + " " + other).c_str());
+}
+
 static void test_welcome_setting() {
     const std::string dir = ".test-welcome";
     (void)!std::system(("rm -rf " + dir).c_str());
@@ -1645,6 +1714,7 @@ static void test_clips() {
         CHECK(l.writing() < 0, "nothing is being written yet");
         say("E70XXA Amir", 1.5f);
         CHECK(l.writing() > 1, "the screen can tell that a clip is being written (%.1f s)", static_cast<double>(l.writing()));
+        l.at_place(3);  // the next one is heard somewhere else
         say("E70XXB, Lejla", 1.5f);  // straight after, without a pause
         l.end(0);
         l.flush();
@@ -1661,6 +1731,10 @@ static void test_clips() {
         const auto by = [&](const char* w) { return std::find_if(all.begin(), all.end(), [&](const Clip& x) { return x.who == w; }); };
         CHECK(by("E70XXA Amir") != all.end() && by("E70XXB  Lejla") != all.end() && by("E70XXA Amir")->to == "group 218" && by("E70XXA Amir")->shape.size() == 24, "each talker gets a clip with their name on it");
         CHECK(by("") != all.end() && by("")->id == 77 && by("")->tone > 88, "and lists from before that still open");
+        CHECK(by("E70XXA Amir")->place == 1 && by("E70XXB  Lejla")->place == 3 && by("")->place == 1, "each clip knows at which place it was heard");
+        l.remove_place(3);
+        l.flush();
+        CHECK(l.list().size() == all.size() - 1, "deleting a place takes its clips along");
     }
     (void)!std::system(("rm -rf " + dir).c_str());
 
@@ -2422,6 +2496,7 @@ int main(int argc, char** argv) {
     test_two_way();
     test_cleaner();
     test_place_stays_here();
+    test_sites();
     test_log_settings();
     test_welcome_setting();
     test_messages();

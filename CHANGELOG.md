@@ -2,6 +2,13 @@
 
 ## 1.0.0
 
+- Places. Another town has other signals, so each place you listen from now has its own bookmarks,
+  scan list, history, busy hours, Discover list and log. Press Tab, then P: N adds a place by street or
+  town, Enter goes to one, and everything there comes back as you left it. What you have so far becomes
+  your first place, called Home. R gives it another name.
+- If you move a place to another town on the map, the app asks whether it should be a new one instead,
+  so the lists of two towns don't get mixed.
+- The welcome guide has a page about places, and Learn a lesson, "Every town is different".
 - A scanner screen: Tab, then S. It goes round your bookmarks, stops where someone talks and lists who it
   stopped for. Enter stays on a channel, Right goes on, S leaves the channel out.
 - The scanner understands DMR and TETRA now. It passes over repeaters that only send filler, data or
@@ -13,10 +20,11 @@
 - Alerts: Tab, then A. Put a talkgroup, a radio number or a callsign on your list, by typing it or picking it
   from those heard lately. When it comes on the air you hear two notes and see who it is, and Enter takes
   you there. The receiver hears one channel at a time, so let the scanner run to cover several.
-- Your settings, bookmarks, alert list and your progress in Learn and the Morse school can be backed up to your
-  SPKG account. They come back when you reinstall the app, flash the card or get another Cardputer.
-  Turn it on in SPKG Store: Settings, App backups. Your place on the map is not backed up. It stays
-  on the device, so set it again after a restore.
+- Your settings, your places with their bookmarks, history and busy hours, your
+  alert list and your progress in Learn and the Morse school can be backed up to your SPKG account. They
+  come back when you reinstall the app, flash the card or get another Cardputer. Turn it on in SPKG Store:
+  Settings, App backups. The names of your places are in the backup, but where they are on the map is not.
+  That stays on the device, so set it again after a restore. Messages and recordings are not backed up either.
 
 ## 0.9.0
 
